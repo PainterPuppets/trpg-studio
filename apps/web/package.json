@@ -1,0 +1,27 @@
+{
+  "name": "web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c blue,green \"tsx watch server/main.ts\" \"vite --port 5173\"",
+    "serve": "tsx server/main.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@trpg/agents": "workspace:*",
+    "@trpg/runtime": "workspace:*",
+    "@trpg/schema": "workspace:*",
+    "hono": "^4.13.23",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "tsx": "^4.23.15",
+    "vite": "^8.4.1"
+  }
+}
