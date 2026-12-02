@@ -139,8 +139,8 @@ export function mockKpCommands(view: View, text: string): [string, unknown][] {
 function narrate(events: GameEvent[], view: View): string {
   const lines: string[] = []
   for (const e of events) {
-    if (e.type === 'move') lines.push(`你们来到了「${e.title}」。${e.text ? `\n> ${e.text}` : ''}`)
-    else if (e.type === 'clue') lines.push(`你们得到了线索「${e.title}」。${e.text ? `\n> ${e.text}` : ''}`)
+    if (e.type === 'move') lines.push(`你们来到「${e.title}」。四下打量，空气里有一股咸腥的潮气。`)
+    else if (e.type === 'clue') lines.push(`「${e.title}」——这条线索也许会把你们带往别处。`)
     else if (e.type === 'roll') lines.push(`${e.skill}检定：${e.roll} / ${e.target}，${e.success ? '成功' : '失败'}。${e.success ? '' : '这条路暂时走不通，也许可以换个办法。'}`)
     else if (e.type === 'san') lines.push(`理智检定 ${e.roll}：失去 ${e.loss} 点理智（${e.before} → ${e.after}）。`)
     else if (e.type === 'ended') lines.push(`故事结束：${e.ending}`)

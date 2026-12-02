@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm --filter web dev",
+    "start": "pnpm --filter web build && pnpm --filter web serve",
     "test": "vitest run",
     "typecheck": "tsc -p packages/schema && tsc -p packages/runtime && tsc -p packages/agents && tsc -p apps/web && tsc -p apps/web/server",
     "e2e": "playwright test"
@@ -15,6 +16,8 @@
     "vitest": "^5.1.2"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["esbuild"]
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }

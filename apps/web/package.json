@@ -3,8 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n api,web -c blue,green \"tsx watch server/main.ts\" \"vite --port 5173\"",
-    "serve": "tsx server/main.ts"
+    "dev": "concurrently -k -n api,web -c blue,green \"tsx watch server/main.ts\" \"vite\"",
+    "serve": "tsx server/main.ts",
+    "build": "vite build"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
