@@ -97,17 +97,21 @@ export function mockKpCommands(view: View, text: string): [string, unknown][] {
     if (label && (text.includes(label) || commonLen(label, text) >= 4)) return [['end_game', { ending: label }]]
   }
   // 移动：选与玩家输入重合最长的目的地
-  if (/去|前往|找|离开|进入|上|回/.test(text)) {
-    let best: { id: string; finale: boolean } | null = null
+  const move = (): [string, unknown] | null => {
+    let best: string | null = null
     let len = 1
     for (const d of view.can_move_to) {
       const l = commonLen(d.title, text)
       if (l > len) {
         len = l
-        best = { id: d.id, finale: false }
+        best = d.id
       }
     }
-    if (best) return [['move_to_node', { node: best.id }]]
+    return best ? ['move_to_node', { node: best }] : null
+  }
+  if (/去|前往|找|离开|进|走|到|赶|上|回/.test(text)) {
+    const m = move()
+    if (m) return [m]
   }
   // 技能检定
   const unobtained = view.clues_here.filter((c) => !c.obtained)
@@ -124,6 +128,10 @@ export function mockKpCommands(view: View, text: string): [string, unknown][] {
     const hit = c.methods.some((m) => text.includes(m) || commonLen(m, text) >= 2 || (talky && /交谈|询问|说服|话术/.test(m)))
     const look = c.methods.length === 0 && /看|观察|调查|搜|四处/.test(text)
     if (hit || look) out.push(['grant_clue', { clue: c.id }])
+  }
+  if (!out.length) {
+    const m = move()
+    if (m) out.push(m)
   }
   return out
 }
