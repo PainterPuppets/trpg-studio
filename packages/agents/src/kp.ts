@@ -98,12 +98,15 @@ export function mockKpCommands(view: View, text: string): [string, unknown][] {
   }
   // 移动：选与玩家输入重合最长的目的地
   const move = (): [string, unknown] | null => {
+    // 先比重合长度；一样长时比标题被匹配的比例（「前往灯塔」：灯塔 2/2 胜过 灯塔看守老乔 2/6）
     let best: string | null = null
-    let len = 1
+    let score = 0
     for (const d of view.can_move_to) {
       const l = commonLen(d.title, text)
-      if (l > len) {
-        len = l
+      if (l < 2) continue
+      const sc = l + l / d.title.length
+      if (sc > score) {
+        score = sc
         best = d.id
       }
     }

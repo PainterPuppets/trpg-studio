@@ -107,6 +107,9 @@ export const BRIBE_OPS: OpInput[] = [
 
 interface Outline {
   version: number
+  nodes: { id: string }[]
+  world: { id: string }[]
+  revelations: { id: string }[]
 }
 
 /** 根据试玩证据做的一条通用修正：给「只能靠检定拿到、而且试玩中没拿到」的线索加一个扮演方式（失败过检定的优先）。 */
@@ -142,9 +145,13 @@ export class MockAssistantModel implements ChatModel {
     }
     const outline = lastResultIn(turn, 'get_outline')
     if (!outline) return call('get_outline', {})
-    const version = (JSON.parse(outline.content) as Outline).version
+    const out = JSON.parse(outline.content) as Outline
+    const version = out.version
 
     if (/贿赂|看守|钥匙/.test(ask)) {
+      const have = new Set([...out.nodes.map((n) => n.id), ...out.world.map((w) => w.id), ...out.revelations.map((r) => r.id)])
+      const need = ['client-office', 'harbor', 'mayor', 'lighthouse', 'harbor-place', 'mayor-is-leader']
+      if (need.some((id) => !have.has(id))) return say('（mock 模式）这条演示提案是为「灯塔守望者」种子写的固定 ops，当前作品里没有灯塔、港口等节点。请在从 lighthouse 种子创建的作品里试，或配置 ANTHROPIC_API_KEY 使用真实模型。')
       if (!lastResultIn(turn, 'read_node')) return call('read_node', { id: 'lighthouse' })
       return call('propose_ops', {
         baseVersion: version,

@@ -51,7 +51,7 @@ export class AnthropicModel implements ChatModel {
       // 安全分类器拒绝时，由服务端自动换模型重试
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
-    } as Anthropic.Beta.MessageCreateParamsNonStreaming)
+    })
     if (res.stop_reason === 'refusal') return { text: '（模型拒绝了这个请求）', toolCalls: [] }
     const text = res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n')
     const toolCalls = res.content.flatMap((b) => (b.type === 'tool_use' ? [{ id: b.id, name: b.name, input: b.input }] : []))

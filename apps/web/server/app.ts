@@ -4,7 +4,7 @@
 // - 玩家运行时：只拿到 playerView（不含 GM 文本、未获得线索），状态只经 step() 改变。
 import { AnthropicModel, assistantTools, ASSISTANT_SYSTEM, createCapabilities, hasAnthropicKey, MockAssistantModel, MockKpModel, runAgent, runKpTurn } from '@trpg/agents'
 import type { AgentMessage, ChatModel } from '@trpg/agents'
-import { compileSnapshot, playerView, playtestEvidence, startGame, step } from '@trpg/runtime'
+import { compileSnapshot, playerEvents, playerView, playtestEvidence, startGame, step } from '@trpg/runtime'
 import type { GameEvent, GameState, Snapshot } from '@trpg/runtime'
 import { blankDoc, diffDocs, ProposalInput, validateDoc } from '@trpg/schema'
 import { loadLighthouse } from '@trpg/schema/seed'
@@ -158,14 +158,14 @@ export function createApp({ db, mock }: AppOptions) {
     const s = seed ?? crypto.randomUUID().slice(0, 8)
     const { state, events } = startGame(snap, s)
     const id = db.createSave(w.id, v, snap.hash, s, state, events)
-    return c.json({ id, view: playerView(snap, state), events }, 201)
+    return c.json({ id, view: playerView(snap, state), events: playerEvents(events) }, 201)
   })
   app.get('/api/works/:id/saves', (c) => c.json(db.listSaves(work(c.req.param('id')).id)))
   app.get('/api/saves/:sid', (c) => {
     const save = db.getSave(c.req.param('sid'))
     if (!save) throw new HttpError(404, '存档不存在')
     const snap = snapshot(save.work_id, save.version)
-    return c.json({ id: save.id, workId: save.work_id, version: save.version, seed: save.seed, view: playerView(snap, save.state), events: saveEvents(save.id) })
+    return c.json({ id: save.id, workId: save.work_id, version: save.version, seed: save.seed, view: playerView(snap, save.state), events: playerEvents(saveEvents(save.id)) })
   })
   app.post('/api/saves/:sid/turn', async (c) => {
     const save = db.getSave(c.req.param('sid'))
@@ -180,7 +180,7 @@ export function createApp({ db, mock }: AppOptions) {
     const kp = await runKpTurn({ model: kpModel(), snap, state, player: text, recent })
     const r = step(snap, state, kp.input)
     db.appendTurn(save.id, kp.input, r.events, r.state)
-    return c.json({ events: r.events, view: playerView(snap, r.state) })
+    return c.json({ events: playerEvents(r.events), view: playerView(snap, r.state) })
   })
   /** 从种子 + 回合输入重放，验证与存档一致（可复现性）。 */
   app.get('/api/saves/:sid/replay', (c) => {

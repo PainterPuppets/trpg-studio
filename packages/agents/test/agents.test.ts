@@ -164,3 +164,15 @@ describe('闭环：试玩证据 → 助手提案', () => {
     expect(trace.finalText).toContain('已提交提案')
   })
 })
+
+describe('mock KP 的目的地匹配', () => {
+  it('「前往灯塔」选灯塔，而不是标题里也含「灯塔」的看守', async () => {
+    const { mockKpCommands } = await import('../src/kp')
+    const { kpView } = await import('@trpg/runtime')
+    const doc = evaluateOps(loadLighthouse(), BRIBE_OPS).doc!
+    const snap = compileSnapshot(doc, 'w', 2)
+    const s = { ...startGame(snap, 'm').state, current: 'harbor', clues: ['brown-mentions-warden', 'warden-key'] }
+    expect(mockKpCommands(kpView(snap, s), '前往灯塔')).toEqual([['move_to_node', { node: 'lighthouse' }]])
+    expect(mockKpCommands(kpView(snap, s), '去找灯塔看守')).toEqual([['move_to_node', { node: 'warden' }]])
+  })
+})

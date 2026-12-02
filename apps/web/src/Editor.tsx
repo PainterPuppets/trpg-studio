@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { api, ApiError } from './api'
 import type { ChatMsg, DiffEntry, Diagnostic, Proposal, SaveMeta, ScenarioDoc, VersionMeta, Work } from './api'
@@ -306,6 +306,10 @@ function AddNode({ doc, commit, onAdded }: { doc: ScenarioDoc; commit: (ops: unk
 function Assistant({ workId, chat, proposals, head, reload, setToast, initial }: { workId: string; chat: ChatMsg[]; proposals: Proposal[]; head: number; reload: () => Promise<void>; setToast: (s: string) => void; initial: string }) {
   const [msg, setMsg] = useState(initial)
   const [busy, setBusy] = useState(false)
+  const chatRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    chatRef.current?.scrollTo(0, chatRef.current.scrollHeight)
+  }, [chat.length, proposals])
   const byId = useMemo(() => new Map(proposals.map((p) => [p.id, p])), [proposals])
   const send = async (text: string) => {
     if (!text.trim()) return
@@ -339,7 +343,7 @@ function Assistant({ workId, chat, proposals, head, reload, setToast, initial }:
     <div className="assistant">
       <h2>AI 助手</h2>
       <p className="muted small">助手只能读作品、读试玩记录、提交修改提案；接受后才会生成新版本。</p>
-      <div className="chat">
+      <div className="chat" ref={chatRef}>
         {chat.map((m) => (
           <div key={m.id} className={`msg ${m.role}`}>
             <div className="bubble">{m.content}</div>

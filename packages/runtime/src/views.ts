@@ -91,3 +91,12 @@ export function playtestEvidence(snap: Snapshot, s: GameState, events: GameEvent
   }
 }
 export type PlaytestEvidence = ReturnType<typeof playtestEvidence>
+
+/** 玩家看到的事件流：被拒绝的 KP 命令只说「被规则拒绝」（原因里可能有未获得的线索、没去过的节点），检定不暴露是为哪条线索。 */
+export function playerEvents(events: GameEvent[]): GameEvent[] {
+  return events.map((e) => {
+    if (e.type === 'rejected') return { type: 'rejected', turn: e.turn, command: null, reason: 'KP 的一个操作不符合模组规则，已被运行时拒绝' }
+    if (e.type === 'roll') return { ...e, clue: null }
+    return e
+  })
+}

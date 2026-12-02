@@ -46,6 +46,12 @@ test('完整演示流程（mock）', async ({ page }) => {
   await page.getByLabel('玩家行动').fill('我把一叠钞票推过去，贿赂他把钥匙给我')
   await page.getByRole('button', { name: '行动' }).click()
   await expect(page.getByText('获得线索「灯塔钥匙」')).toBeVisible()
+  // 和看守聊聊，得到去港口的线索；去港口转一圈（那里有只能靠检定拿到的线索，这次没拿）
+  await page.getByLabel('玩家行动').fill('我请他喝一杯，跟他聊聊天')
+  await page.getByRole('button', { name: '行动' }).click()
+  await expect(page.getByText('获得线索「夜里的船灯」')).toBeVisible()
+  await page.getByRole('button', { name: '→ 港口' }).click()
+  await expect(page.getByText('📍 来到「港口」')).toBeVisible()
   await page.getByRole('button', { name: '→ 灯塔', exact: true }).click()
   await expect(page.getByText('📍 来到「灯塔」')).toBeVisible()
   await page.screenshot({ path: `${shots}/3-play.png`, fullPage: true })
@@ -57,7 +63,11 @@ test('完整演示流程（mock）', async ({ page }) => {
   // 6. 闭环：把试玩记录交给 AI 助手
   await page.getByRole('link', { name: '交给 AI 助手分析' }).click()
   await page.getByRole('button', { name: '发送' }).click()
-  await expect(page.locator('.msg.assistant').last()).toContainText(/提案|没有发现/)
+  await expect(page.locator('.msg.assistant').last()).toContainText('已提交提案')
+  const fix = page.getByTestId('proposal').last()
+  await expect(fix.getByText('待审')).toBeVisible()
+  await expect(fix).toContainText('询问在场的 NPC')
+  await page.screenshot({ path: `${shots}/4-evidence.png`, fullPage: true })
 })
 
 test('手机宽度（375px）下编辑器和试玩不崩', async ({ page }) => {

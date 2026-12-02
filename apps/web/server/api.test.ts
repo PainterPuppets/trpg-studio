@@ -63,6 +63,31 @@ describe('API：完整演示流程（mock）', () => {
     expect(raw).not.toContain('港口的船票') // 需要检定的线索，还没拿到
     expect(raw).not.toContain('gm_text')
   })
+
+  it('回合事件也经过玩家投影：被拒绝命令的原因、检定对应的线索都不外泄', async () => {
+    const db = openDb(':memory:')
+    const app = createApp({ db, mock: true })
+    const wid = db.listWorks()[0].id
+    const created = await app.request(`/api/works/${wid}/saves`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seed: 'leak' }) })
+    const sid = ((await created.json()) as any).id
+    // mock KP 会把「侦查」检定绑到需要检定的线索「港口的船票」上；再尝试直接跳到终局（被拒绝）
+    const t1 = await app.request(`/api/saves/${sid}/turn`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '我用侦查检查信封' }) })
+    const body1 = (await t1.json()) as any
+    const rolls = body1.events.filter((e: any) => e.type === 'roll')
+    expect(rolls).toHaveLength(1)
+    expect(rolls[0].clue).toBeNull()
+    // 直接构造一个越权回合写入存档，再读回玩家视图
+    const save = db.getSave(sid)!
+    const { compileSnapshot, step } = await import('@trpg/runtime')
+    const snap = compileSnapshot(db.getVersion(wid, 1)!.doc, wid, 1)
+    const r = step(snap, save.state, { player: 'x', commands: [{ tool: 'move_to_node', node: 'lighthouse' }, { tool: 'grant_clue', clue: 'cult-boat' }] })
+    db.appendTurn(sid, { player: 'x' }, r.events, r.state)
+    const raw2 = await (await app.request(`/api/saves/${sid}`)).text()
+    expect(raw2).toContain('"type":"rejected"')
+    expect(raw2).not.toContain('还不知道怎么去「灯塔」')
+    expect(raw2).not.toContain('教团的船')
+    expect(raw2).not.toContain('cult-boat')
+  })
 })
 
 describe('API：版本与乐观锁', () => {
