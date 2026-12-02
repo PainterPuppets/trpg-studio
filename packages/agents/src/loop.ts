@@ -1,0 +1,83 @@
+// 通用 agent 循环：模型（真实或 mock）只会「说话」和「调用工具」，工具由这里统一分发。
+// 每个工具的输入都先过 zod 校验；未知工具、非法输入都作为错误结果返回给模型，不会执行。
+import { z } from 'zod'
+
+export interface ToolCall {
+  id: string
+  name: string
+  input: unknown
+}
+export type AgentMessage =
+  | { role: 'user'; text: string }
+  /** raw：模型原始内容（例如 Anthropic 的 thinking 块），回传时原样带上 */
+  | { role: 'assistant'; text: string; toolCalls: ToolCall[]; raw?: unknown }
+  | { role: 'tool'; results: { id: string; name: string; content: string; isError: boolean }[] }
+
+export interface ModelTurn {
+  text: string
+  toolCalls: ToolCall[]
+  raw?: unknown
+}
+
+export interface ToolSpec<S extends z.ZodType = z.ZodType> {
+  description: string
+  input: S
+  run: (input: z.infer<S>) => unknown | Promise<unknown>
+}
+export type ToolSet = Record<string, ToolSpec>
+export const tool = <S extends z.ZodType>(t: ToolSpec<S>): ToolSpec => t as unknown as ToolSpec
+
+export interface ChatModel {
+  readonly name: string
+  next(system: string, history: AgentMessage[], tools: ToolSet): Promise<ModelTurn>
+}
+
+export interface AgentTrace {
+  history: AgentMessage[]
+  finalText: string
+}
+
+export async function runAgent(opts: { model: ChatModel; system: string; tools: ToolSet; history: AgentMessage[]; maxSteps?: number }): Promise<AgentTrace> {
+  const history = [...opts.history]
+  const max = opts.maxSteps ?? 12
+  for (let i = 0; i < max; i++) {
+    const turn = await opts.model.next(opts.system, history, opts.tools)
+    history.push({ role: 'assistant', text: turn.text, toolCalls: turn.toolCalls, raw: turn.raw })
+    if (!turn.toolCalls.length) return { history, finalText: turn.text }
+    const results = []
+    for (const call of turn.toolCalls) results.push({ id: call.id, name: call.name, ...(await dispatch(opts.tools, call)) })
+    history.push({ role: 'tool', results })
+  }
+  return { history, finalText: '（已达到单轮工具调用上限）' }
+}
+
+export async function dispatch(tools: ToolSet, call: ToolCall): Promise<{ content: string; isError: boolean }> {
+  const spec = Object.hasOwn(tools, call.name) ? tools[call.name] : undefined
+  if (!spec) return { content: `未知工具 '${call.name}'。可用工具：${Object.keys(tools).join(', ')}`, isError: true }
+  const parsed = spec.input.safeParse(call.input)
+  if (!parsed.success) return { content: `参数不合法：${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`, isError: true }
+  try {
+    const out = await spec.run(parsed.data)
+    return { content: typeof out === 'string' ? out : JSON.stringify(out), isError: false }
+  } catch (e) {
+    return { content: `工具执行失败：${e instanceof Error ? e.message : String(e)}`, isError: true }
+  }
+}
+
+/** 最近一次某工具的结果（mock 模型用来「读」工具输出）。 */
+export function lastResult(history: AgentMessage[], name: string): { content: string; isError: boolean } | null {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i]
+    if (m.role === 'tool') {
+      const r = m.results.find((x) => x.name === name)
+      if (r) return r
+    }
+  }
+  return null
+}
+export const lastUserText = (h: AgentMessage[]) => [...h].reverse().find((m) => m.role === 'user')?.text ?? ''
+/** 最后一条用户消息之后的消息（本轮） */
+export function sinceLastUser(h: AgentMessage[]): AgentMessage[] {
+  const idx = h.map((m) => m.role).lastIndexOf('user')
+  return h.slice(idx + 1)
+}
