@@ -1,6 +1,7 @@
 // AI 创作助手。它拿到的是一个「能力对象」：只能读作品、读试玩证据、提交提案 —— 没有写库的句柄。
 import { evaluateOps, Id, Op, validateDoc } from '@trpg/schema'
 import type { OpInput, ProposalEvaluation, ScenarioDoc } from '@trpg/schema'
+import { parseMethod } from '@trpg/runtime'
 import { z } from 'zod'
 
 import { lastResult, lastUserText, sinceLastUser, tool } from './loop'
@@ -108,15 +109,16 @@ interface Outline {
   version: number
 }
 
-/** 根据试玩证据做的一条通用修正：给「失败过检定、又只能靠检定拿到」的线索加一个扮演方式。 */
+/** 根据试玩证据做的一条通用修正：给「只能靠检定拿到、而且试玩中没拿到」的线索加一个扮演方式（失败过检定的优先）。 */
 function evidenceOps(evidence: unknown): { ops: OpInput[]; why: string } | null {
   const ev = evidence as { sessions?: { cluesMissed?: { clue: string; title: string; methods: string[]; failedWith: string[] }[] }[] }
   const missed = (ev.sessions ?? []).flatMap((s) => s.cluesMissed ?? [])
-  const target = missed.find((m) => m.failedWith.length > 0) ?? missed[0]
+  const gated = missed.filter((m) => m.methods.length > 0 && m.methods.every((x) => parseMethod(x).kind === 'skill'))
+  const target = gated.find((m) => m.failedWith.length > 0) ?? gated[0]
   if (!target) return null
   return {
     ops: [{ op: 'editClue', id: target.clue, patch: { reveal: [...target.methods, '询问在场的 NPC'] } }],
-    why: `试玩中调查员在「${target.title}」上${target.failedWith.length ? `用 ${target.failedWith.join('、')} 检定失败` : '没有拿到线索'}，它只能靠检定获得，容易卡关。建议补一种扮演方式（询问在场的 NPC），保留原有检定。`,
+    why: `试玩中调查员没有拿到「${target.title}」${target.failedWith.length ? `（${target.failedWith.join('、')} 检定失败）` : ''}。它只能靠技能检定（${target.methods.join('；')}）获得，容易卡关。建议补一种扮演方式「询问在场的 NPC」，保留原有检定。`,
   }
 }
 
@@ -154,7 +156,7 @@ export class MockAssistantModel implements ChatModel {
       const ev = lastResultIn(turn, 'read_playtest_evidence')
       if (!ev) return call('read_playtest_evidence', {})
       const fix = evidenceOps(JSON.parse(ev.content))
-      if (!fix) return say('试玩记录里没有发现错过的线索或卡住的地方，暂时不需要修改。')
+      if (!fix) return say('试玩记录里没有发现「只能靠检定、又没拿到」的线索，暂时不需要修改。')
       return call('propose_ops', { baseVersion: version, ops: fix.ops, rationale: fix.why })
     }
     return say('（mock 模式）我能演示两类请求：\n1. 「加一个分支：调查员可以贿赂灯塔看守拿到钥匙」\n2. 「根据试玩记录提修改建议」\n配置 ANTHROPIC_API_KEY 后可以自由对话。')

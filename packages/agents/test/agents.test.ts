@@ -147,3 +147,20 @@ describe('AI KP', () => {
     expect(r.state.status).toBe('playing')
   })
 })
+
+describe('闭环：试玩证据 → 助手提案', () => {
+  it('mock 助手读取试玩证据，针对只能靠检定、又失败了的线索提出修改', async () => {
+    const doc = loadLighthouse()
+    const snap = compileSnapshot(doc, 'w', 1)
+    let { state } = startGame(snap, 'ev')
+    state = { ...state, current: 'harbor', visited: [...state.visited, 'harbor'], failed: ['cult-boat:侦查'] }
+    const { playtestEvidence } = await import('@trpg/runtime')
+    const evidence = { sessions: [playtestEvidence(snap, state, [])] }
+    const store = { pending: [] as unknown[][] }
+    const cap = createCapabilities({ head: () => ({ version: 1, doc }), evidence: () => evidence, savePending: (_b, ops) => (store.pending.push(ops), 'p1') })
+    const trace = await runAgent({ model: new MockAssistantModel(), system: '', tools: assistantTools(cap), history: [{ role: 'user', text: '根据试玩记录提修改建议' }] })
+    expect(store.pending).toHaveLength(1)
+    expect(store.pending[0]).toEqual([{ op: 'editClue', id: 'cult-boat', patch: { reveal: ['侦查 / 困难', '询问在场的 NPC'] } }])
+    expect(trace.finalText).toContain('已提交提案')
+  })
+})
