@@ -145,8 +145,8 @@ function NewWork({ onClose }: { onClose: () => void }) {
         {starter === 'ai' && (
           <label className="field">
             <span className="label">附上文档（可选）</span>
-            <input type="file" accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm" aria-label="附上文档" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-            <span className="hint">设定集、故事大纲、旧模组都行：PDF、Word、Markdown、TXT。AI 会读文档再起草，长文档按需分段读。</span>
+            <input type="file" accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm,.png,.jpg,.jpeg,.webp" aria-label="附上文档" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+            <span className="hint">设定集、故事大纲、旧模组、地图都行：PDF、Word、图片、Markdown、TXT。AI 会读文档再起草，长文档按需分段读。</span>
           </label>
         )}
         {err && (

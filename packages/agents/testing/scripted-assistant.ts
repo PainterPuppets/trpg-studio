@@ -43,10 +43,16 @@ export class ScriptedAssistant implements ChatModel {
     const att = /【附件《(.+?)》id: (\S+?)，/.exec(lastUserText(history))
     if (att) {
       const [, name, id] = att
-      if (stage === 0) return call('read_attachment', { id, from: 0, length: 2000 })
+      if (stage === 0) return call('read_attachment', { id, offset: 1, limit: 50 })
       if (stage === 1) {
         const r = lastResult(history, 'read_attachment')
-        const body = (r?.content ?? '').split('\n\n').slice(1).join('\n\n').replace(/\n\n（[^）]*）$/, '').slice(0, 300)
+        // 结果是带行号的行（「    3\t正文」），去掉行号
+        const body = (r?.content ?? '')
+          .split('\n')
+          .filter((l) => /^\s*\d+\t/.test(l))
+          .map((l) => l.replace(/^\s*\d+\t/, ''))
+          .join('\n')
+          .slice(0, 300)
         return call('propose_changes', { summary: `按《${name}》补一条世界书`, changes: [{ op: 'upsert', kind: 'lore', entity: { id: `doc-${d.lore.length + 1}`, title: `文档：${name}`, keys: [], always: false, content: body } }] })
       }
       const r = lastResult(history, 'propose_changes')

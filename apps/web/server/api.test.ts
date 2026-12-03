@@ -1,4 +1,4 @@
-import type { ChatModel, ModelTurn } from '@trpg/agents'
+import { type ChatModel, dispatch, type ModelTurn } from '@trpg/agents'
 import { ScriptedAssistant, ScriptedKp, scriptedSuggest } from '@trpg/agents/testing'
 import { DEMO_SEED as seed } from '@trpg/schema/seed'
 import { beforeAll, describe, expect, it } from 'vitest'
@@ -8,7 +8,10 @@ import { openDb } from './db'
 
 // 脚本假模型：只在测试里注入（产品不注入，没配模型就是「未连接」）
 const scripted = { kpModel: (doc: any) => (get: any, pl: any) => new ScriptedKp(doc, get, pl), assistantModel: (doc: any) => new ScriptedAssistant(doc), suggest: async (i: any) => scriptedSuggest(i) }
-const app = createApp({ db: openDb(':memory:'), ...scripted })
+const db = openDb(':memory:')
+const app = createApp({ db, ...scripted })
+/** 1×1 的 PNG */
+const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))
 const req = async (method: string, path: string, body?: unknown) => {
   const r = await app.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
   return { status: r.status, json: (await r.json()) as any }
@@ -48,27 +51,74 @@ describe('附件：上传文档，Agent 按文档提案', () => {
     expect(cs.summary).toContain('河神传说')
     expect(JSON.stringify(cs.changes)).toContain('七月十五')
   })
-  it('不支持的文件和扫描件给出可读的错误；别的剧本的附件不能用', async () => {
+  it('图片收原件；损坏的图片、不支持的格式给出可读的错误；别的剧本的附件不能用', async () => {
     const w = (await req('POST', '/works', { starter: 'demo' })).json.id
     const sid = (await req('GET', `/works/${w}/workspace`)).json.id
     const bad = await upload(sid, '图.png', new Uint8Array([137, 80, 78, 71]), 'image/png')
     expect(bad.status).toBe(422)
-    expect(bad.json.error).toContain('暂时不支持图片')
+    expect(bad.json.error).toContain('已损坏')
+    const img = await upload(sid, '地图.png', PNG, 'image/png')
+    expect(img.json).toMatchObject({ kind: 'image', mediaType: 'image/png' })
+    const raw = await app.request(`/api/attachments/${img.json.id}/raw`)
+    expect(raw.headers.get('content-type')).toBe('image/png')
+    expect(new Uint8Array(await raw.arrayBuffer())).toEqual(PNG)
     expect((await upload(sid, '旧.doc', 'x', 'application/msword')).json.error).toContain('.docx')
     const w2 = (await req('POST', '/works', { starter: 'blank' })).json.id
     const sid2 = (await req('GET', `/works/${w2}/workspace`)).json.id
     const other = (await upload(sid2, 'a.txt', '别的剧本的文档', 'text/plain')).json.id
     expect((await req('POST', `/sessions/${sid}/chat`, { text: '看看', attachments: [other] })).status).toBe(409)
   })
-  it('长文档：工具分段读、搜索；消息里只放开头', async () => {
+  it('长文字：工具按行号分段读、搜索', async () => {
+    const { assistantTools, TEXT_ONLY } = await import('@trpg/agents')
+    const lines = [...Array.from({ length: 900 }, (_, i) => `第${i + 1}段：渡口的夜很长。`), '关键线索：铜铃在葛老四身上。']
+    const src = { caps: TEXT_ONLY, list: () => [{ id: 'a1', name: '长.txt', kind: 'text' as const, lines: lines.length, pages: 0 }], lines: () => lines, pageTexts: () => [], pdfPages: async () => new Uint8Array(), image: () => { throw new Error() } }
+    const tools = assistantTools(() => ({}) as never, () => 'x', src)
+    const part = (await tools.read_attachment.run({ id: 'a1' })) as string
+    expect(part).toContain('第 1–400 行')
+    expect(part).toContain('    1\t第1段')
+    expect(part).toContain('接着读 offset=401')
+    const tail = (await tools.read_attachment.run({ id: 'a1', offset: 899, limit: 10 })) as string
+    expect(tail).toContain('  901\t关键线索')
+    expect(tail).toContain('已读到结尾')
+    const hits = (await tools.search_attachment.run({ id: 'a1', query: '铜铃' })) as { line: number; text: string }[]
+    expect(hits).toEqual([{ line: 901, text: '关键线索：铜铃在葛老四身上。' }])
+  })
+  it('PDF：能看 PDF 的模型按页拿原件（拆出那几页），只认文字的模型拿那几页的文字；一次最多 20 页', async () => {
+    const { PDFDocument } = await import('pdf-lib')
+    const pdf = await PDFDocument.create()
+    for (let i = 0; i < 25; i++) pdf.addPage([200, 200])
+    const bytes = await pdf.save()
+    const w = (await req('POST', '/works', { starter: 'blank' })).json.id
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    const up = (await upload(sid, '扫描.pdf', bytes as BlobPart, 'application/pdf')).json
+    expect(up).toMatchObject({ kind: 'pdf', pages: 25 })
+    const { attachmentSource } = await import('./attach')
     const { assistantTools } = await import('@trpg/agents')
-    const long = Array.from({ length: 400 }, (_, i) => `第${i}段：渡口的夜很长。`).join('\n') + '\n关键线索：铜铃在葛老四身上。'
-    const tools = assistantTools(() => openDb(':memory:') && ({} as never), () => 'x', { list: () => [{ id: 'a1', name: '长.txt', chars: long.length }], text: () => long })
-    const part = (await tools.read_attachment.run({ id: 'a1', from: 0, length: 100 })) as string
-    expect(part).toContain('第 0–100 字')
-    expect(part).toContain('下一段 from=100')
-    const hits = (await tools.search_attachment.run({ id: 'a1', query: '铜铃' })) as { from: number; text: string }[]
-    expect(hits[0].text).toContain('铜铃在葛老四身上')
+    const files = db.attachments(sid)
+    const vision = assistantTools(() => ({}) as never, () => 'x', attachmentSource(db, files, { images: true, pdf: true, mediaInToolResults: true }))
+    const r = await dispatch(vision, { id: 'c', name: 'read_attachment', input: { id: up.id, pages: '3-5' } })
+    expect(r.content).toContain('第 3–5 页的原件')
+    expect(r.media?.[0].mediaType).toBe('application/pdf')
+    expect((await PDFDocument.load(r.media![0].data)).getPageCount()).toBe(3)
+    expect((await dispatch(vision, { id: 'c', name: 'read_attachment', input: { id: up.id, pages: '1-25' } })).content).toContain('一次最多读 20 页')
+    const textOnly = assistantTools(() => ({}) as never, () => 'x', attachmentSource(db, files, { images: false, pdf: false, mediaInToolResults: false }))
+    const t = await dispatch(textOnly, { id: 'c', name: 'read_attachment', input: { id: up.id, pages: '2' } })
+    expect(t.media).toBeUndefined()
+    expect(t.content).toContain('【第 2 页】')
+  })
+  it('附件随消息交给模型：能看图的模型拿到原图，只认文字的模型拿到说明', async () => {
+    const { inlineAttachments } = await import('./attach')
+    const w = (await req('POST', '/works', { starter: 'blank' })).json.id
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    const img = (await upload(sid, '地图.png', PNG, 'image/png')).json
+    const vision = await inlineAttachments(db, '看图', [img], true, { images: true, pdf: true, mediaInToolResults: false })
+    expect(vision.media?.[0]).toMatchObject({ mediaType: 'image/png', name: '地图.png' })
+    expect(vision.text).toContain(`【附件《地图.png》id: ${img.id}，图片】`)
+    const blind = await inlineAttachments(db, '看图', [img], true, { images: false, pdf: false, mediaInToolResults: false })
+    expect(blind.media).toBeUndefined()
+    expect(blind.text).toContain('当前模型看不了图片')
+    const older = await inlineAttachments(db, '看图', [img], false, { images: true, pdf: true, mediaInToolResults: false })
+    expect(older.media).toBeUndefined()
   })
 })
 

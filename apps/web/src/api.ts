@@ -59,6 +59,9 @@ export interface AttachmentInfo {
   kind: string
   size: number
   chars: number
+  /** PDF 页数 */
+  pages: number
+  mediaType: string
   truncated: boolean
 }
 export interface ThreadInfo {

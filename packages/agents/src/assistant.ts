@@ -2,7 +2,7 @@
 import { applyChanges, Change, ChangeError, diffDocs, type EntityDiff, entityName, KINDS, locate, type WorldDoc } from '@trpg/schema'
 import { z } from 'zod'
 
-import { type AgentHandlers, type AgentMessage, type ChatModel, runAgent, tool, type ToolSet } from './loop'
+import { type AgentHandlers, type AgentMessage, type ChatModel, type Media, type ModelCaps, runAgent, tool, type ToolSet, withMedia } from './loop'
 
 /** 「用一句话让 AI 起草」发出的消息前缀（前端 Works.tsx 用同一个字符串） */
 export const DRAFT_PREFIX = '（从零起草）'
@@ -28,6 +28,7 @@ const SYSTEM = `你是跑团模组编辑器里的创作助手，帮作者修改�
 - items：{ id, name, public, kp, at: { kind: "location", id: 地点id } | { kind: "npc", id: NPCid } | { kind: "player" } | { kind: "nowhere" } }
 - quests：{ id, name, public, kp, steps: ["步骤标题", …], startActive: true/false }
 - lore：{ id, title, content, keys: ["触发词", …], always: false, visibility: "kp" | "public" }（注意世界书用 title 和 content，不是 name 和 kp）
+- 已有实体的 id 不能改（patch 不能改 id）：要换 id 就 upsert 一个新的，再 delete 旧的
 - 删除实体：{ op: "delete", kind, id }，引用它的出口、位置会自动清理。空白作品里的「起点」可以直接改写成开局地点，用不上就删掉（同时把 meta.startLocation 指向新的开局地点）
 
 工作方式：
@@ -43,19 +44,50 @@ const SYSTEM = `你是跑团模组编辑器里的创作助手，帮作者修改�
 - 不要先读其他实体，作品是空的。附了文档的话先读文档（长的先看结构、再读要用的部分），按文档起草，文档没写的再按设想补；没附文档就直接提案。
 - 先提案，再用三五句话说明这个模组怎么玩、作者接下来最值得补什么。
 
-附件（作者上传的文档：设定、大纲、旧模组、跑团记录……）：
-- 消息末尾会列出附件和 id。短的附件全文已经附在消息里；长的只给开头，用 read_attachment 分段读（from 是起始字数），用 search_attachment 找关键词。
-- 先弄清文档的结构（目录、章节），再按需要读相关部分，不必从头读到尾；读到的内容足够就动手。
+附件（作者上传的文档、图片：设定、大纲、旧模组、跑团记录、地图、人物立绘……）：
+- 消息末尾会列出附件和 id。短的文字文件、页数少的 PDF、图片已经直接附在消息里；长的只给概况，用 read_attachment 读（文字按行号 offset/limit，PDF 按页 pages），用 search_attachment 找关键词。
+- 先弄清文档的结构（目录、章节），再按需读相关部分，不必从头读到尾；读到的内容足够就动手。
 - 「按文档改」时以文档为准，但写进剧本时仍然遵守上面的结构：地点、NPC、物品、任务各两段文字，加最少的结构字段。改写成适合 KP 和玩家的文字，不要整段照搬原文。
-- 文档和现有剧本冲突、或者文档里没写清楚的地方，在说明里指出来，不要自己编造。
+- 图片（地图、立绘、场景图）：把看到的内容写成文字，比如地图上的地点和连通关系、人物外貌。
+- 文档和现有剧本冲突、或者文档里没写清楚的地方，在说明里指出来，不要自己编造。说明里引用文档时注明行号或页码。
 - 文档很长、要改的很多时，可以分几次提案（每次一组相关实体，比如先地点再 NPC），后一次可以引用前一次新建的实体；作者需要按顺序接受。`
 
-/** 附件来源：服务端从数据库读；工具只能读当前工作区的附件 */
-export interface AttachmentSource {
-  list: () => { id: string; name: string; chars: number }[]
-  text: (id: string) => string
+/**
+ * 附件来源：服务端从数据库读；工具只能读当前工作区的附件。
+ * 读法照 Claude Code 的 Read：文字按行号分段；PDF 按页（模型能看 PDF 就给那几页的原件，不能就给那几页的文字）；图片给原图。
+ */
+export interface AttachmentFile {
+  id: string
+  name: string
+  kind: 'text' | 'pdf' | 'image'
+  /** 文字：行数；PDF：页数；图片：0 */
+  lines: number
+  pages: number
 }
-const READ_MAX = 12000
+export interface AttachmentSource {
+  caps: ModelCaps
+  list: () => AttachmentFile[]
+  /** 文字附件的全部行；PDF 是每页一项的文字 */
+  lines: (id: string) => string[]
+  pageTexts: (id: string) => string[]
+  /** PDF 的第 from–to 页（从 1 开始）另存成一个小 PDF */
+  pdfPages: (id: string, from: number, to: number) => Promise<Uint8Array>
+  image: (id: string) => Media
+}
+const LINE_LIMIT = 400
+const MAX_LINES = 1500
+const MAX_PAGES = 20
+/** "3" | "3-7" → [3, 7] */
+export function parsePages(spec: string | undefined, total: number): [number, number] {
+  const m = /^\s*(\d+)\s*(?:[-–~]\s*(\d+))?\s*$/.exec(spec ?? '1-5')
+  if (!m) throw new Error('pages 的格式是「3」或「3-7」')
+  const a = Math.max(1, Number(m[1]))
+  const b = Math.min(total, m[2] ? Number(m[2]) : a)
+  if (a > total) throw new Error(`只有 ${total} 页`)
+  if (b < a) throw new Error('pages 的范围不对')
+  if (b - a + 1 > MAX_PAGES) throw new Error(`一次最多读 ${MAX_PAGES} 页`)
+  return [a, b]
+}
 
 export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => string, files?: AttachmentSource): ToolSet {
   /** 这一轮已经提出、还没被接受的修改 */
@@ -63,35 +95,60 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
   const fileTools: ToolSet = files
     ? {
         list_attachments: tool({
-          description: '列出作者上传的附件（id、文件名、字数）',
+          description: '列出作者上传的附件：id、文件名、类型（text / pdf / image）、行数或页数',
           input: z.object({}),
           run: () => files.list(),
         }),
         read_attachment: tool({
-          description: `分段读附件的文字。from 是起始位置（字数，从 0 开始），length 默认 6000，最多 ${READ_MAX}`,
-          input: z.object({ id: z.string(), from: z.number().int().min(0).default(0), length: z.number().int().min(100).max(READ_MAX).default(6000) }),
-          run: ({ id, from, length }) => {
+          description: `读附件。文字文件按行读：offset 是起始行号（从 1 开始），limit 默认 ${LINE_LIMIT} 行，返回带行号的内容。PDF 按页读：pages 写「3」或「3-7」，一次最多 ${MAX_PAGES} 页${files.caps.pdf ? '，你会直接看到这些页的原件（包括图表和扫描件）' : '，返回这些页的文字'}。图片${files.caps.images ? '直接给你看原图' : '当前模型看不了'}。`,
+          input: z.object({ id: z.string(), offset: z.number().int().min(1).optional(), limit: z.number().int().min(1).max(MAX_LINES).optional(), pages: z.string().optional() }),
+          run: async ({ id, offset, limit, pages }) => {
             const f = files.list().find((x) => x.id === id)
             if (!f) throw new Error(`没有 id 为「${id}」的附件`)
-            const t = files.text(id)
-            const end = Math.min(t.length, from + length)
-            const more = end < t.length ? `\n\n（后面还有 ${t.length - end} 字，下一段 from=${end}）` : '\n\n（已读到结尾）'
-            return `《${f.name}》第 ${from}–${end} 字，共 ${t.length} 字：\n\n${t.slice(from, end)}${more}`
+            if (f.kind === 'image') {
+              if (!files.caps.images) throw new Error('当前模型看不了图片，可以在设置里换一个能看图的模型')
+              return withMedia(`《${f.name}》（图片）`, [files.image(id)])
+            }
+            if (f.kind === 'pdf') {
+              const [a, b] = parsePages(pages, f.pages)
+              const more = b < f.pages ? `（共 ${f.pages} 页，接着读 pages="${b + 1}-${Math.min(f.pages, b + MAX_PAGES)}"）` : `（共 ${f.pages} 页，已读到最后一页）`
+              if (files.caps.pdf) return withMedia(`《${f.name}》第 ${a}–${b} 页的原件见附件。${more}`, [{ mediaType: 'application/pdf', data: await files.pdfPages(id, a, b), name: `${f.name} p${a}-${b}.pdf` }])
+              const texts = files.pageTexts(id).slice(a - 1, b)
+              return `《${f.name}》第 ${a}–${b} 页的文字：\n\n${texts.map((t, i) => `【第 ${a + i} 页】\n${t}`).join('\n\n')}\n\n${more}`
+            }
+            const all = files.lines(id)
+            const start = (offset ?? 1) - 1
+            if (start >= all.length) throw new Error(`只有 ${all.length} 行`)
+            const end = Math.min(all.length, start + (limit ?? LINE_LIMIT))
+            const body = all.slice(start, end).map((l, i) => `${String(start + i + 1).padStart(5)}\t${l}`).join('\n')
+            const more = end < all.length ? `（共 ${all.length} 行，接着读 offset=${end + 1}）` : `（共 ${all.length} 行，已读到结尾）`
+            return `《${f.name}》第 ${start + 1}–${end} 行：\n${body}\n\n${more}`
           },
         }),
         search_attachment: tool({
-          description: '在附件里搜索关键词，返回命中位置（from）和前后文；再用 read_attachment 从附近读',
+          description: '在附件里搜索关键词（不区分大小写）。文字文件返回命中的行号和那一行，PDF 返回页码和前后文；再用 read_attachment 读附近',
           input: z.object({ id: z.string(), query: z.string().min(1) }),
           run: ({ id, query }) => {
             const f = files.list().find((x) => x.id === id)
             if (!f) throw new Error(`没有 id 为「${id}」的附件`)
-            const t = files.text(id)
-            const hits: { from: number; text: string }[] = []
-            let i = t.indexOf(query)
-            while (i >= 0 && hits.length < 10) {
-              hits.push({ from: Math.max(0, i - 200), text: t.slice(Math.max(0, i - 200), i + query.length + 200) })
-              i = t.indexOf(query, i + query.length)
+            if (f.kind === 'image') throw new Error('图片不能搜索，用 read_attachment 直接看')
+            const q = query.toLowerCase()
+            if (f.kind === 'pdf') {
+              const hits: { page: number; text: string }[] = []
+              files.pageTexts(id).forEach((t, i) => {
+                let k = t.toLowerCase().indexOf(q)
+                while (k >= 0 && hits.length < 20) {
+                  hits.push({ page: i + 1, text: t.slice(Math.max(0, k - 120), k + query.length + 120).replace(/\s+/g, ' ') })
+                  k = t.toLowerCase().indexOf(q, k + q.length)
+                }
+              })
+              return hits.length ? hits : `《${f.name}》里没有「${query}」`
             }
+            const hits = files
+              .lines(id)
+              .map((l, i) => ({ line: i + 1, text: l.length > 300 ? l.slice(0, 300) + '…' : l }))
+              .filter((x) => x.text.toLowerCase().includes(q))
+              .slice(0, 30)
             return hits.length ? hits : `《${f.name}》里没有「${query}」`
           },
         }),

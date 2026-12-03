@@ -2,12 +2,16 @@
 // 这里只负责「中立消息格式 ↔ AI SDK ModelMessage」的转换。
 import { generateText, type LanguageModel, type ModelMessage, streamText, tool as aiTool } from 'ai'
 
-import type { AgentMessage, ChatModel, ModelTurn, ToolSet } from './loop'
+import { type AgentMessage, type ChatModel, type Media, type ModelCaps, type ModelTurn, TEXT_ONLY, type ToolSet } from './loop'
 
-function toMessages(history: AgentMessage[]): ModelMessage[] {
+/** 图片用 image 片段，其余（PDF）用 file 片段 */
+const mediaPart = (m: Media) =>
+  m.mediaType.startsWith('image/') ? { type: 'image' as const, image: m.data, mediaType: m.mediaType } : { type: 'file' as const, data: m.data, mediaType: m.mediaType, filename: m.name }
+
+export function toMessages(history: AgentMessage[], caps: ModelCaps = TEXT_ONLY): ModelMessage[] {
   const out: ModelMessage[] = []
   for (const m of history) {
-    if (m.role === 'user') out.push({ role: 'user', content: m.text })
+    if (m.role === 'user') out.push(m.media?.length ? { role: 'user', content: [{ type: 'text', text: m.text }, ...m.media.map(mediaPart)] } : { role: 'user', content: m.text })
     else if (m.role === 'assistant') {
       // raw：模型原样返回的 assistant 消息（含 reasoning 等），回传时不改写
       if (m.raw) out.push(m.raw as ModelMessage)
@@ -19,16 +23,25 @@ function toMessages(history: AgentMessage[]): ModelMessage[] {
             ...m.toolCalls.map((c) => ({ type: 'tool-call' as const, toolCallId: c.id, toolName: c.name, input: c.input })),
           ],
         })
-    } else
+    } else {
+      // 工具读出来的图片 / PDF：能放进工具结果就放（Anthropic），不能就放进紧跟着的一条用户消息（各家都认）
+      const inline = caps.mediaInToolResults
       out.push({
         role: 'tool',
         content: m.results.map((r) => ({
           type: 'tool-result' as const,
           toolCallId: r.id,
           toolName: r.name,
-          output: r.isError ? { type: 'error-text' as const, value: r.content } : { type: 'text' as const, value: r.content },
+          output: r.isError
+            ? { type: 'error-text' as const, value: r.content }
+            : inline && r.media?.length
+              ? { type: 'content' as const, value: [{ type: 'text' as const, text: r.content }, ...r.media.map((x) => ({ type: 'file' as const, data: { type: 'data' as const, data: x.data }, mediaType: x.mediaType, filename: x.name }))] }
+              : { type: 'text' as const, value: r.media?.length ? `${r.content}\n（内容见下一条消息）` : r.content },
         })),
       })
+      const carried = inline ? [] : m.results.flatMap((r) => (r.isError ? [] : (r.media ?? [])))
+      if (carried.length) out.push({ role: 'user', content: [{ type: 'text', text: '（上面工具读取的内容）' }, ...carried.map(mediaPart)] })
+    }
   }
   return out
 }
@@ -37,8 +50,11 @@ export class AiSdkModel implements ChatModel {
   constructor(
     private model: LanguageModel,
     readonly name: string,
-    private opts: { providerOptions?: Record<string, Record<string, unknown>>; maxOutputTokens?: number } = {},
+    private opts: { providerOptions?: Record<string, Record<string, unknown>>; maxOutputTokens?: number; caps?: ModelCaps } = {},
   ) {}
+  get caps() {
+    return this.opts.caps ?? TEXT_ONLY
+  }
 
   private toolDefs(tools: ToolSet) {
     // 不给 execute：模型的工具调用原样返回，由 loop.ts 校验并执行。
@@ -50,7 +66,7 @@ export class AiSdkModel implements ChatModel {
     const res = await generateText({
       model: this.model,
       instructions: system,
-      messages: toMessages(history),
+      messages: toMessages(history, this.caps),
       tools: this.toolDefs(tools),
       maxOutputTokens: this.opts.maxOutputTokens,
       maxRetries: 1,
@@ -70,7 +86,7 @@ export class AiSdkModel implements ChatModel {
     const res = streamText({
       model: this.model,
       instructions: system,
-      messages: toMessages(history),
+      messages: toMessages(history, this.caps),
       tools: this.toolDefs(tools),
       maxOutputTokens: this.opts.maxOutputTokens,
       maxRetries: 1,

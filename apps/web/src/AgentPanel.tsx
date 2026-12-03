@@ -74,7 +74,9 @@ interface Att {
   info?: AttachmentInfo
   error?: string
 }
-const ACCEPT = '.pdf,.docx,.md,.markdown,.txt,.csv,.tsv,.json,.yaml,.yml,.html,.htm'
+const ACCEPT = '.pdf,.docx,.md,.markdown,.txt,.csv,.tsv,.json,.yaml,.yml,.html,.htm,.png,.jpg,.jpeg,.gif,.webp'
+/** 附件的一行说明：图片、PDF 页数、文字字数 */
+const attDesc = (a: AttachmentInfo) => (a.kind === 'image' ? '图片' : a.kind === 'pdf' && a.pages ? `PDF · ${a.pages} 页` : `${a.kind.toUpperCase()} · ${fmtChars(a.chars)}`)
 const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`)
 const fmtChars = (n: number) => (n < 10000 ? `${n} 字` : `${(n / 10000).toFixed(1)} 万字`)
 
@@ -503,7 +505,7 @@ export function AgentPanel(props: {
       {dragging && (
         <div className="drop-hint" aria-hidden="true">
           <FileIcon />
-          松开上传：PDF、Word、Markdown、TXT
+          松开上传：PDF、Word、图片、Markdown、TXT
         </div>
       )}
       <div className="agent-foot">
@@ -544,7 +546,7 @@ export function AgentPanel(props: {
             <PopMenu label="添加">
               <MenuRow active={false} onPick={() => { setMenu(null); fileInput.current?.click() }}>
                 <span>上传文件…</span>
-                <span className="dim" style={{ fontSize: 12 }}>PDF、Word、Markdown、TXT · 也可以拖进来或粘贴</span>
+                <span className="dim" style={{ fontSize: 12 }}>PDF、Word、图片、Markdown、TXT · 也可以拖进来或粘贴</span>
               </MenuRow>
               <MenuRow active={false} onPick={() => setMenu({ kind: 'mention', q: '', i: 0 })}>
                 <span>引用实体</span>
@@ -566,11 +568,11 @@ export function AgentPanel(props: {
           {(refs.length > 0 || atts.length > 0) && (
             <div className="cbox-refs">
               {atts.map((a) => (
-                <span key={a.key} className={`att-chip${a.error ? ' bad' : ''}`} title={a.error ?? (a.info ? `${a.name} · ${fmtChars(a.info.chars)}` : '上传中…')} data-testid="att-chip">
-                  {a.info || a.error ? <FileIcon /> : <span className="spin" aria-label="上传中" />}
+                <span key={a.key} className={`att-chip${a.error ? ' bad' : ''}`} title={a.error ?? (a.info ? `${a.name} · ${attDesc(a.info)}` : '上传中…')} data-testid="att-chip">
+                  {a.info?.kind === 'image' ? <img className="att-thumb" src={`/api/attachments/${a.info.id}/raw`} alt="" /> : a.info || a.error ? <FileIcon /> : <span className="spin" aria-label="上传中" />}
                   <span className="att-t">
                     <span className="att-n">{a.name}</span>
-                    <span className="att-s">{a.error ? a.error : a.info ? `${fmtChars(a.info.chars)}${a.info.truncated ? ' · 已截断' : ''}` : `${fmtSize(a.size)} · 读取中…`}</span>
+                    <span className="att-s">{a.error ? a.error : a.info ? `${attDesc(a.info)}${a.info.truncated ? ' · 已截断' : ''}` : `${fmtSize(a.size)} · 读取中…`}</span>
                   </span>
                   <button type="button" onClick={() => setAtts((x) => x.filter((y) => y.key !== a.key))} aria-label={`移除附件 ${a.name}`}>
                     ×
@@ -928,13 +930,19 @@ function UserBubble({ raw, atts }: { raw: string; atts: AttachmentInfo[] }) {
       {atts.length > 0 && (
         <div className="bubble-atts">
           {atts.map((a) => (
-            <span key={a.id} className="att-chip" title={`${a.name} · ${fmtChars(a.chars)}`}>
-              <FileIcon />
-              <span className="att-t">
-                <span className="att-n">{a.name}</span>
-                <span className="att-s">{a.kind.toUpperCase()} · {fmtChars(a.chars)}</span>
-              </span>
-            </span>
+            a.kind === 'image' ? (
+              <a key={a.id} className="att-img" href={`/api/attachments/${a.id}/raw`} target="_blank" rel="noreferrer" title={a.name}>
+                <img src={`/api/attachments/${a.id}/raw`} alt={a.name} />
+              </a>
+            ) : (
+              <a key={a.id} className="att-chip" title={`${a.name} · ${attDesc(a)}`} {...(a.kind === 'pdf' && a.pages ? { href: `/api/attachments/${a.id}/raw`, target: '_blank', rel: 'noreferrer' } : {})}>
+                <FileIcon />
+                <span className="att-t">
+                  <span className="att-n">{a.name}</span>
+                  <span className="att-s">{attDesc(a)}</span>
+                </span>
+              </a>
+            )
           ))}
         </div>
       )}
@@ -967,7 +975,11 @@ function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPa
         : it.name === 'search' || it.name === 'search_attachment'
           ? `「${String(inp.query)}」`
           : it.name === 'read_attachment'
-            ? `第 ${Number(inp.from ?? 0)} 字起`
+            ? inp.pages
+              ? `第 ${String(inp.pages)} 页`
+              : inp.offset
+                ? `第 ${Number(inp.offset)} 行起`
+                : ''
           : it.name === 'propose_changes'
             ? String(inp.summary ?? '')
             : ''

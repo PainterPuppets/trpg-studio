@@ -71,6 +71,9 @@ export interface AttachmentInfo {
   kind: string
   size: number
   chars: number
+  /** PDF 页数；其余是 0 */
+  pages: number
+  mediaType: string
   truncated: boolean
 }
 export interface ThreadRow {
@@ -145,6 +148,11 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, kind TEXT NOT NULL,
     size INTEGER NOT NULL, chars INTEGER NOT NULL, truncated INTEGER NOT NULL DEFAULT 0, text TEXT NOT NULL, created_at TEXT NOT NULL
   )`)
+  // 图片、PDF 的原件（模型能看就直接给它看）
+  const acols = new Set((db.prepare('PRAGMA table_info(attachments)').all() as { name: string }[]).map((c) => c.name))
+  if (!acols.has('data')) db.exec('ALTER TABLE attachments ADD COLUMN data BLOB')
+  if (!acols.has('pages')) db.exec('ALTER TABLE attachments ADD COLUMN pages INTEGER NOT NULL DEFAULT 0')
+  if (!acols.has('media_type')) db.exec("ALTER TABLE attachments ADD COLUMN media_type TEXT NOT NULL DEFAULT 'text/plain'")
   // 旧数据：每个会话已有的消息归成一段对话
   for (const r of db.prepare('SELECT session_id, MIN(created_at) AS first, MAX(created_at) AS last FROM messages WHERE thread_id IS NULL GROUP BY session_id').all() as { session_id: string; first: string; last: string }[]) {
     const tid = newId('t')
@@ -174,7 +182,7 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
   const one = <T>(sql: string, ...args: Arg[]) => db.prepare(sql).get(...args) as T | undefined
   const all = <T>(sql: string, ...args: Arg[]) => db.prepare(sql).all(...args) as T[]
   const attachmentInfo = (id: string): AttachmentInfo | null => {
-    const r = one<Omit<AttachmentInfo, 'truncated'> & { truncated: number }>('SELECT id, name, kind, size, chars, truncated FROM attachments WHERE id = ?', id)
+    const r = one<Omit<AttachmentInfo, 'truncated'> & { truncated: number }>('SELECT id, name, kind, size, chars, pages, media_type AS mediaType, truncated FROM attachments WHERE id = ?', id)
     return r ? { ...r, truncated: !!r.truncated } : null
   }
   const run = (sql: string, ...args: Arg[]) => db.prepare(sql).run(...args)
@@ -331,11 +339,19 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
       if (thread) run('UPDATE threads SET updated_at = ? WHERE id = ?', now(), thread)
     },
     // ---------- 附件 ----------
-    addAttachment(sid: string, a: { name: string; kind: string; size: number; text: string; truncated: boolean }) {
+    addAttachment(sid: string, a: { name: string; kind: string; size: number; text: string; truncated: boolean; pages?: number; mediaType?: string; data?: Uint8Array | null }) {
       session(sid)
       const id = newId('att')
-      run('INSERT INTO attachments (id, session_id, name, kind, size, chars, truncated, text, created_at) VALUES (?,?,?,?,?,?,?,?,?)', id, sid, a.name, a.kind, a.size, a.text.length, a.truncated ? 1 : 0, a.text, now())
+      db.prepare('INSERT INTO attachments (id, session_id, name, kind, size, chars, truncated, text, pages, media_type, data, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(
+        id, sid, a.name, a.kind, a.size, a.text.replaceAll('\f', '').length, a.truncated ? 1 : 0, a.text, a.pages ?? 0, a.mediaType ?? 'text/plain', a.data ?? null, now(),
+      )
       return attachmentInfo(id)!
+    },
+    /** 原件（图片、PDF）；文字类附件没有 */
+    attachmentData(id: string) {
+      const r = one<{ data: Uint8Array | null; media_type: string; name: string }>('SELECT data, media_type, name FROM attachments WHERE id = ?', id)
+      if (!r) throw new NotFound(`附件 ${id} 不存在`)
+      return r
     },
     attachmentInfo,
     /** 全文（只给服务端组装 Agent 的输入、工具读取用；前端只拿 info） */

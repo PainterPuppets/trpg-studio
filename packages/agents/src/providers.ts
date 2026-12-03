@@ -8,7 +8,7 @@ import { createGateway, type LanguageModel } from 'ai'
 import { z } from 'zod'
 
 import { AiSdkModel } from './aisdk'
-import type { ChatModel } from './loop'
+import type { ChatModel, ModelCaps } from './loop'
 
 export const PROVIDER_TYPES = ['anthropic', 'openai', 'google', 'openai-compatible', 'gateway'] as const
 export type ProviderType = (typeof PROVIDER_TYPES)[number]
@@ -82,6 +82,20 @@ export function chatModelFor(ref: string, providers: ProviderConfig[]): ChatMode
 
 /** 各家的默认参数：只在确定支持的地方开 thinking，其余用服务商默认值，避免被拒 */
 function modelOptions(p: ProviderConfig, modelId: string): ConstructorParameters<typeof AiSdkModel>[2] {
+  const caps = capsFor(p)
+  const o = modelOptionsRaw(p, modelId)
+  return { ...o, caps }
+}
+/**
+ * 模型能直接看什么。Anthropic、Google、OpenAI 的主力模型都能看图片和 PDF；
+ * OpenAI 兼容接口五花八门（DeepSeek 只认文字），保守起见：图片照发（不支持会报错，界面上能看到原因），PDF 退回文字。
+ */
+export function capsFor(p: ProviderConfig): ModelCaps {
+  if (p.type === 'anthropic') return { images: true, pdf: true, mediaInToolResults: true }
+  if (p.type === 'google' || p.type === 'openai' || p.type === 'gateway') return { images: true, pdf: true, mediaInToolResults: false }
+  return { images: true, pdf: false, mediaInToolResults: false }
+}
+function modelOptionsRaw(p: ProviderConfig, modelId: string): ConstructorParameters<typeof AiSdkModel>[2] {
   if (p.type === 'anthropic') {
     // Anthropic 必须给 max_tokens；新模型开自适应思考
     const adaptive = /claude-(opus|sonnet|fable)-([5-9]|4-[6-9])/.test(modelId)

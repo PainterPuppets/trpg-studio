@@ -17,7 +17,9 @@ describe('附件文字提取', () => {
   it('PDF：按页标出', async () => {
     const r = await extract('sample.pdf', 'application/pdf', fx('sample.pdf'))
     expect(r.kind).toBe('pdf')
-    expect(r.text).toContain('【第 1 页】')
+    expect(r.pages).toBe(1)
+    // 原件留着（给能看 PDF 的模型），文字另存
+    expect(r.data?.length).toBe(fx('sample.pdf').length)
     // 字体里的康熙部首 / 部首补充字符被还原成正常汉字（⼝→口、⻅→见）
     expect(r.text.replace(/\s/g, '')).toContain('葛老四年轻时见过河神')
     expect(r.text).toContain('渡口夜灯')

@@ -7,11 +7,43 @@ export interface ToolCall {
   name: string
   input: unknown
 }
+/**
+ * 原样交给模型看的内容：图片、PDF。和 Claude Code 的 Read 一样，不在中间转成文字——
+ * 扫描件、表格、插图都由模型自己看。
+ */
+export interface Media {
+  /** image/png、application/pdf…… */
+  mediaType: string
+  data: Uint8Array
+  name?: string
+}
 export type AgentMessage =
-  | { role: 'user'; text: string }
+  | { role: 'user'; text: string; media?: Media[] }
   /** raw：模型原始内容（例如 Anthropic 的 thinking 块），回传时原样带上 */
   | { role: 'assistant'; text: string; toolCalls: ToolCall[]; raw?: unknown }
-  | { role: 'tool'; results: { id: string; name: string; content: string; isError: boolean }[] }
+  | { role: 'tool'; results: ToolResultMsg[] }
+export interface ToolResultMsg {
+  id: string
+  name: string
+  content: string
+  isError: boolean
+  /** 工具读出来的图片 / PDF 页 */
+  media?: Media[]
+}
+
+/** 模型能直接看什么。决定附件工具给原件还是退回文字 */
+export interface ModelCaps {
+  images: boolean
+  pdf: boolean
+  /** 工具结果里能不能直接放图片 / PDF；不能的话，适配层把它们放进紧跟着的一条用户消息 */
+  mediaInToolResults: boolean
+}
+export const TEXT_ONLY: ModelCaps = { images: false, pdf: false, mediaInToolResults: false }
+
+const MEDIA = Symbol('media')
+/** 工具返回「文字 + 原件」时用它包一下 */
+export const withMedia = (text: string, media: Media[]) => ({ [MEDIA]: true, text, media })
+const isMedia = (x: unknown): x is { text: string; media: Media[] } => typeof x === 'object' && x !== null && MEDIA in x
 
 export interface ModelTurn {
   text: string
@@ -29,6 +61,8 @@ export const tool = <S extends z.ZodType>(t: ToolSpec<S>): ToolSpec => t as unkn
 
 export interface ChatModel {
   readonly name: string
+  /** 不写 = 只能看文字 */
+  readonly caps?: ModelCaps
   next(system: string, history: AgentMessage[], tools: ToolSet, signal?: AbortSignal): Promise<ModelTurn>
   /** 可选：边生成边回调文字片段。没有实现时，循环会在一步结束后把整段文字一次性交给 onText */
   stream?(system: string, history: AgentMessage[], tools: ToolSet, onText: (delta: string) => void, signal?: AbortSignal): Promise<ModelTurn>
@@ -41,7 +75,7 @@ export interface AgentHandlers {
   text?(delta: string): void
   /** 某个工具即将执行 */
   toolStart?(call: ToolCall): void
-  toolEnd?(call: ToolCall, result: { content: string; isError: boolean }): void
+  toolEnd?(call: ToolCall, result: { content: string; isError: boolean; media?: Media[] }): void
 }
 
 export interface AgentTrace {
@@ -78,13 +112,14 @@ export async function runAgent(opts: { model: ChatModel; system: string; tools: 
   return { history, finalText: '（已达到单轮工具调用上限）' }
 }
 
-export async function dispatch(tools: ToolSet, call: ToolCall): Promise<{ content: string; isError: boolean }> {
+export async function dispatch(tools: ToolSet, call: ToolCall): Promise<{ content: string; isError: boolean; media?: Media[] }> {
   const spec = Object.hasOwn(tools, call.name) ? tools[call.name] : undefined
   if (!spec) return { content: `未知工具 '${call.name}'。可用工具：${Object.keys(tools).join(', ')}`, isError: true }
   const parsed = spec.input.safeParse(call.input)
   if (!parsed.success) return { content: `参数不合法：${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`, isError: true }
   try {
     const out = await spec.run(parsed.data)
+    if (isMedia(out)) return { content: out.text, isError: false, media: out.media }
     return { content: typeof out === 'string' ? out : JSON.stringify(out), isError: false }
   } catch (e) {
     return { content: `工具执行失败：${e instanceof Error ? e.message : String(e)}`, isError: true }
