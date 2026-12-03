@@ -60,7 +60,9 @@ export function createApp(opts: AppOptions) {
   /** 每个角色选的模型（「服务商 id:模型 id」）；null = 未连接 */
   const roles = (): Record<Role, string | null> => {
     const r = db.getSetting<Partial<Record<Role, string | null>>>('roles', {})
-    return { kp: r.kp ?? defaultRef(), assistant: r.assistant ?? defaultRef() }
+    // 旧数据库里可能存着已经去掉的 'mock'：当作没选
+    const pick = (x: string | null | undefined) => (x === 'mock' ? null : x === undefined ? defaultRef() : x)
+    return { kp: pick(r.kp), assistant: pick(r.assistant) }
   }
   const injected = (role: Role) => (role === 'kp' ? opts.kpModel : opts.assistantModel)
   const injectedName = (role: Role) => {
