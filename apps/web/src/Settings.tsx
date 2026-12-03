@@ -21,8 +21,8 @@ interface Preset {
   keyHint?: string
 }
 export interface SettingsPayload {
-  forcedMock: boolean
-  roles: { kp: string; assistant: string }
+  /** null = 未选择（未连接） */
+  roles: { kp: string | null; assistant: string | null }
   providers: Provider[]
   presets: Preset[]
 }
@@ -30,7 +30,7 @@ const TYPE_LABEL: Record<Provider['type'], string> = { anthropic: 'Anthropic', o
 
 export const modelsChanged = () => window.dispatchEvent(new Event('models-changed'))
 /** 「服务商:模型」→ 简短显示名 */
-export const shortModel = (ref: string) => (ref === 'mock' ? 'mock' : ref.slice(ref.indexOf(':') + 1).split('/').pop()!)
+export const shortModel = (ref: string | null) => (ref ? ref.slice(ref.indexOf(':') + 1).split('/').pop()! : '未连接')
 
 const put = async (path: string, body: unknown) => {
   const r = await fetch(`/api${path}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
@@ -49,7 +49,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   }, [])
   if (!s) return null
 
-  const setRole = async (role: 'kp' | 'assistant', ref: string) => {
+  const setRole = async (role: 'kp' | 'assistant', ref: string | null) => {
     setErr(null)
     try {
       await put('/settings/roles', { [role]: ref })
@@ -89,7 +89,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             ✕
           </button>
         </div>
-        {s.forcedMock && <div className="issues"><span className="warn">! 服务端设置了 TRPG_MOCK=1，下面的选择会保存，但现在一律使用 mock。</span></div>}
+        {(!s.roles.kp || !s.roles.assistant) && (
+          <div className="issues">
+            <span className="warn">! {!s.roles.kp && !s.roles.assistant ? 'KP 和 Agent 都' : !s.roles.kp ? 'KP ' : 'Agent '}还没有连接模型：先在下面添加服务商，再选一个模型。没连接时试玩的「行动」和 Agent 的「发送」会置灰。</span>
+          </div>
+        )}
         <RolePicker label="KP（主持试玩）" hint="每回合调用多次工具，建议用强一些的模型" value={s.roles.kp} providers={s.providers} onChange={(r) => setRole('kp', r)} />
         <RolePicker label="Agent（编辑作品）" hint="读作品、提出修改" value={s.roles.assistant} providers={s.providers} onChange={(r) => setRole('assistant', r)} />
 
@@ -184,23 +188,24 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   )
 }
 
-function RolePicker({ label, hint, value, providers, onChange }: { label: string; hint: string; value: string; providers: Provider[]; onChange: (ref: string) => void }) {
-  const cur = value === 'mock' ? 'mock' : value.slice(0, value.indexOf(':'))
+function RolePicker({ label, hint, value, providers, onChange }: { label: string; hint: string; value: string | null; providers: Provider[]; onChange: (ref: string | null) => void }) {
+  // '' = 未选择（未连接）
+  const cur = value ? value.slice(0, value.indexOf(':')) : ''
   const [prov, setProv] = useState(cur)
-  const [model, setModel] = useState(value === 'mock' ? '' : value.slice(value.indexOf(':') + 1))
+  const [model, setModel] = useState(value ? value.slice(value.indexOf(':') + 1) : '')
   const [list, setList] = useState<{ models: string[]; error?: string } | null>(null)
   const [test, setTest] = useState<{ ok: boolean; message: string; ms: number } | 'busy' | null>(null)
   // 外部状态变了（保存、删除服务商）就同步回来
   useEffect(() => {
     setProv(cur)
-    setModel(value === 'mock' ? '' : value.slice(value.indexOf(':') + 1))
+    setModel(value ? value.slice(value.indexOf(':') + 1) : '')
   }, [value, cur])
   useEffect(() => {
     setList(null)
-    if (prov && prov !== 'mock') get<{ models: string[]; error?: string }>(`/settings/providers/${prov}/models`).then(setList).catch(() => setList({ models: [] }))
+    if (prov) get<{ models: string[]; error?: string }>(`/settings/providers/${prov}/models`).then(setList).catch(() => setList({ models: [] }))
   }, [prov])
-  const ref = prov === 'mock' ? 'mock' : `${prov}:${model}`
-  const dirty = ref !== value
+  const ref = prov ? `${prov}:${model}` : null
+  const dirty = ref !== (value ?? null)
   return (
     <div className="field" style={{ gap: 8 }}>
       <span className="label">{label}</span>
@@ -211,15 +216,15 @@ function RolePicker({ label, hint, value, providers, onChange }: { label: string
             setModel(e.target.value === cur ? model : '')
             setTest(null)
           }} style={{ width: 200, flex: 'none' }} aria-label={`${label} 服务商`}>
-          <option value="mock">mock（脚本演示）</option>
+          <option value="">未选择（未连接）</option>
           {providers.map((p) => (
             <option key={p.id} value={p.id}>
               {p.name}
             </option>
           ))}
-          {cur !== 'mock' && !providers.some((p) => p.id === cur) && <option value={cur}>（已删除的服务商）</option>}
+          {cur && !providers.some((p) => p.id === cur) && <option value={cur}>（已删除的服务商）</option>}
         </select>
-        {prov !== 'mock' && (
+        {prov && (
           <>
             <input list={`models-${label}`} value={model} placeholder={list ? (list.models.length ? '选择或输入模型 id' : '输入模型 id') : '正在查询模型…'} onChange={(e) => setModel(e.target.value)} aria-label={`${label} 模型`} />
             <datalist id={`models-${label}`}>
@@ -227,10 +232,10 @@ function RolePicker({ label, hint, value, providers, onChange }: { label: string
             </datalist>
           </>
         )}
-        <button className="btn primary sm" type="button" disabled={!dirty || (prov !== 'mock' && !model)} onClick={() => onChange(ref)}>
+        <button className="btn primary sm" type="button" disabled={!dirty || (!!prov && !model)} onClick={() => onChange(ref)}>
           使用
         </button>
-        {prov !== 'mock' && (
+        {prov && (
           <button
             className="btn sm"
             type="button"
@@ -247,7 +252,7 @@ function RolePicker({ label, hint, value, providers, onChange }: { label: string
       <span className="hint dim" style={{ fontSize: 12 }}>
         {hint}
         {list?.error ? ` · 查询模型列表失败：${list.error.slice(0, 80)}` : list ? ` · 可选 ${list.models.length} 个模型` : ''}
-        {!dirty && ' · 正在使用'}
+        {!dirty && (value ? ' · 正在使用' : ' · 未连接')}
       </span>
       {test && test !== 'busy' && <span className={`chip ${test.ok ? 'teal' : 'red'}`} style={{ alignSelf: 'flex-start', whiteSpace: 'normal' }}>{test.ok ? `✓ ${test.ms}ms · ${test.message}` : `✕ ${test.message.slice(0, 160)}`}</span>}
       {test === 'busy' && <span className="dim" style={{ fontSize: 12 }}>测试中…</span>}

@@ -1,18 +1,19 @@
-// 右侧常驻 Agent 面板：会话消息（流式）、本轮读了哪些实体、提案卡（逐条/全部接受到草稿）。
+// 右侧常驻 Agent 面板：会话消息（流式）、本轮读了哪些实体、提案卡（逐条/全部接受；接受后是未保存的修改）。
 // 交互参照成熟的 agent 编辑器：发送即清空并立刻显示自己的消息；回复逐字出现，读了什么、搜了什么实时列出；
-// 可以随时停止；生成时照样能写下一条；草稿按会话存着；只在贴底时自动滚动。
+// 可以随时停止；生成时照样能写下一条；输入框草稿存在浏览器里；只在贴底时自动滚动。
 import { KIND_LABEL } from '@trpg/schema'
 import { useEffect, useRef, useState } from 'react'
 
 import type { Changeset, SessionPayload } from './api'
 import { CopyButton, isSendKey, Markdown, ScrollToBottom, useAutosize, useCoarse, useDraft, useElapsed, useStickToBottom } from './chat-ui'
+import { NotConnected, useMode } from './shell'
 import { FIELD_LABEL, TextDiff } from './TextDiff'
 
 type Mode = 'ask' | 'plan' | 'edit'
 const MODE_PREFIX: Record<Mode, string> = { ask: '（只回答问题，不要提出修改）', plan: '（先列出修改计划，等我确认后再提案）', edit: '' }
 const MODE_LABEL: Record<Mode, string> = { ask: '问答', plan: '先出计划', edit: '直接改' }
 
-/** 存的是带前缀的原文（mock 助手和会话标题靠它）；显示时拆成「引用 / 模式 / 正文」 */
+/** 存的是带前缀的原文（系统提示靠模式前缀区分问答 / 计划 / 直接改）；显示时拆成「引用 / 模式 / 正文」 */
 function parseUser(raw: string): { context: string | null; mode: Mode | null; text: string } {
   let t = raw
   let context: string | null = null
@@ -50,14 +51,12 @@ type StreamEvent =
 export function AgentPanel(props: {
   workId: string
   payload: SessionPayload | null
-  mainLabel: string
   context: string | null
   onClearContext: () => void
   /** 没有会话时新开一个（会切换路由），返回会话 id */
   ensureSession: (title: string) => Promise<string>
   onPayload: (p: SessionPayload) => void
   onError: (e: unknown) => void
-  onNewSession: () => void
   onDecide: (cs: Changeset, accept: number[]) => Promise<void>
   onSelect: (kind: string, id: string) => void
 }) {
@@ -74,6 +73,8 @@ export function AgentPanel(props: {
   const scroll = useStickToBottom<HTMLDivElement>([payload?.messages.length, pending?.items, pending?.user])
   const elapsed = useElapsed(pending?.startedAt ?? null)
   const closed = !!payload && payload.session.status !== 'open'
+  const meta = useMode()
+  const noModel = !!meta && !meta.connected.assistant
   const busy = !!pending
 
   // 切到别的会话时，正在跑的那一轮留在后台跑完（服务端会入库），这里不再显示
@@ -99,7 +100,7 @@ export function AgentPanel(props: {
   /** override：程序代发的整条消息（新建作品时「用一句话让 AI 起草」），不加模式前缀 */
   const send = async (override?: string) => {
     const body = (override ?? text).trim()
-    if (!body || busy || closed) return
+    if (!body || busy || closed || noModel) return
     const raw = override ? body : MODE_PREFIX[mode] ? `${MODE_PREFIX[mode]}${body}` : body
     const context = props.context
     const shown = context ? `【${context}】\n\n${raw}` : raw
@@ -202,21 +203,16 @@ export function AgentPanel(props: {
           <span className="label" style={{ color: 'var(--teal)' }}>
             Agent
           </span>
-          <span className="dim" style={{ fontSize: 12, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={payload?.session.title}>
-            {payload ? `会话「${payload.session.title}」· 改动先进草稿` : `${props.mainLabel} · 发消息会新开会话`}
+          <span className="dim" style={{ fontSize: 12, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            提案由你接受后进入编辑中的内容，点「保存」才写进剧本
           </span>
-          {payload && (
-            <button className="btn sm ghost" type="button" onClick={props.onNewSession} disabled={busy} title="回到主线，下一条消息开一个新会话">
-              ＋ 新会话
-            </button>
-          )}
         </div>
       </div>
       <div className="msgs-wrap">
         <div className="msgs" ref={scroll.ref} aria-live="polite">
-          {!payload && !pending && (
+          {!msgs.length && !pending && (
             <div className="empty">
-              <span className="dim">改动先进一个会话的草稿，审阅后再合并到主线。试试：</span>
+              <span className="dim">Agent 会先读剧本，再提出修改；每条修改你都可以逐条接受或拒绝。试试：</span>
               {['让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影', '加一个 NPC：药铺的孙婆婆，在青石老街', '模组的结局有哪几种？'].map((x) => (
                 <button key={x} className="sugg-chip" type="button" onClick={() => { setText(x); input.current?.focus() }}>
                   {x}
@@ -294,12 +290,13 @@ export function AgentPanel(props: {
             </button>
           </div>
         )}
+        {noModel && <NotConnected role="assistant" />}
         <textarea
           ref={input}
           rows={2}
           value={text}
           disabled={closed}
-          placeholder={closed ? '会话已关闭' : busy ? 'Agent 在处理，可以先写下一条…' : coarse ? '告诉 Agent 要改什么…' : '告诉 Agent 要改什么…（Enter 发送 · Shift+Enter 换行 · ↑ 取回上一条）'}
+          placeholder={noModel ? '未连接模型' : closed ? '会话已关闭' : busy ? 'Agent 在处理，可以先写下一条…' : coarse ? '告诉 Agent 要改什么…' : '告诉 Agent 要改什么…（Enter 发送 · Shift+Enter 换行 · ↑ 取回上一条）'}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (isSendKey(e, coarse) || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
@@ -326,7 +323,7 @@ export function AgentPanel(props: {
               ■ 停止
             </button>
           ) : (
-            <button className="btn primary" type="button" disabled={!text.trim() || closed} onClick={() => send()}>
+            <button className="btn primary" type="button" disabled={!text.trim() || closed || noModel} onClick={() => send()}>
               发送
             </button>
           )}
@@ -424,7 +421,7 @@ function ChangesetCard({ cs, onDecide, disabled }: { cs: Changeset; onDecide: (c
         </span>
         <span style={{ fontSize: 13, flex: 1 }}>{cs.summary}</span>
         <span className={`chip ${cs.status === 'accepted' ? 'teal' : cs.status === 'rejected' ? 'red' : cs.status === 'partial' ? 'gold' : ''}`}>
-          {{ pending: '待审阅', accepted: '已接受到草稿', partial: '部分接受', rejected: '已拒绝' }[cs.status]}
+          {{ pending: '待审阅', accepted: '已接受', partial: '部分接受', rejected: '已拒绝' }[cs.status]}
         </span>
       </div>
       {cs.changes.map((c, i) => {
@@ -463,7 +460,7 @@ function ChangesetCard({ cs, onDecide, disabled }: { cs: Changeset; onDecide: (c
         <div className="cs-item">
           <div className="row">
             <button className="btn primary sm" type="button" onClick={() => decide(cs.changes.map((_, i) => i))}>
-              全部接受到草稿
+              全部接受
             </button>
             {picked.length > 0 && picked.length < cs.changes.length && (
               <button className="btn sm" type="button" onClick={() => decide(picked)}>

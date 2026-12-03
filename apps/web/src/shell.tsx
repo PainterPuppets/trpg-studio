@@ -21,8 +21,23 @@ export function useRoute(): string {
 }
 
 export interface Meta {
-  forcedMock: boolean
-  roles: { kp: string; assistant: string }
+  /** null = 未连接 */
+  roles: { kp: string | null; assistant: string | null }
+  connected: { kp: boolean; assistant: boolean }
+}
+/** 任何地方都能打开模型设置（顶栏监听这个事件） */
+export const openSettings = () => window.dispatchEvent(new Event('open-settings'))
+
+/** 没连接模型时的提示：像酒馆一样，按钮置灰，旁边一句话 + 去设置 */
+export function NotConnected({ role }: { role: 'kp' | 'assistant' }) {
+  return (
+    <div className="not-connected" role="status" data-testid={`not-connected-${role}`}>
+      <span>未连接模型 · {role === 'kp' ? '试玩需要一个 KP 模型' : 'Agent 需要一个模型'}</span>
+      <button className="btn sm" type="button" onClick={openSettings}>
+        去设置
+      </button>
+    </div>
+  )
 }
 /** 当前 KP / Agent 用的模型；设置里改了之后自动刷新 */
 export function useMode() {
@@ -53,36 +68,26 @@ export function useToast() {
   }
 }
 
-export function Header(props: { title: string; info?: WorkInfo; sessionId?: string | null; onTarget?: (sid: string | null) => void; right?: ReactNode; center?: ReactNode }) {
+export function Header(props: { title: string; info?: WorkInfo; right?: ReactNode; center?: ReactNode }) {
   const mode = useMode()
   const [settings, setSettings] = useState(false)
-  const open = props.info?.sessions.filter((s) => s.status === 'open') ?? []
+  useEffect(() => {
+    const f = () => setSettings(true)
+    window.addEventListener('open-settings', f)
+    return () => window.removeEventListener('open-settings', f)
+  }, [])
   return (
     <header className="topbar">
-      <a className="brand" href="#/" title="全部作品" style={{ textDecoration: 'none' }}>
+      <a className="brand" href="#/" title="剧本列表" style={{ textDecoration: 'none' }}>
         <span className="en">TRPG Studio</span>
         <span className="zh">{props.title}</span>
       </a>
-      {props.info && props.onTarget && (
-        <label className="row" style={{ gap: 6 }}>
-          <span className="label">编辑</span>
-          <select value={props.sessionId ?? ''} onChange={(e) => props.onTarget!(e.target.value || null)} style={{ width: 'auto', minWidth: 220 }} aria-label="编辑目标">
-            <option value="">主线 v{props.info.work.head}</option>
-            {open.map((s) => (
-              <option key={s.id} value={s.id}>
-                会话：{s.title} · 草稿{s.behind > 0 ? ` · 落后 ${s.behind} 版` : ''}
-              </option>
-            ))}
-            {props.sessionId && !open.some((s) => s.id === props.sessionId) && <option value={props.sessionId}>（已关闭的会话）</option>}
-          </select>
-        </label>
-      )}
       {props.center}
       <span className="spacer" />
       {mode && (
-        <button className="btn sm ghost" type="button" onClick={() => setSettings(true)} title={`KP：${mode.roles.kp}\nAgent：${mode.roles.assistant}\n点击切换模型`} aria-label="模型设置">
+        <button className="btn sm ghost" type="button" onClick={() => setSettings(true)} title={`KP：${mode.roles.kp ?? '未连接'}\nAgent：${mode.roles.assistant ?? '未连接'}\n点击设置模型`} aria-label="模型设置">
           {(['kp', 'assistant'] as const).map((r) => (
-            <span key={r} className={`chip ${mode.roles[r] === 'mock' ? 'gold' : 'teal'}`}>
+            <span key={r} className={`chip ${mode.connected[r] ? 'teal' : 'red'}`}>
               {r === 'kp' ? 'KP' : 'Agent'} · {shortModel(mode.roles[r])}
             </span>
           ))}
@@ -114,7 +119,7 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
   return (
     <div className="modal-bg" onClick={onClose}>
       <div className="modal panel" role="dialog" aria-label="开始试玩" onClick={(e) => e.stopPropagation()}>
-        <h2>开始试玩 · {'version' in source ? `主线 v${source.version}` : '会话草稿'}</h2>
+        <h2>开始 · {'version' in source ? `v${source.version}` : '含未保存的修改'}</h2>
         <p className="dim" style={{ margin: 0, lineHeight: 1.7, fontSize: 13 }}>
           {doc.meta.premise}
         </p>

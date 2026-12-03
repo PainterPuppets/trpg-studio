@@ -1,5 +1,5 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
-import { type AgentHandlers, type ChatModel, chatModelFor, envProviders, type KpHandlers, listModels, MockAssistant, MockKp, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, testModel } from '@trpg/agents'
+import { type AgentHandlers, type ChatModel, chatModelFor, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel } from '@trpg/agents'
 import { type GameEvent, type GameState, initialState, playerView } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, INVESTIGATOR_TEMPLATES, isTemplateId, references, validate, type WorldDoc } from '@trpg/schema'
 import { STARTERS } from '@trpg/schema/seed'
@@ -11,20 +11,25 @@ import { z } from 'zod'
 import { Conflict, type Db, ImportError, NotFound } from './db'
 import { eventParts, legacyParts, type Part, type PlayMessage, replaceText, timelineParts } from './parts'
 
+type KpFactory = (get: () => GameState, player: string | null) => ChatModel
 export interface AppOptions {
   db: Db
-  /** 测试可以注入模型；默认：有 key 用 Claude，否则 mock */
-  kpModel?: ChatModel
-  assistantModel?: ChatModel
+  /**
+   * 测试和 e2e 注入的模型，替代设置里选的服务商。产品启动（server/main.ts）不传：
+   * 没有配置模型时，KP 和 Agent 都是「未连接」，相关按钮置灰，接口返回 503。
+   */
+  kpModel?: ChatModel | ((doc: WorldDoc) => KpFactory)
+  assistantModel?: ChatModel | ((doc: () => WorldDoc) => ChatModel)
+  suggest?: (i: SuggestInput) => Promise<string[]>
 }
 
-/** TRPG_MOCK=1 时无论设置如何都用 mock（测试和 e2e 用） */
 class ModelError extends Error {}
+/** 这个角色还没有选模型 */
+class NoModel extends Error {}
 const modelFailure = (ref: string, e: unknown) => {
   const msg = e instanceof Error ? e.message : String(e)
   return `模型调用失败（${ref}）：${msg.slice(0, 300)}。可以在右上角的模型设置里换一个模型，或点「测试」检查 key 和地址。`
 }
-const forcedMock = () => process.env.TRPG_MOCK === '1'
 type Role = 'kp' | 'assistant'
 const ROLE_LABEL: Record<Role, string> = { kp: 'KP', assistant: 'Agent' }
 
@@ -37,6 +42,7 @@ export function createApp(opts: AppOptions) {
     if (err instanceof ImportError) return c.json({ error: err.message, issues: err.issues }, 422)
     if (err instanceof Conflict) return c.json({ error: err.message, detail: err.detail }, 409)
     if (err instanceof ModelError) return c.json({ error: err.message }, 502)
+    if (err instanceof NoModel) return c.json({ error: err.message, code: 'no-model' }, 503)
     if (err instanceof ChangeError || err instanceof z.ZodError) return c.json({ error: err.message }, 400)
     console.error(err)
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 500)
@@ -49,30 +55,44 @@ export function createApp(opts: AppOptions) {
   const defaultRef = () => {
     const env = envProviders()
     if (env.some((p) => p.id === 'env-anthropic')) return `env-anthropic:${process.env.TRPG_MODEL ?? 'claude-opus-5-5'}`
-    return env[0]?.models[0] ? `${env[0].id}:${env[0].models[0]}` : 'mock'
+    return env[0]?.models[0] ? `${env[0].id}:${env[0].models[0]}` : null
   }
-  const roles = (): Record<Role, string> => {
-    const r = db.getSetting<Partial<Record<Role, string>>>('roles', {})
+  /** 每个角色选的模型（「服务商 id:模型 id」）；null = 未连接 */
+  const roles = (): Record<Role, string | null> => {
+    const r = db.getSetting<Partial<Record<Role, string | null>>>('roles', {})
     return { kp: r.kp ?? defaultRef(), assistant: r.assistant ?? defaultRef() }
   }
-  /** 当前角色用哪个模型；null = mock */
-  const resolve = (role: Role): { ref: string; model: ChatModel | null } => {
-    const ref = forcedMock() ? 'mock' : roles()[role]
-    return { ref, model: ref === 'mock' ? null : chatModelFor(ref, allProviders()) }
+  const injected = (role: Role) => (role === 'kp' ? opts.kpModel : opts.assistantModel)
+  const injectedName = (role: Role) => {
+    const m = injected(role)
+    return m ? (typeof m === 'function' ? `test:脚本 ${ROLE_LABEL[role]}` : m.name) : null
+  }
+  /** 界面上显示的当前模型；null = 未连接 */
+  const shownRoles = (): Record<Role, string | null> => ({ kp: injectedName('kp') ?? roles().kp, assistant: injectedName('assistant') ?? roles().assistant })
+  const NO_MODEL: Record<Role, string> = { kp: '未连接模型：试玩需要一个 KP 模型，请在右上角的模型设置里选择。', assistant: '未连接模型：Agent 需要一个模型，请在右上角的模型设置里选择。' }
+  /** 当前角色用哪个模型（设置里选的）；没选就抛 NoModel */
+  const resolve = (role: Role): { ref: string; model: ChatModel } => {
+    const ref = roles()[role]
+    if (!ref) throw new NoModel(NO_MODEL[role])
+    return { ref, model: chatModelFor(ref, allProviders()) }
   }
   const publicProvider = (p: ProviderConfig & { source?: string }) => {
     const { apiKey, ...rest } = p
     return { ...rest, source: p.source ?? 'stored', hasKey: p.source === 'env' || !!apiKey, keyPreview: apiKey ? `${apiKey.slice(0, 3)}…${apiKey.slice(-4)}` : null }
   }
 
-  api.get('/meta', (c) => c.json({ forcedMock: forcedMock(), roles: forcedMock() ? { kp: 'mock', assistant: 'mock' } : roles() }))
+  api.get('/meta', (c) => {
+    const r = shownRoles()
+    return c.json({ roles: r, connected: { kp: !!r.kp, assistant: !!r.assistant } })
+  })
   api.get('/settings', (c) =>
-    c.json({ forcedMock: forcedMock(), roles: roles(), providers: allProviders().map(publicProvider), presets: PROVIDER_PRESETS, roleLabels: ROLE_LABEL }),
+    c.json({ roles: roles(), providers: allProviders().map(publicProvider), presets: PROVIDER_PRESETS, roleLabels: ROLE_LABEL }),
   )
   api.put('/settings/roles', async (c) => {
-    const body = z.object({ kp: z.string().optional(), assistant: z.string().optional() }).parse(await c.req.json())
+    // null = 取消选择（回到未连接）
+    const body = z.object({ kp: z.string().min(1).nullable().optional(), assistant: z.string().min(1).nullable().optional() }).parse(await c.req.json())
     for (const ref of Object.values(body))
-      if (ref && ref !== 'mock')
+      if (ref)
         try {
           chatModelFor(ref, allProviders())
         } catch (e) {
@@ -206,12 +226,16 @@ export function createApp(opts: AppOptions) {
     const s = db.session(sid)
     if (s.status !== 'open') throw new Conflict('会话已关闭')
     if (agentRuns.has(sid)) throw new Conflict('Agent 还在处理上一条消息')
-    let assistant: { ref: string; model: ChatModel | null }
-    try {
-      assistant = opts.assistantModel ? { ref: opts.assistantModel.name, model: opts.assistantModel } : resolve('assistant')
-    } catch (e) {
-      throw new ModelError(modelFailure(db.getSetting<Record<string, string>>('roles', {}).assistant ?? '?', e))
-    }
+    let assistant: { ref: string; model: ChatModel }
+    const inj = opts.assistantModel
+    if (inj) assistant = typeof inj === 'function' ? { ref: 'test:assistant', model: inj(() => db.sessionDoc(db.session(sid))) } : { ref: inj.name, model: inj }
+    else
+      try {
+        assistant = resolve('assistant')
+      } catch (e) {
+        if (e instanceof NoModel) throw e
+        throw new ModelError(modelFailure(roles().assistant ?? '?', e))
+      }
     const ac = new AbortController()
     agentRuns.set(sid, ac)
     const sig = signal ? AbortSignal.any([ac.signal, signal]) : ac.signal
@@ -242,7 +266,7 @@ export function createApp(opts: AppOptions) {
         },
       }
       const trace = await runAssistant({
-        model: assistant.model ?? new MockAssistant(doc),
+        model: assistant.model,
         doc,
         history,
         on: handlers,
@@ -339,6 +363,18 @@ export function createApp(opts: AppOptions) {
     db.rebase(c.req.param('sid'), body.resolutions)
     return c.json(sessionPayload(c.req.param('sid')))
   })
+  // 编辑器：每个剧本一个工作区（常开的草稿会话）；保存 = 生成新版本，工作区接着用
+  api.get('/works/:id/workspace', (c) => c.json({ id: db.workspace(c.req.param('id')) }))
+  api.post('/sessions/:sid/save', async (c) => {
+    const body = z.object({ resolutions: z.record(z.string(), z.enum(['ours', 'theirs'])).default({}), message: z.string().max(200).optional() }).parse(await c.req.json().catch(() => ({})))
+    const sid = c.req.param('sid')
+    const version = db.saveDraft(sid, body.resolutions, body.message?.trim() || '保存')
+    return c.json({ version, payload: sessionPayload(sid) })
+  })
+  api.post('/sessions/:sid/revert', (c) => {
+    db.revert(c.req.param('sid'))
+    return c.json(sessionPayload(c.req.param('sid')))
+  })
   api.post('/sessions/:sid/discard', (c) => {
     db.discard(c.req.param('sid'))
     return c.json({ ok: true })
@@ -373,11 +409,25 @@ export function createApp(opts: AppOptions) {
       })),
     }
   }
-  const kpModel = () => {
+  const resolveKpForSuggest = () => {
+    const inj = opts.kpModel
+    if (inj && typeof inj !== 'function') return { ref: inj.name, model: inj }
     try {
-      return opts.kpModel ? { ref: opts.kpModel.name, model: opts.kpModel } : resolve('kp')
+      return resolve('kp')
     } catch (e) {
-      throw new ModelError(modelFailure(roles().kp, e))
+      if (e instanceof NoModel) throw e
+      throw new ModelError(modelFailure(roles().kp ?? '?', e))
+    }
+  }
+  /** 这个存档用的 KP：测试注入的，或设置里选的；没选就抛 NoModel */
+  const kpModel = (doc: WorldDoc): { ref: string; model: ChatModel | KpFactory } => {
+    const inj = opts.kpModel
+    if (inj) return typeof inj === 'function' ? { ref: 'test:kp', model: inj(doc) } : { ref: inj.name, model: inj }
+    try {
+      return resolve('kp')
+    } catch (e) {
+      if (e instanceof NoModel) throw e
+      throw new ModelError(modelFailure(roles().kp ?? '?', e))
     }
   }
 
@@ -400,8 +450,8 @@ export function createApp(opts: AppOptions) {
       player = last.player ?? player
     } else if (!input) throw new Conflict('行动不能为空')
     if (base.ended) throw new Conflict('这局已经结束了')
-    const kp = kpModel()
-    const model = kp.model ?? ((get: () => GameState, pl: string | null) => new MockKp(sv.doc, get, pl))
+    const kp = kpModel(sv.doc)
+    const model = kp.model
     const r = await runKpTurn({
       doc: sv.doc,
       state: base,
@@ -430,7 +480,7 @@ export function createApp(opts: AppOptions) {
       const s = db.session(body.session)
       doc = db.sessionDoc(s)
       version = s.base_version
-      label = `草稿「${s.title}」· 基于 v${s.base_version}`
+      label = `v${s.base_version} + 未保存的修改`
     } else {
       version = body.version ?? db.work(workId).head
       doc = db.versionDoc(workId, version)
@@ -545,13 +595,15 @@ export function createApp(opts: AppOptions) {
     const key = `${saveId}:${turns.length}:${turns.at(-1)?.created_at}:${player}`
     let options = suggestCache.get(key)
     if (!options) {
-      const kp = kpModel()
-      options = await suggestActions(
-        { view: playerView(sv.doc, state), player, recent: turns.slice(-3).map((t) => ({ input: t.input, narration: t.narration })) },
-        kp.model,
-      ).catch((e: unknown) => {
-        throw new ModelError(modelFailure(kp.ref, e))
-      })
+      // 推荐器只拿玩家视图；用的是 KP 那个模型（它只需要会说话，不需要工厂）
+      const input: SuggestInput = { view: playerView(sv.doc, state), player, recent: turns.slice(-3).map((t) => ({ input: t.input, narration: t.narration })) }
+      if (opts.suggest) options = await opts.suggest(input)
+      else {
+        const kp = resolveKpForSuggest()
+        options = await suggestActions(input, kp.model).catch((e: unknown) => {
+          throw new ModelError(modelFailure(kp.ref, e))
+        })
+      }
       suggestCache.set(key, options)
     }
     return c.json({ options })

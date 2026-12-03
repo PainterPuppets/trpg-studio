@@ -4,6 +4,9 @@ import { z } from 'zod'
 
 import { type AgentHandlers, type AgentMessage, type ChatModel, runAgent, tool, type ToolSet } from './loop'
 
+/** 「用一句话让 AI 起草」发出的消息前缀（前端 Works.tsx 用同一个字符串） */
+export const DRAFT_PREFIX = '（从零起草）'
+
 export interface Proposal {
   summary: string
   changes: Change[]

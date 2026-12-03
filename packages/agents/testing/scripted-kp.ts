@@ -1,9 +1,9 @@
-// mock KP：没有 API key 时使用。它不会读文字，只按关键词走演示模组「渡口夜灯」的一条路径，
-// 但每一步都和真实模型一样通过引擎工具改世界（所以检定、拒绝、关系表都是真的）。
+// 脚本 KP：**只给测试和 e2e 用**，产品代码不引用。它不读文字，只按关键词走演示模组「渡口夜灯」的一条路径，
+// 但每一步都和真实模型一样通过引擎工具改世界，所以测试能验证检定、拒绝、关系表这些真实行为。
 import type { GameState, PlayerState } from '@trpg/runtime'
 import type { WorldDoc } from '@trpg/schema'
 
-import { type AgentMessage, type ChatModel, lastUserText, type ModelTurn, sinceLastUser, type ToolCall } from './loop'
+import { type AgentMessage, type ChatModel, lastUserText, type ModelTurn, sinceLastUser, type ToolCall } from '../src/loop'
 
 type Results = { name: string; content: string; isError: boolean }[]
 type Step = (ctx: { s: GameState; p: PlayerState; last: Results }) => { calls: [string, Record<string, unknown>][] } | { text: string }
@@ -11,8 +11,8 @@ type Step = (ctx: { s: GameState; p: PlayerState; last: Results }) => { calls: [
 const ok = (last: Results, name: string) => last.find((r) => r.name === name && !r.isError)
 const passed = (last: Results) => /检定成功/.test(ok(last, 'roll_check')?.content ?? '')
 
-export class MockKp implements ChatModel {
-  readonly name = 'mock-kp'
+export class ScriptedKp implements ChatModel {
+  readonly name = 'scripted-kp'
   private steps: Step[] | null = null
   constructor(
     private doc: WorldDoc,
@@ -20,11 +20,11 @@ export class MockKp implements ChatModel {
     private player: string | null,
   ) {}
 
-  /** TRPG_MOCK_DELAY_MS 设了就逐字吐出叙述（演示流式效果用；测试里不设） */
-  readonly stream?: ChatModel['stream'] = Number(process.env.TRPG_MOCK_DELAY_MS) > 0
+  /** TRPG_SCRIPT_DELAY_MS 设了就逐字吐出叙述（录制演示 GIF 用；测试里不设） */
+  readonly stream?: ChatModel['stream'] = Number(process.env.TRPG_SCRIPT_DELAY_MS) > 0
     ? async (system, history, _tools, onText, signal) => {
         const turn = await this.next(system, history)
-        const ms = Number(process.env.TRPG_MOCK_DELAY_MS)
+        const ms = Number(process.env.TRPG_SCRIPT_DELAY_MS)
         for (let i = 0; i < turn.text.length; i += 3) {
           signal?.throwIfAborted()
           onText(turn.text.slice(i, i + 3))
@@ -51,14 +51,14 @@ export class MockKp implements ChatModel {
     let out: ReturnType<Step>
     let calls: [string, Record<string, unknown>][]
     for (;;) {
-      const step = this.steps![stage + this.skipped] ?? (() => ({ text: '（mock KP 没有更多内容）' }))
+      const step = this.steps![stage + this.skipped] ?? (() => ({ text: '（脚本 KP 没有更多内容）' }))
       out = step({ s, p, last })
       if ('text' in out) return { text: out.text, toolCalls: [] }
       calls = out.calls.filter(([name]) => name !== 'suggest_actions')
       if (calls.length) break
       this.skipped++
     }
-    const toolCalls: ToolCall[] = calls.map(([name, input], i) => ({ id: `mock_${s.turn}_${stage}_${i}`, name, input: { player: p.id, ...input } }))
+    const toolCalls: ToolCall[] = calls.map(([name, input], i) => ({ id: `script_${s.turn}_${stage}_${i}`, name, input: { player: p.id, ...input } }))
     // 没有 player 参数的命令去掉 player
     for (const c of toolCalls) if (['set_npc', 'give_item', 'update_quest', 'note', 'advance_time', 'suggest_actions', 'end_game', 'damage', 'inspect'].includes(c.name)) delete (c.input as Record<string, unknown>).player
     return { text: '', toolCalls }
@@ -396,7 +396,7 @@ export class MockKp implements ChatModel {
   }
 }
 
-export const FALLBACK = '（mock KP 只认得演示路径上的关键词。接上真实模型后可以自由行动。）'
+export const FALLBACK = '（脚本 KP 只认得演示路径上的关键词。）'
 
 /** 进入某地点时额外给的建议 */
 export const LOCAL_ACTIONS: Record<string, string[]> = {

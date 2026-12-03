@@ -1,10 +1,11 @@
-// 编辑器：左侧实体导航，中间地图 + 表单，右侧 Agent。编辑目标可以是主线（每次保存生成版本）或某个会话的草稿。
+// 编辑器：左侧实体导航，中间地图 + 表单，右侧 Agent。
+// 手改和接受的 AI 提案都先进这个剧本的工作区（后台草稿，刷新不丢）；点「保存」才生成新版本，「开始」玩的是最后保存的版本。
 import { KIND_LABEL } from '@trpg/schema'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { AgentPanel } from './AgentPanel'
 import { FilesDialog } from './Files'
-import { type Change, type Changeset, get, type Issue, post, type SessionPayload, type WorkInfo, type WorldDoc } from './api'
+import { type Change, type Changeset, type Conflict, get, post, type Resolution, type SessionPayload, type WorkInfo, type WorldDoc } from './api'
 import { EntityForm } from './EntityForm'
 import { Header, navigate, StartPlay, useToast } from './shell'
 
@@ -17,9 +18,10 @@ const GROUPS: { label: string; kinds: (Kind | 'meta')[] }[] = [
   { label: '调查员', kinds: ['investigators'] },
 ]
 
-export function Editor({ workId, sessionId }: { workId: string; sessionId: string | null }) {
+export function Editor({ workId }: { workId: string }) {
   const [info, setInfo] = useState<WorkInfo | null>(null)
-  const [mainDoc, setMainDoc] = useState<{ doc: WorldDoc; issues: Issue[] } | null>(null)
+  /** 这个剧本的工作区（后台常开的草稿会话）：手改和接受的提案都先进它，点「保存」才生成新版本 */
+  const [sid, setSid] = useState<string | null>(null)
   const [sp, setSp] = useState<SessionPayload | null>(null)
   const [sel, setSel] = useState<Sel>({ kind: 'meta', id: 'meta' })
   const [open, setOpen] = useState<Record<string, boolean>>({ locations: true, npcs: true })
@@ -27,28 +29,30 @@ export function Editor({ workId, sessionId }: { workId: string; sessionId: strin
   const [playOpen, setPlayOpen] = useState(false)
   const [mapOn, setMapOn] = useState(true)
   const [filesOpen, setFilesOpen] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [askRevert, setAskRevert] = useState(false)
+  const [conflicts, setConflicts] = useState<Conflict[] | null>(null)
+  /** 当前表单里还没「应用」的改动：顶栏「保存」会先应用它们 */
+  const flushForm = useRef<(() => Promise<void>) | null>(null)
+  const [formDirty, setFormDirty] = useState(0)
   const toast = useToast()
-  /** Agent 流式回来的会话数据比并发中的 load() 新：用序号丢掉过时的 load 结果 */
+  /** Agent 流式回来的数据比并发中的 load() 新：用序号丢掉过时的 load 结果 */
   const seq = useRef(0)
-  const sidRef = useRef(sessionId)
-  sidRef.current = sessionId
 
   const load = useCallback(async () => {
     const my = ++seq.current
     const w = await get<WorkInfo>(`/works/${workId}`)
     setInfo(w)
-    if (sessionId) {
-      const p = await get<SessionPayload>(`/sessions/${sessionId}`)
-      if (my === seq.current) setSp(p)
-    }
-    else {
-      setSp(null)
-      setMainDoc(await get<{ doc: WorldDoc; issues: Issue[] }>(`/works/${workId}/versions/${w.work.head}`))
-    }
-  }, [workId, sessionId])
+    // 每次都问一遍：没有未保存修改时，工作区会跟上别处（还原、导入）生成的新版本
+    const id = (await get<{ id: string }>(`/works/${workId}/workspace`)).id
+    if (id !== sid) setSid(id)
+    const p = await get<SessionPayload>(`/sessions/${id}`)
+    if (my === seq.current) setSp(p)
+  }, [workId, sid])
   useEffect(() => {
     load().catch(toast.show)
-  }, [load])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workId])
   // 从试玩「把这里交给 Agent」带过来的上下文
   useEffect(() => {
     const c = sessionStorage.getItem('agentContext')
@@ -58,20 +62,44 @@ export function Editor({ workId, sessionId }: { workId: string; sessionId: strin
     }
   }, [])
 
-  if (!info || (!sp && !mainDoc)) return <div style={{ padding: 40 }} className="dim">加载中…</div>
-  const doc = sp ? sp.doc : mainDoc!.doc
-  const issues = sp ? sp.issues : mainDoc!.issues
+  if (!info || !sp || !sid) return <div style={{ padding: 40 }} className="dim">加载中…</div>
+  const doc = sp.doc
+  const issues = sp.issues
   const head = info.work.head
-  const closed = sp && sp.session.status !== 'open'
+  const unsaved = sp.draftDiff.length + (formDirty ? 1 : 0)
 
-  const save = async (changes: Change[], message: string) => {
+  const save = async (changes: Change[], _message: string) => {
     try {
-      if (sp) setSp(await post<SessionPayload>(`/sessions/${sp.session.id}/edit`, { changes }))
-      else {
-        await post(`/works/${workId}/edit`, { base: head, changes, message })
-        await load()
-      }
+      setSp(await post<SessionPayload>(`/sessions/${sid}/edit`, { changes }))
       if (changes[0].op === 'delete') setSel({ kind: 'meta', id: 'meta' })
+    } catch (e) {
+      toast.show(e)
+    }
+  }
+  /** 保存：草稿 → 新版本。剧本在别处被改过且同一字段冲突时，先让作者选 */
+  const commit = async (resolutions: Record<string, Resolution> = {}) => {
+    setSaving(true)
+    try {
+      if (flushForm.current) await flushForm.current()
+      const r = await fetch(`/api/sessions/${sid}/save`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ resolutions }) })
+      const j = await r.json()
+      if (r.status === 409 && j.detail?.conflicts) return setConflicts(j.detail.conflicts)
+      if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`)
+      setConflicts(null)
+      seq.current++
+      setSp(j.payload)
+      setInfo(await get<WorkInfo>(`/works/${workId}`))
+      toast.show(`已保存为 v${j.version}`)
+    } catch (e) {
+      toast.show(e)
+    } finally {
+      setSaving(false)
+    }
+  }
+  const revert = async () => {
+    setAskRevert(false)
+    try {
+      setSp(await post<SessionPayload>(`/sessions/${sid}/revert`))
     } catch (e) {
       toast.show(e)
     }
@@ -87,22 +115,14 @@ export function Editor({ workId, sessionId }: { workId: string; sessionId: strin
     await save([{ op: 'upsert', kind, entity }], `新建${KIND_LABEL[kind]}`)
     setSel({ kind, id })
   }
-  const ensureSession = async (title: string) => {
-    const sid = (await post<{ id: string }>(`/works/${workId}/sessions`, { title })).id
-    navigate(`/w/${workId}/s/${sid}`)
-    return sid
-  }
   const onPayload = (p: SessionPayload) => {
-    // 跑的时候切到了别的会话或主线：结果已经入库，这里不再覆盖当前视图
-    if (p.session.id !== sidRef.current) return
+    if (p.session.id !== sid) return
     seq.current++
     setSp(p)
-    // 会话标题、落后版本数等在 info 里
-    get<WorkInfo>(`/works/${workId}`).then(setInfo, () => {})
   }
   const decide = async (cs: Changeset, accept: number[]) => {
     try {
-      setSp(await post<SessionPayload>(`/changesets/${cs.id}/decide`, { accept, session: sp!.session.id }))
+      setSp(await post<SessionPayload>(`/changesets/${cs.id}/decide`, { accept, session: sid }))
     } catch (e) {
       toast.show(e)
     }
@@ -110,25 +130,44 @@ export function Editor({ workId, sessionId }: { workId: string; sessionId: strin
   const select = (kind: string, id: string) => setSel({ kind: kind as Kind, id })
   const errCount = issues.filter((i) => i.level === 'error').length
   const warnFor = (id: string) => issues.some((i) => i.ref?.id === id)
-  const changedIds = new Set(sp?.draftDiff.map((d) => d.id) ?? [])
+  const changedIds = new Set(sp.draftDiff.map((d) => d.id))
 
   return (
     <>
       <Header
         title={doc.meta.title}
         info={info}
-        sessionId={sessionId}
-        onTarget={(sid) => navigate(sid ? `/w/${workId}/s/${sid}` : `/w/${workId}`)}
+        center={
+          <span className={`chip ${unsaved ? 'gold' : ''}`} data-testid="save-state">
+            {unsaved ? `● ${unsaved} 处修改未保存` : `已保存 · v${head}`}
+          </span>
+        }
         right={
           <>
-            <button className="btn" type="button" onClick={() => navigate(`/w/${workId}/history${sessionId ? `?merge=${sessionId}` : ''}`)}>
-              版本与会话
+            <button className="btn ghost" type="button" onClick={() => navigate('/')}>
+              ← 剧本列表
+            </button>
+            <button className="btn" type="button" onClick={() => navigate(`/w/${workId}/history`)}>
+              历史版本
             </button>
             <button className="btn" type="button" onClick={() => setFilesOpen(true)}>
               导入导出
             </button>
-            <button className="btn primary" type="button" onClick={() => setPlayOpen(true)}>
-              ▶ 试玩{sp ? '草稿' : ` v${head}`}
+            {unsaved > 0 &&
+              (askRevert ? (
+                <button className="btn danger" type="button" onClick={revert} onBlur={() => setAskRevert(false)} autoFocus>
+                  确认放弃 {unsaved} 处修改
+                </button>
+              ) : (
+                <button className="btn" type="button" onClick={() => setAskRevert(true)}>
+                  放弃修改
+                </button>
+              ))}
+            <button className="btn" type="button" onClick={() => setPlayOpen(true)} title={unsaved ? '试玩当前编辑中的内容（包括还没保存的修改）' : undefined}>
+              ▶ 试玩{unsaved ? '（含未保存）' : ''}
+            </button>
+            <button className="btn primary" type="button" disabled={!unsaved || saving || errCount > 0} onClick={() => commit()} title={errCount ? '先修正错误再保存' : undefined}>
+              {saving ? '保存中…' : '保存'}
             </button>
           </>
         }
@@ -143,7 +182,7 @@ export function Editor({ workId, sessionId }: { workId: string; sessionId: strin
               {g.kinds.map((k) =>
                 k === 'meta' ? (
                   <button key={k} className={`item ${sel.kind === 'meta' ? 'on' : ''}`} type="button" onClick={() => setSel({ kind: 'meta', id: 'meta' })}>
-                    {changedIds.has('meta') && <span className="dot" title="草稿里改过" />}模组总览
+                    {changedIds.has('meta') && <span className="dot" title="有未保存的修改" />}模组总览
                   </button>
                 ) : (
                   <div key={k} className="group">
@@ -151,16 +190,14 @@ export function Editor({ workId, sessionId }: { workId: string; sessionId: strin
                       <button className="item" type="button" style={{ padding: '4px 0', color: 'var(--dim)' }} onClick={() => setOpen({ ...open, [k]: !open[k] })} aria-expanded={!!open[k]}>
                         {open[k] ? '▾' : '▸'} {KIND_LABEL[k]} <span className="mute">{(doc[k] as unknown[]).length}</span>
                       </button>
-                      {!closed && (
-                        <button className="btn sm ghost" type="button" onClick={() => create(k)} aria-label={`新建${KIND_LABEL[k]}`}>
-                          ＋
-                        </button>
-                      )}
+                      <button className="btn sm ghost" type="button" onClick={() => create(k)} aria-label={`新建${KIND_LABEL[k]}`}>
+                        ＋
+                      </button>
                     </div>
                     {open[k] &&
                       (doc[k] as { id: string; name?: string; title?: string }[]).map((e) => (
                         <button key={e.id} className={`item ${sel.id === e.id ? 'on' : ''}`} type="button" onClick={() => setSel({ kind: k, id: e.id })} style={{ paddingLeft: 18 }}>
-                          {changedIds.has(e.id) && <span className="dot" title="草稿里改过" />}
+                          {changedIds.has(e.id) && <span className="dot" title="有未保存的修改" />}
                           {e.name ?? e.title}
                           {warnFor(e.id) && <span className="badge">!</span>}
                         </button>
@@ -173,34 +210,6 @@ export function Editor({ workId, sessionId }: { workId: string; sessionId: strin
         </nav>
 
         <section className="center">
-          {sp && (
-            <div className="draftbar" data-testid="draftbar">
-              <span className="chip teal">会话「{sp.session.title}」</span>
-              <span className="dim">
-                {sp.session.status === 'merged' ? `已合并为 v${sp.session.merged_version}` : sp.session.status === 'discarded' ? '已放弃' : `草稿 · 基于 v${sp.session.base_version} · ${sp.draftDiff.length} 个实体有改动`}
-              </span>
-              {sp.session.behind > 0 && sp.session.status === 'open' && <span className="chip gold">落后主线 {sp.session.behind} 版</span>}
-              <span className="spacer" />
-              {sp.session.status === 'open' && sp.session.behind > 0 && (
-                <button className="btn sm" type="button" onClick={() => navigate(`/w/${workId}/history?merge=${sp.session.id}&mode=rebase`)}>
-                  更新草稿
-                </button>
-              )}
-              {sp.session.status === 'open' && sp.draftDiff.length > 0 && (
-                <button className="btn sm primary" type="button" onClick={() => navigate(`/w/${workId}/history?merge=${sp.session.id}`)}>
-                  合并到主线…
-                </button>
-              )}
-              <button className="btn sm ghost" type="button" onClick={() => navigate(`/w/${workId}`)}>
-                回到主线
-              </button>
-            </div>
-          )}
-          {!sp && (
-            <div className="row dim" style={{ fontSize: 13 }}>
-              正在直接编辑主线 v{head}：每次保存都会生成一个新版本。想先试改再决定，可以在右侧和 Agent 开一个会话。
-            </div>
-          )}
           {errCount > 0 && <div className="issues"><span className="error">✕ 有 {errCount} 个错误需要修正</span></div>}
 
           {sel.kind === 'locations' || (sel.kind === 'meta' && mapOn) ? (
@@ -216,27 +225,26 @@ export function Editor({ workId, sessionId }: { workId: string; sessionId: strin
             </div>
           ) : null}
 
-          <EntityForm key={`${sel.kind}/${sel.id}/${sp?.session.id ?? 'main'}`} doc={doc} kind={sel.kind} id={sel.id} issues={issues} readOnly={!!closed} onSave={save} onAsk={setCtx} onSelect={(k, id) => setSel({ kind: k, id })} />
+          <EntityForm key={`${sel.kind}/${sel.id}`} doc={doc} kind={sel.kind} id={sel.id} issues={issues} readOnly={false} flushRef={flushForm} onDirty={setFormDirty} onSave={save} onAsk={setCtx} onSelect={(k, id) => setSel({ kind: k, id })} />
         </section>
 
         <aside className="side">
           <AgentPanel
             workId={workId}
-            payload={sp && sp.session.id === sessionId ? sp : null}
-            mainLabel={`主线 v${head}`}
+            payload={sp}
             context={ctx}
             onClearContext={() => setCtx(null)}
-            ensureSession={ensureSession}
+            ensureSession={async () => sid}
             onPayload={onPayload}
             onError={toast.show}
-            onNewSession={() => navigate(`/w/${workId}`)}
             onDecide={decide}
             onSelect={select}
           />
         </aside>
       </div>
       {filesOpen && <FilesDialog workId={workId} head={head} onClose={() => setFilesOpen(false)} onImported={() => load().catch(toast.show)} />}
-      {playOpen && <StartPlay doc={doc} workId={workId} source={sp ? { session: sp.session.id } : { version: head }} onClose={() => setPlayOpen(false)} />}
+      {conflicts && <ConflictDialog conflicts={conflicts} busy={saving} onCancel={() => setConflicts(null)} onResolve={(r) => commit(r)} />}
+      {playOpen && <StartPlay doc={doc} workId={workId} source={unsaved ? { session: sid } : { version: head }} onClose={() => setPlayOpen(false)} />}
       {toast.node}
     </>
   )
@@ -271,6 +279,50 @@ function MapView({ doc, selected, onSelect }: { doc: WorldDoc; selected: string 
           </button>
         )
       })}
+    </div>
+  )
+}
+
+/** 保存时发现剧本在别处（另一个标签页、导入）被改过，且同一字段两边都改了：逐条选留哪边 */
+function ConflictDialog({ conflicts, busy, onCancel, onResolve }: { conflicts: Conflict[]; busy: boolean; onCancel: () => void; onResolve: (r: Record<string, Resolution>) => void }) {
+  const key = (c: Conflict) => `${c.kind}/${c.id}/${c.field}`
+  const [pick, setPick] = useState<Record<string, Resolution>>(Object.fromEntries(conflicts.map((c) => [key(c), 'theirs' as Resolution])))
+  const show = (v: unknown) => (v === undefined ? '（删除）' : typeof v === 'string' ? v : JSON.stringify(v))
+  return (
+    <div className="modal-bg" onClick={onCancel}>
+      <div className="modal panel" style={{ width: 'min(720px, 94vw)' }} role="dialog" aria-label="保存冲突" onClick={(e) => e.stopPropagation()}>
+        <h2>剧本在别处被改过</h2>
+        <p className="dim" style={{ margin: 0, fontSize: 13 }}>
+          下面这些字段两边都改了，选一个保留。其他改动会自动合在一起。
+        </p>
+        {conflicts.map((c) => (
+          <div key={key(c)} className="field" style={{ gap: 6 }}>
+            <span className="label">
+              {c.name} · {c.field === '*' ? '整个实体' : c.field}
+            </span>
+            {(['theirs', 'ours'] as const).map((side) => (
+              <label key={side} className={`pick ${pick[key(c)] === side ? 'on' : ''}`}>
+                <input type="radio" checked={pick[key(c)] === side} onChange={() => setPick({ ...pick, [key(c)]: side })} aria-label={`${c.name} ${side === 'theirs' ? '用我的修改' : '保留别处的版本'}`} />
+                <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <strong style={{ fontWeight: 500 }}>{side === 'theirs' ? '用我的修改' : '保留别处的版本'}</strong>
+                  <span className="dim" style={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>
+                    {show(side === 'theirs' ? c.theirs : c.ours).slice(0, 300)}
+                  </span>
+                </span>
+              </label>
+            ))}
+          </div>
+        ))}
+        <div className="row">
+          <span className="spacer" />
+          <button className="btn ghost" type="button" onClick={onCancel}>
+            取消
+          </button>
+          <button className="btn primary" type="button" disabled={busy} onClick={() => onResolve(pick)}>
+            保存
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

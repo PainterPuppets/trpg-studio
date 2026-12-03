@@ -2,13 +2,14 @@ import { initialState, type GameState, playerView } from '@trpg/runtime'
 import { DEMO_SEED as doc } from '@trpg/schema/seed'
 import { describe, expect, it } from 'vitest'
 
-import { type AgentMessage, type ChatModel, FALLBACK, MockAssistant, MockKp, mockSuggest, type ModelTurn, type Proposal, runAssistant, runKpTurn, suggestActions, type TurnRecord } from '../src'
+import { FALLBACK, ScriptedAssistant, ScriptedKp, scriptedSuggest } from '../testing'
+import { type AgentMessage, type ChatModel, type ModelTurn, type Proposal, runAssistant, runKpTurn, suggestActions, type TurnRecord } from '../src'
 
 async function play(state: GameState, inputs: string[]) {
   const history: TurnRecord[] = [{ player: null, input: '', narration: doc.meta.opening }]
   const turns = []
   for (const input of inputs) {
-    const r = await runKpTurn({ doc, state, player: 'p1', input, history, model: (get, pl) => new MockKp(doc, get, pl) })
+    const r = await runKpTurn({ doc, state, player: 'p1', input, history, model: (get, pl) => new ScriptedKp(doc, get, pl) })
     state = r.state
     history.push({ player: 'p1', input, narration: r.narration })
     turns.push(r)
@@ -16,7 +17,7 @@ async function play(state: GameState, inputs: string[]) {
   return { state, turns }
 }
 
-describe('mock KP（通过引擎工具）', () => {
+describe('脚本 KP（通过引擎工具）', () => {
   it('不在场的物品被引擎拒绝', async () => {
     const { turns } = await play(initialState(doc, ['lin-zhiyuan'], 's'), ['我想把那只铜铃拿过来'])
     expect(turns[0].events.some((e) => e.type === 'rejected' && e.command === 'give_item')).toBe(true)
@@ -35,7 +36,7 @@ describe('mock KP（通过引擎工具）', () => {
     // 找一个幸运检定会成功的种子
     for (let i = 0; i < 40; i++) {
       const s = initialState(doc, ['lin-zhiyuan'], `night-${i}`)
-      const r = await runKpTurn({ doc, state: s, player: 'p1', input: '今晚守着渡口', history: [], model: (g, p) => new MockKp(doc, g, p) })
+      const r = await runKpTurn({ doc, state: s, player: 'p1', input: '今晚守着渡口', history: [], model: (g, p) => new ScriptedKp(doc, g, p) })
       if (r.state.npcs['wet-figure'].location) {
         state = s
         break
@@ -52,11 +53,11 @@ describe('mock KP（通过引擎工具）', () => {
   })
 })
 
-describe('mock 创作助手', () => {
+describe('脚本创作助手', () => {
   it('提案只进入回调，不改文档', async () => {
     const proposals: Proposal[] = []
     const trace = await runAssistant({
-      model: new MockAssistant(() => doc),
+      model: new ScriptedAssistant(() => doc),
       doc: () => doc,
       history: [{ role: 'user', text: '让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影' }],
       onPropose: (p) => (proposals.push(p), 'cs1'),
@@ -67,7 +68,7 @@ describe('mock 创作助手', () => {
   })
 })
 
-describe('mock KP 不会被推荐行动卡住', () => {
+describe('脚本 KP 不会被推荐行动卡住', () => {
   it('沿着每个建议和出口走 6 步都不落到兜底', async () => {
     const misses: string[] = []
     let frontier: { state: GameState; history: TurnRecord[]; path: string[] }[] = [{ state: initialState(doc, ['lin-zhiyuan'], 'cover'), history: [], path: [] }]
@@ -77,10 +78,10 @@ describe('mock KP 不会被推荐行动卡住', () => {
       for (const node of frontier) {
         const p = node.state.players[0]
         const here = doc.locations.find((l) => l.id === p.location)!
-        const options = [...mockSuggest({ view: playerView(doc, node.state), player: 'p1', recent: node.history.slice(-2) }), ...here.exits.map((x) => `去${x.label || doc.locations.find((l) => l.id === x.to)!.name}`)]
+        const options = [...scriptedSuggest({ view: playerView(doc, node.state), player: 'p1', recent: node.history.slice(-2) }), ...here.exits.map((x) => `去${x.label || doc.locations.find((l) => l.id === x.to)!.name}`)]
         if (depth === 0) options.push('今晚守着渡口', '和周晚晴搭话', '我想把那只铜铃拿过来')
         for (const input of options) {
-          const r = await runKpTurn({ doc, state: node.state, player: 'p1', input, history: node.history, model: (g, pl) => new MockKp(doc, g, pl) })
+          const r = await runKpTurn({ doc, state: node.state, player: 'p1', input, history: node.history, model: (g, pl) => new ScriptedKp(doc, g, pl) })
           if (r.narration.includes(FALLBACK)) misses.push([...node.path, input].join(' → '))
           const key = JSON.stringify([r.state.players[0].location, r.state.relations.map((x) => x.note), r.state.quests, Object.entries(r.state.npcs).filter(([, v]) => v.location)])
           if (r.state.ended || seen.has(key)) continue
@@ -183,10 +184,10 @@ describe('推荐行动', () => {
     for (const npc of doc.npcs) if (npc.kp) expect(all).not.toContain(npc.kp.slice(0, 12))
   })
 
-  it('mock 推荐器在老韩屋里给出就地行动和出口', () => {
+  it('脚本推荐器在老韩屋里给出就地行动和出口', () => {
     const state = initialState(doc, ['lin-zhiyuan'], 's')
     state.players[0].location = 'han-room'
-    const out = mockSuggest({ view: playerView(doc, state), player: 'p1', recent: [] })
+    const out = scriptedSuggest({ view: playerView(doc, state), player: 'p1', recent: [] })
     expect(out[0]).toBe('搜查屋子')
     expect(out.length).toBeLessThanOrEqual(4)
   })

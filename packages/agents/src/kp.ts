@@ -109,7 +109,7 @@ export async function runKpTurn(opts: {
   player: string | null
   input: string
   history: TurnRecord[]
-  /** 真实模型；或 mock 的工厂（mock 需要读当前状态来决定脚本走向） */
+  /** 模型；或工厂（测试用的脚本 KP 需要读当前状态来决定脚本走向） */
   model: ChatModel | ((get: () => GameState, player: string | null) => ChatModel)
   on?: KpHandlers
   signal?: AbortSignal

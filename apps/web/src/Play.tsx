@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { get, type KpPayload, patch, type PlayMessage, type PlayPayload, type PlayTurn, post, type PubEvent } from './api'
 import { isSendKey, ScrollToBottom, useAutosize, useCoarse, useIsMobile, useStickToBottom } from './chat-ui'
-import { Header, navigate, useToast } from './shell'
+import { Header, navigate, NotConnected, useMode, useToast } from './shell'
 
 type View = PlayPayload['view']
 
@@ -90,6 +90,9 @@ export function Play({ saveId }: { saveId: string }) {
     },
   })
   const busy = chatStatus === 'submitted' || chatStatus === 'streaming'
+  // 没连接 KP 模型：能看开场和状态，但行动、出口、推荐、重新生成都置灰
+  const mode = useMode()
+  const noKp = !!mode && !mode.connected.kp
 
   const loadKp = async () => setKp(await get<KpPayload>(`/play/${saveId}/kp`))
   const apply = (np: PlayPayload) => {
@@ -133,7 +136,7 @@ export function Play({ saveId }: { saveId: string }) {
 
   const act = (input: string) => {
     const t = input.trim()
-    if (!t || busy || v.ended) return
+    if (!t || busy || v.ended || noKp) return
     clearError()
     setText('')
     setSugg((s) => ({ ...s, open: false }))
@@ -174,6 +177,7 @@ export function Play({ saveId }: { saveId: string }) {
   }
   const toggleSugg = async () => {
     if (sugg.open) return setSugg({ ...sugg, open: false })
+    if (noKp) return
     if (sugg.at === lastIdx && sugg.options.length) return setSugg({ ...sugg, open: true })
     setSugg({ open: true, loading: true, options: [], at: lastIdx })
     try {
@@ -187,13 +191,13 @@ export function Play({ saveId }: { saveId: string }) {
   const handToAgent = () => {
     const last = p.turns.at(-1)
     sessionStorage.setItem('agentContext', `试玩存档 ${p.save.label} 第 ${last?.idx ?? 0} 回合 · ${scene.name}：玩家「${last?.input ?? ''}」`)
-    navigate(p.save.session_id ? `/w/${p.save.work_id}/s/${p.save.session_id}` : `/w/${p.save.work_id}`)
+    navigate(`/w/${p.save.work_id}`)
   }
   const lastKp = kp?.turns.at(-1)
   const lastMsg = messages.at(-1)
   const streamingNoText = busy && (lastMsg?.role !== 'assistant' || !lastMsg.parts.some((x) => x.type === 'text'))
 
-  const backToEditor = () => navigate(p.save.session_id ? `/w/${p.save.work_id}/s/${p.save.session_id}` : `/w/${p.save.work_id}`)
+  const backToEditor = () => navigate(`/w/${p.save.work_id}`)
   const toggleSheet = (k: 'left' | 'right' | 'kp' | 'menu') => setSheet((x) => (x === k ? null : k))
 
   const leftPanel = (
@@ -219,7 +223,7 @@ export function Play({ saveId }: { saveId: string }) {
         <span className="label">出口</span>
         {scene.exits.length === 0 && <span className="mute">没有发现出口</span>}
         {scene.exits.map((x) => (
-          <button key={x.to} className="btn" style={{ textAlign: 'left' }} type="button" disabled={busy || !!v.ended} onClick={() => act(`去${x.label || x.name}`)}>
+          <button key={x.to} className="btn" style={{ textAlign: 'left' }} type="button" disabled={busy || !!v.ended || noKp} onClick={() => act(`去${x.label || x.name}`)}>
             → {x.label || x.name}
           </button>
         ))}
@@ -486,7 +490,7 @@ export function Play({ saveId }: { saveId: string }) {
               <div className="acts">
                 {t.edited && <span className="mute">已编辑</span>}
                 {t.idx === lastIdx && t.idx > 0 && !v.ended && (
-                  <button className="btn sm ghost" type="button" onClick={doRegenerate} disabled={busy} title="用同样的行动重新生成这一段（骰子结果不变）">
+                  <button className="btn sm ghost" type="button" onClick={doRegenerate} disabled={busy || noKp} title="用同样的行动重新生成这一段（骰子结果不变）">
                     ↻ 重新生成
                   </button>
                 )}
@@ -528,6 +532,7 @@ export function Play({ saveId }: { saveId: string }) {
 
   const composer = !v.ended && (
     <section className="composer play-composer" aria-label="输入">
+      {noKp && <NotConnected role="kp" />}
       {sugg.open && (
         <div className="sugg" aria-label="推荐行动">
           <div className="row" style={{ flexWrap: 'nowrap' }}>
@@ -562,7 +567,7 @@ export function Play({ saveId }: { saveId: string }) {
       )}
       {mobile ? (
         <div className="m-input">
-          <button className={`iconbtn${sugg.open ? ' on' : ''}`} type="button" aria-pressed={sugg.open} onClick={toggleSugg} aria-label="推荐行动" title="推荐行动">
+          <button className={`iconbtn${sugg.open ? ' on' : ''}`} type="button" aria-pressed={sugg.open} onClick={toggleSugg} disabled={noKp} aria-label="推荐行动" title="推荐行动">
             ✦
           </button>
           <textarea
@@ -584,7 +589,7 @@ export function Play({ saveId }: { saveId: string }) {
               ■
             </button>
           ) : (
-            <button className="iconbtn send" type="button" disabled={!text.trim()} onClick={() => act(text)} aria-label="行动">
+            <button className="iconbtn send" type="button" disabled={!text.trim() || noKp} onClick={() => act(text)} aria-label="行动">
               ↑
             </button>
           )}
@@ -606,7 +611,7 @@ export function Play({ saveId }: { saveId: string }) {
             aria-label="行动"
           />
           <div className="row" style={{ flexWrap: 'nowrap' }}>
-            <button className={`btn${sugg.open ? ' on' : ''}`} type="button" aria-pressed={sugg.open} onClick={toggleSugg}>
+            <button className={`btn${sugg.open ? ' on' : ''}`} type="button" aria-pressed={sugg.open} onClick={toggleSugg} disabled={noKp}>
               推荐行动
             </button>
             <span className="spacer" />
@@ -618,7 +623,7 @@ export function Play({ saveId }: { saveId: string }) {
                 ■ 停止
               </button>
             ) : (
-              <button className="btn primary" type="button" disabled={!text.trim()} onClick={() => act(text)}>
+              <button className="btn primary" type="button" disabled={!text.trim() || noKp} onClick={() => act(text)}>
                 行动
               </button>
             )}
@@ -675,7 +680,7 @@ export function Play({ saveId }: { saveId: string }) {
           {!v.ended && scene.exits.length > 0 && (
             <div className="exitrow" aria-label="出口">
               {scene.exits.map((x) => (
-                <button key={x.to} className="chip exit" type="button" disabled={busy} onClick={() => act(`去${x.label || x.name}`)}>
+                <button key={x.to} className="chip exit" type="button" disabled={busy || noKp} onClick={() => act(`去${x.label || x.name}`)}>
                   → {x.label || x.name}
                 </button>
               ))}

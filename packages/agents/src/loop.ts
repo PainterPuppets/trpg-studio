@@ -1,4 +1,4 @@
-// 通用 agent 循环：模型（真实或 mock）只会「说话」和「调用工具」，工具由这里统一分发。
+// 通用 agent 循环：模型只会「说话」和「调用工具」，工具由这里统一分发。
 // 每个工具的输入都先过 zod 校验；未知工具、非法输入都作为错误结果返回给模型，不会执行。
 import { z } from 'zod'
 
@@ -91,7 +91,7 @@ export async function dispatch(tools: ToolSet, call: ToolCall): Promise<{ conten
   }
 }
 
-/** 最近一次某工具的结果（mock 模型用来「读」工具输出）。 */
+/** 最近一次某工具的结果（脚本模型用来「读」工具输出）。 */
 export function lastResult(history: AgentMessage[], name: string): { content: string; isError: boolean } | null {
   for (let i = history.length - 1; i >= 0; i--) {
     const m = history[i]

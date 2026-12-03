@@ -1,34 +1,36 @@
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 
-// 首页是作品列表；演示作品是首次启动时自动建的那个（列表按创建时间倒序，取最早的）
+// 首页是剧本列表；演示剧本是首次启动时自动建的那个（列表按创建时间倒序，取最早的）
+const demoCard = (page: Page) => page.getByRole('listitem').filter({ hasText: /^渡口夜灯/ }).last()
 const openDemo = async (page: Page) => {
   await page.goto('/')
-  await page.getByRole('link', { name: /^渡口夜灯/ }).last().click()
+  await demoCard(page).getByRole('button', { name: '编辑' }).click()
   await expect(page.getByRole('button', { name: '模组总览' })).toBeVisible()
 }
 const demoId = async (request: APIRequestContext) => ((await (await request.get('/api/works')).json()) as { id: string; title: string }[]).filter((w) => w.title === '渡口夜灯').at(-1)!.id
 
-// mock 模式下的完整演示：Agent 改 NPC → 接受到草稿 → 试玩草稿（船工两次见面，关系表）→ 合并到主线
-test('渡口夜灯：编辑 → 草稿试玩 → 关系表 → 合并', async ({ page }) => {
+// 完整演示（脚本假模型）：Agent 改 NPC → 接受 → 试玩未保存的修改（船工两次见面，关系表）→ 保存 → 首页开始
+test('渡口夜灯：编辑 → 试玩当前修改 → 关系表 → 保存 → 首页开始', async ({ page }) => {
   await openDemo(page)
   await page.getByRole('button', { name: '葛老四', exact: true }).click()
   await expect(page.getByLabel('仅 KP 与 AI 可见')).toContainText('嘴硬、怕事')
 
-  // Agent 提案 → 接受到草稿
+  await expect(page.getByTestId('save-state')).toHaveText(/已保存 · v1/)
+  // Agent 提案 → 接受（进入未保存的修改）
   await page.getByLabel('给 Agent 的消息').fill('让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影')
   await page.getByRole('button', { name: '发送' }).click()
   const cs = page.getByTestId('changeset')
   await expect(cs).toContainText('葛老四')
   await expect(cs.locator('ins')).toContainText('只有把水灾记录拿给他看')
-  await cs.getByRole('button', { name: '全部接受到草稿' }).click()
-  await expect(page.getByTestId('draftbar')).toContainText('1 个实体有改动')
+  await cs.getByRole('button', { name: '全部接受' }).click()
+  await expect(page.getByTestId('save-state')).toHaveText(/1 处修改未保存/)
 
-  // 试玩草稿
-  await page.getByRole('button', { name: '▶ 试玩草稿' }).click()
+  // 试玩当前修改（还没保存）
+  await page.getByRole('button', { name: '▶ 试玩（含未保存）' }).click()
   await page.getByLabel('骰子种子（可选，填了就能复现）').fill('seed-1')
   await page.getByRole('button', { name: '开始' }).click()
   await expect(page.getByTestId('story')).toContainText('周晚晴把你让进茶馆前堂')
-  await expect(page.getByText('试玩 草稿「')).toBeVisible()
+  await expect(page.getByText('试玩 v1 + 未保存的修改')).toBeVisible()
 
   // 引擎拒绝：铜铃不在身边
   await page.getByRole('textbox', { name: '行动' }).fill('我想把那只铜铃拿过来')
@@ -53,12 +55,61 @@ test('渡口夜灯：编辑 → 草稿试玩 → 关系表 → 合并', async ({
   await expect(page.getByTestId('story').locator('p').last()).toContainText('认出了你')
   await expect(page.getByTestId('npc')).toContainText('认识')
 
-  // 回编辑器 → 合并
+  // 回编辑器 → 保存（刷新后修改还在：存在后端）
   await page.getByRole('button', { name: '回到编辑器' }).click()
-  await page.getByRole('button', { name: '合并到主线…' }).click()
-  await expect(page.getByTestId('merge')).toContainText('葛老四')
-  await page.getByRole('button', { name: '合并为 v2' }).click()
+  await page.reload()
+  await expect(page.getByTestId('save-state')).toHaveText(/1 处修改未保存/)
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByTestId('save-state')).toHaveText(/已保存 · v2/)
+  // Agent 的对话保存后还在
+  await expect(page.getByTestId('agent-user')).toHaveCount(1)
+  await page.getByRole('button', { name: '历史版本' }).click()
+  await page.getByRole('button', { name: '查看' }).first().click()
   await expect(page.getByText('v2 相对 v1 的改动')).toBeVisible()
+  await expect(page.getByText('葛老四').first()).toBeVisible()
+
+  // 首页：卡片上「开始」玩的是保存后的版本
+  await page.goto('/')
+  await demoCard(page).getByRole('button', { name: '▶ 开始' }).click()
+  const dlg = page.getByRole('dialog', { name: '开始试玩' })
+  await expect(dlg).toContainText('开始 · v2')
+  await dlg.getByRole('button', { name: '开始', exact: true }).click()
+  await expect(page.getByTestId('story')).toContainText('周晚晴把你让进茶馆前堂')
+  await expect(page.getByText('试玩 v2')).toBeVisible()
+})
+
+test('放弃修改：回到已保存的版本', async ({ page }) => {
+  await openDemo(page)
+  await page.getByRole('button', { name: '钱先生', exact: true }).click()
+  await page.getByLabel('玩家可见').fill('一个临时改动')
+  await expect(page.getByTestId('save-state')).toHaveText(/处修改未保存/)
+  await page.getByRole('button', { name: '放弃修改' }).click()
+  await page.getByRole('button', { name: /确认放弃/ }).click()
+  await expect(page.getByTestId('save-state')).toHaveText(/已保存/)
+  await expect(page.getByLabel('玩家可见')).not.toHaveValue('一个临时改动')
+})
+
+test('未连接模型：像酒馆一样置灰，提示去设置', async ({ page, request }) => {
+  // 模拟服务端没配模型（e2e 服务端注入了脚本模型，这里只改 /meta 的回答）
+  await page.route('**/api/meta', (route) => route.fulfill({ json: { roles: { kp: null, assistant: null }, connected: { kp: false, assistant: false } } }))
+  await openDemo(page)
+  await expect(page.getByTestId('not-connected-assistant')).toBeVisible()
+  await page.getByLabel('给 Agent 的消息').fill('改一下')
+  await expect(page.getByRole('button', { name: '发送' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '模型设置' })).toContainText('未连接')
+
+  const work = await demoId(request)
+  const { id } = await (await request.post(`/api/works/${work}/saves`, { data: { investigators: ['lin-zhiyuan'] } })).json()
+  await page.goto(`/#/play/${id}`)
+  await expect(page.getByTestId('story')).toContainText('周晚晴把你让进茶馆前堂')
+  await expect(page.getByTestId('not-connected-kp')).toBeVisible()
+  await page.getByRole('textbox', { name: '行动' }).fill('去老韩的屋子')
+  await expect(page.getByRole('button', { name: '行动', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '推荐行动', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: /→ / }).first()).toBeDisabled()
+  await page.getByTestId('not-connected-kp').getByRole('button', { name: '去设置' }).click()
+  await expect(page.getByRole('dialog', { name: '模型设置' })).toBeVisible()
+  await page.screenshot({ path: 'test-results/not-connected.png' })
 })
 
 test('守夜 → 喊名字 → 交谈 → 结局（固定种子）', async ({ page, request }) => {
@@ -176,19 +227,21 @@ test('模型设置：添加服务商，key 不回显，顶栏显示当前模型'
   await dlg.getByRole('button', { name: '保存' }).click()
   await expect(dlg.getByText('key sk-…9999')).toBeVisible()
   await expect(dlg.getByText('sk-e2e-secret-9999')).toHaveCount(0)
-  await expect(dlg.getByText('TRPG_MOCK=1')).toBeVisible()
   await page.screenshot({ path: 'test-results/settings.png' })
 })
 
 test('Agent 面板：发送即清空、乐观气泡、生成中可继续输入、Shift+Enter、草稿保留', async ({ page }) => {
   await openDemo(page)
-  // 把请求卡住：验证「还没回复时」的状态（mock 模型回得太快，不卡住看不出问题）
+  // 把请求卡住：验证「还没回复时」的状态（脚本模型回得太快，不卡住看不出问题）
   let release!: () => void
   const gate = new Promise<void>((r) => (release = r))
   await page.route('**/chat/stream', async (route) => {
     await gate
     await route.continue()
   })
+  // 演示剧本的工作区在各个测试之间是同一个（对话会留着），所以按「多了几条」来数
+  await expect(page.getByLabel('给 Agent 的消息')).toBeVisible()
+  const before = await page.getByTestId('agent-user').count()
   const box = page.getByLabel('给 Agent 的消息')
   await box.fill('让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影')
   await box.press('Enter')
@@ -200,11 +253,11 @@ test('Agent 面板：发送即清空、乐观气泡、生成中可继续输入�
   await box.fill('下一条')
   await expect(box).toHaveValue('下一条')
   release()
-  await expect(page.getByTestId('changeset')).toContainText('葛老四')
+  await expect(page.getByTestId('changeset').last()).toContainText('葛老四')
   await expect(page.getByTestId('agent-pending')).toHaveCount(0)
-  await expect(page.getByTestId('agent-user')).toHaveCount(1)
+  await expect(page.getByTestId('agent-user')).toHaveCount(before + 1)
   await expect(box).toHaveValue('下一条')
-  await expect(page.getByText('读了')).toBeVisible()
+  await expect(page.getByText('读了').last()).toBeVisible()
   // Shift+Enter 换行，不发送
   await box.press('Shift+Enter')
   await expect(box).toHaveValue('下一条\n')
@@ -214,29 +267,15 @@ test('Agent 面板：发送即清空、乐观气泡、生成中可继续输入�
   await page.screenshot({ path: 'test-results/agent-panel.png' })
 })
 
-test('Agent 面板：跑的时候切到主线，结果不会把视图拉回会话；停止时没送达的消息还回输入框', async ({ page }) => {
+test('Agent 面板：停止时没送达的消息还回输入框', async ({ page }) => {
   await openDemo(page)
   let release!: () => void
-  let gate = new Promise<void>((r) => (release = r))
+  const gate = new Promise<void>((r) => (release = r))
   await page.route('**/chat/stream', async (route) => {
     await gate
     await route.continue().catch(() => {})
   })
   const box = page.getByLabel('给 Agent 的消息')
-  await box.fill('加一个 NPC：药铺的孙婆婆，在青石老街')
-  await box.press('Enter')
-  await expect(page.getByTestId('agent-pending')).toBeVisible()
-  await expect(page.getByTestId('draftbar')).toBeVisible()
-  // 切回主线
-  await page.getByTestId('draftbar').getByRole('button', { name: '回到主线' }).click()
-  await expect(page.getByTestId('draftbar')).toHaveCount(0)
-  release()
-  await page.waitForTimeout(800)
-  await expect(page.getByTestId('draftbar')).toHaveCount(0)
-  await expect(page.getByText(/正在直接编辑主线/)).toBeVisible()
-
-  // 停止：请求还没到服务端 → 文字还回输入框
-  gate = new Promise<void>((r) => (release = r))
   await box.fill('这条会被停止')
   await box.press('Enter')
   await expect(box).toHaveValue('')
@@ -303,45 +342,44 @@ test.describe('手机试玩', () => {
   })
 })
 
-test('新建作品：空白作品能开局；一句话让 AI 起草 → 审阅提案 → 试玩草稿 → 合并后列表里换成新标题', async ({ page }) => {
-  // 空白作品
+test('新建剧本：空白剧本能开局；一句话让 AI 起草 → 审阅提案 → 试玩 → 保存后列表里换成新标题', async ({ page }) => {
+  // 空白剧本
   await page.goto('/')
-  await page.getByRole('button', { name: '＋ 新建作品' }).click()
-  let dlg = page.getByRole('dialog', { name: '新建作品' })
-  await dlg.getByRole('radio', { name: '空白作品' }).check()
+  await page.getByRole('button', { name: '＋ 新建剧本' }).click()
+  let dlg = page.getByRole('dialog', { name: '新建剧本' })
+  await dlg.getByRole('radio', { name: '空白剧本' }).check()
   await dlg.getByLabel('标题（可选）').fill('我的空白模组')
   await dlg.getByRole('button', { name: '新建', exact: true }).click()
   await expect(page.getByRole('navigation', { name: '实体' }).getByRole('button', { name: '起点' })).toBeVisible()
-  // 空白作品也能直接开局试玩
+  // 空白剧本也能直接开局试玩
   await page.getByRole('button', { name: /▶ 试玩/ }).click()
-  await page.getByRole('button', { name: '开始' }).click()
+  await page.getByRole('dialog', { name: '开始试玩' }).getByRole('button', { name: '开始', exact: true }).click()
   await expect(page.getByTestId('scene-name')).toHaveText('起点')
   await page.screenshot({ path: 'test-results/blank-play.png' })
   await page.goto('/')
-  await expect(page.getByRole('link', { name: /^我的空白模组/ })).toBeVisible()
+  await expect(page.getByRole('listitem').filter({ hasText: /^我的空白模组/ })).toBeVisible()
 
-  // AI 起草（mock 助手只搭骨架，但走的是真实的提案 → 草稿 → 试玩 → 合并）
-  await page.getByRole('button', { name: '＋ 新建作品' }).click()
-  dlg = page.getByRole('dialog', { name: '新建作品' })
+  // AI 起草（脚本助手只搭骨架，但走的是真实的提案 → 接受 → 试玩 → 保存）
+  await page.getByRole('button', { name: '＋ 新建剧本' }).click()
+  dlg = page.getByRole('dialog', { name: '新建剧本' })
   await dlg.getByRole('radio', { name: '用一句话让 AI 起草' }).check()
   await dlg.getByLabel('一句话设想').fill('「暗房」1930 年代的上海，一家照相馆冲洗出的底片上总多出一个人')
   await dlg.getByRole('button', { name: '新建并起草' }).click()
   const cs = page.getByTestId('changeset')
   await expect(cs).toContainText('线索之地')
   await expect(cs).toContainText('关键人物')
-  await cs.getByRole('button', { name: '全部接受到草稿' }).click()
-  await expect(page.getByTestId('draftbar')).toBeVisible()
+  await cs.getByRole('button', { name: '全部接受' }).click()
+  await expect(page.getByTestId('save-state')).toHaveText(/处修改未保存/)
 
-  await page.getByRole('button', { name: '▶ 试玩草稿' }).click()
-  await page.getByRole('button', { name: '开始' }).click()
+  await page.getByRole('button', { name: '▶ 试玩（含未保存）' }).click()
+  await page.getByRole('dialog', { name: '开始试玩' }).getByRole('button', { name: '开始', exact: true }).click()
   await expect(page.getByTestId('story')).toContainText('一家照相馆冲洗出的底片上总多出一个人')
   await expect(page.getByTestId('scene-name')).toHaveText('开局之地')
 
   await page.getByRole('button', { name: '回到编辑器' }).click()
-  await page.getByRole('button', { name: '合并到主线…' }).click()
-  await page.getByRole('button', { name: '合并为 v2' }).click()
-  await expect(page.getByText('v2 相对 v1 的改动')).toBeVisible()
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByTestId('save-state')).toHaveText(/已保存 · v2/)
   await page.goto('/')
-  await expect(page.getByRole('link', { name: /^暗房/ })).toBeVisible()
+  await expect(page.getByRole('listitem').filter({ hasText: /^暗房/ })).toBeVisible()
   await page.screenshot({ path: 'test-results/works.png' })
 })

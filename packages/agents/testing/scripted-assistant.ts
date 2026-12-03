@@ -1,11 +1,12 @@
-// mock 创作助手：没有 API key 时使用。识别「提到了哪个实体」+「要新增/修改/删除」，
+// 脚本创作助手：**只给测试和 e2e 用**，产品代码不引用。识别「提到了哪个实体」+「要新增/修改/删除」，
 // 走和真实模型一样的工具（读 → 提案），所以草稿、审阅、合并流程都是真的；但它不会真正改写文字，只会把要求追加进 KP 说明。
 import { type Change, entityName, type Entity, KINDS, type Kind, type WorldDoc } from '@trpg/schema'
 
-import { type AgentMessage, type ChatModel, lastResult, lastUserText, type ModelTurn, sinceLastUser } from './loop'
+import { type AgentMessage, type ChatModel, lastResult, lastUserText, type ModelTurn, sinceLastUser } from '../src/loop'
+import { DRAFT_PREFIX } from '../src/assistant'
 
-export class MockAssistant implements ChatModel {
-  readonly name = 'mock-assistant'
+export class ScriptedAssistant implements ChatModel {
+  readonly name = 'scripted-assistant'
   constructor(private doc: () => WorldDoc) {}
 
   private mentioned(t: string): { kind: Kind; e: Entity } | null {
@@ -32,18 +33,18 @@ export class MockAssistant implements ChatModel {
       if (stage === 0 && target) return call('read_entity', { id: target.e.id })
       return {
         text: raw.startsWith('（先列出')
-          ? `（mock 助手）计划：${target ? `修改「${entityName(target.e)}」的 KP 说明，把这条要求写进去` : '先确认要改哪个实体'}。确认后切到「直接改」再发一次。`
-          : `（mock 助手）${target ? `「${entityName(target.e)}」目前的玩家可见描述是：${(target.e as { public?: string }).public ?? ''}` : '没认出你问的是哪个实体。'}`,
+          ? `（脚本助手）计划：${target ? `修改「${entityName(target.e)}」的 KP 说明，把这条要求写进去` : '先确认要改哪个实体'}。确认后切到「直接改」再发一次。`
+          : `（脚本助手）${target ? `「${entityName(target.e)}」目前的玩家可见描述是：${(target.e as { public?: string }).public ?? ''}` : '没认出你问的是哪个实体。'}`,
         toolCalls: [],
       }
     }
 
-    // 从零起草：mock 不会写作，只按设想搭一个能开玩的骨架（真实模型会写完整的模组）
+    // 从零起草：脚本不会写作，只按设想搭一个能开玩的骨架（真实模型会写完整的模组）
     if (raw.startsWith(DRAFT_PREFIX)) {
       if (stage === 0) return call('read_entity', { id: 'meta' })
       if (stage === 1) return call('propose_changes', { summary: '按设想起草模组骨架', changes: draftSkeleton(raw.slice(DRAFT_PREFIX.length).trim(), d) })
       const r = lastResult(history, 'propose_changes')
-      return { text: r && !r.isError ? `${r.content}。\n\n（mock 助手只会搭骨架：三个地点、一个 NPC、一个任务。接上真实模型后会按你的设想写出完整的模组。）` : summarize(r), toolCalls: [] }
+      return { text: r && !r.isError ? `${r.content}。\n\n（脚本助手只会搭骨架：三个地点、一个 NPC、一个任务。接上真实模型后会按你的设想写出完整的模组。）` : summarize(r), toolCalls: [] }
     }
 
     // 新增 NPC
@@ -79,8 +80,8 @@ export class MockAssistant implements ChatModel {
     if (stage === 0 && target) return call('read_entity', { id: target.e.id })
     return {
       text: target
-        ? `（mock 助手）我读了「${entityName(target.e)}」。接上真实模型后我能回答关于它的问题；mock 模式下可以试试：「让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影」。`
-        : '（mock 助手）没认出你说的是哪个实体。可以试试：「让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影」，或「加一个 NPC：药铺的孙婆婆，在青石老街」。',
+        ? `（脚本助手）我读了「${entityName(target.e)}」。接上真实模型后我能回答关于它的问题；可以试试：「让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影」。`
+        : '（脚本助手）没认出你说的是哪个实体。可以试试：「让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影」，或「加一个 NPC：药铺的孙婆婆，在青石老街」。',
       toolCalls: [],
     }
   }
@@ -89,11 +90,8 @@ export class MockAssistant implements ChatModel {
 function summarize(r: { content: string; isError: boolean } | null): string {
   if (!r) return '（没有生成提案）'
   if (r.isError) return `提案没有通过校验：${r.content}`
-  return `${r.content}。\n\n（mock 助手只会把你的要求原样追加进 KP 说明；接上真实模型后会真正改写文字。）`
+  return `${r.content}。\n\n（脚本助手只会把你的要求原样追加进 KP 说明；接上真实模型后会真正改写文字。）`
 }
-
-/** 前端「用一句话让 AI 起草」发出的消息前缀 */
-export const DRAFT_PREFIX = '（从零起草）'
 
 function draftSkeleton(idea: string, d: WorldDoc): Change[] {
   const quoted = /[「《“"]([^」》”"]{1,20})[」》”"]/.exec(idea)?.[1]

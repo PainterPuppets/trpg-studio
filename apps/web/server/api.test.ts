@@ -1,12 +1,14 @@
 import type { ChatModel, ModelTurn } from '@trpg/agents'
+import { ScriptedAssistant, ScriptedKp, scriptedSuggest } from '@trpg/agents/testing'
 import { DEMO_SEED as seed } from '@trpg/schema/seed'
 import { beforeAll, describe, expect, it } from 'vitest'
 
 import { createApp } from './app'
 import { openDb } from './db'
 
-process.env.TRPG_MOCK = '1'
-const app = createApp({ db: openDb(':memory:') })
+// 脚本假模型：只在测试里注入（产品不注入，没配模型就是「未连接」）
+const scripted = { kpModel: (doc: any) => (get: any, pl: any) => new ScriptedKp(doc, get, pl), assistantModel: (doc: any) => new ScriptedAssistant(doc), suggest: async (i: any) => scriptedSuggest(i) }
+const app = createApp({ db: openDb(':memory:'), ...scripted })
 const req = async (method: string, path: string, body?: unknown) => {
   const r = await app.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
   return { status: r.status, json: (await r.json()) as any }
@@ -25,6 +27,43 @@ const chat = (id: string, body: unknown, a = app) => a.request(`/api/play/${id}/
 let work: string
 beforeAll(async () => {
   work = (await req('GET', '/works')).json[0].id
+})
+
+describe('编辑器的保存流程：工作区 → 保存 → 新版本', () => {
+  it('工作区复用同一个会话；保存生成新版本，会话保持打开、对话保留；放弃修改回到已保存版本', async () => {
+    const w = (await req('POST', '/works', { starter: 'demo' })).json.id
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    expect((await req('GET', `/works/${w}/workspace`)).json.id).toBe(sid)
+    await req('POST', `/sessions/${sid}/chat`, { text: '让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影' })
+    const cs = (await req('GET', `/sessions/${sid}`)).json.changesets[0]
+    await req('POST', `/changesets/${cs.id}/decide`, { accept: [0], session: sid })
+    // 没保存之前，剧本本身不变
+    expect((await req('GET', `/works/${w}`)).json.work.head).toBe(1)
+    const saved = await req('POST', `/sessions/${sid}/save`, {})
+    expect(saved.json.version).toBe(2)
+    expect(saved.json.payload.session.status).toBe('open')
+    expect(saved.json.payload.draftDiff).toEqual([])
+    expect(saved.json.payload.messages).toHaveLength(2)
+    expect((await req('GET', `/works/${w}/versions/2`)).json.doc.npcs.find((n: any) => n.id === 'ge-laosi').kp).toContain('只有把水灾记录拿给他看')
+    // 没改动时不能保存
+    expect((await req('POST', `/sessions/${sid}/save`, {})).status).toBe(409)
+    // 放弃修改
+    await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'patch', kind: 'npcs', id: 'qian-clerk', fields: { public: '临时改动' } }] })
+    expect((await req('POST', `/sessions/${sid}/revert`, {})).json.draftDiff).toEqual([])
+  })
+
+  it('剧本在别处被改过：不同字段自动合并；同一字段冲突时返回冲突列表，选择后再保存', async () => {
+    const w = (await req('POST', '/works', { starter: 'demo' })).json.id
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'patch', kind: 'npcs', id: 'qian-clerk', fields: { public: '工作区的改动' } }] })
+    await req('POST', `/works/${w}/edit`, { base: 1, changes: [{ op: 'patch', kind: 'npcs', id: 'qian-clerk', fields: { public: '别处的改动' } }] })
+    const r = await req('POST', `/sessions/${sid}/save`, {})
+    expect(r.status).toBe(409)
+    expect(r.json.detail.conflicts).toHaveLength(1)
+    const ok = await req('POST', `/sessions/${sid}/save`, { resolutions: { 'npcs/qian-clerk/public': 'theirs' } })
+    expect(ok.json.version).toBe(3)
+    expect((await req('GET', `/works/${w}/versions/3`)).json.doc.npcs.find((n: any) => n.id === 'qian-clerk').public).toBe('工作区的改动')
+  })
 })
 
 describe('会话、提案与合并', () => {
@@ -99,7 +138,7 @@ describe('试玩', () => {
     const id = (await req('POST', `/works/${work}/saves`, { session: sid, investigators: ['su-man'] })).json.id
     const play = (await req('GET', `/play/${id}`)).json
     expect(play.turns[0].narration).toBe('草稿里的开场。')
-    expect(play.save.label).toContain('草稿「开场改写」')
+    expect(play.save.label).toContain('未保存的修改')
   })
 })
 
@@ -284,7 +323,7 @@ describe('模型与服务商设置', () => {
     expect(((await ok.json()) as any).roles.kp).toBe('deepseek:deepseek-chat')
 
     await app.request('/api/settings/providers/deepseek', { method: 'DELETE' })
-    expect((await req('GET', '/settings')).json.roles.kp).not.toContain('deepseek')
+    expect((await req('GET', '/settings')).json.roles.kp ?? '').not.toContain('deepseek')
   })
 })
 

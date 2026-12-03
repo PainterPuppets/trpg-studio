@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { applyChanges, type Change, ChangeError, diffDocs, type EntityDiff, type FileIssue, type FileTree, merge3, parseModule, type Resolution, serializeModule, WorldDoc } from '@trpg/schema'
+import { applyChanges, type Change, ChangeError, conflictKey, diffDocs, type EntityDiff, type FileIssue, type FileTree, merge3, parseModule, type Resolution, serializeModule, WorldDoc } from '@trpg/schema'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS works (id TEXT PRIMARY KEY, title TEXT NOT NULL, head INTEGER NOT NULL, created_at TEXT NOT NULL);
@@ -342,6 +342,40 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
         run('UPDATE sessions SET base_version = ?, draft = ?, updated_at = ? WHERE id = ?', head, JSON.stringify(applyChanges(m.doc, [])), now(), sid)
         return head
       })
+    },
+    /** 编辑器用的工作区：这个作品最近一个打开的会话；没有就新建。手改和接受的提案都写进它的草稿 */
+    workspace(workId: string) {
+      work(workId)
+      const open = one<{ id: string; draft: string | null; base_version: number }>("SELECT id, draft, base_version FROM sessions WHERE work_id = ? AND status = 'open' ORDER BY updated_at DESC LIMIT 1", workId)
+      if (!open) return this.createSession(workId, '编辑')
+      // 没有未保存的修改时跟上最新版本（别处还原、导入过）；有修改时留着，保存时三路合并
+      const head = work(workId).head
+      if (open.draft === null && open.base_version !== head) run('UPDATE sessions SET base_version = ? WHERE id = ?', head, open.id)
+      return open.id
+    },
+    /**
+     * 保存：把草稿合并成主线的新版本，会话保持打开（基于新版本、草稿清空），Agent 对话接着用。
+     * 主线在这期间被别处改过、且同一字段有冲突时，不自动取舍：抛 Conflict，带上冲突列表。
+     */
+    saveDraft(sid: string, resolutions: Record<string, Resolution>, message: string) {
+      return tx(() => {
+        const s = session(sid)
+        if (s.status !== 'open') throw new Conflict('会话已关闭')
+        const head = work(s.work_id).head
+        const m = merge3(versionDoc(s.work_id, s.base_version), versionDoc(s.work_id, head), sessionDoc(s), resolutions)
+        const unresolved = m.conflicts.filter((c) => !(conflictKey(c) in resolutions))
+        if (unresolved.length) throw new Conflict(`剧本在别处被改过，有 ${unresolved.length} 处冲突需要选择`, { conflicts: unresolved })
+        if (!diffDocs(versionDoc(s.work_id, head), m.doc).length) throw new Conflict('没有需要保存的修改')
+        const v = insertVersion(s.work_id, head, applyChanges(m.doc, []), '作者', message)
+        run('UPDATE sessions SET base_version = ?, draft = NULL, updated_at = ? WHERE id = ?', v, now(), sid)
+        return v
+      })
+    },
+    /** 放弃未保存的修改：草稿回到当前主线，对话保留 */
+    revert(sid: string) {
+      const s = session(sid)
+      if (s.status !== 'open') throw new Conflict('会话已关闭')
+      run('UPDATE sessions SET base_version = ?, draft = NULL, updated_at = ? WHERE id = ?', work(s.work_id).head, now(), sid)
     },
     discard(sid: string) {
       run("UPDATE sessions SET status = 'discarded', updated_at = ? WHERE id = ? AND status = 'open'", now(), sid)

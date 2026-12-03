@@ -17,18 +17,25 @@ export function EntityForm(props: {
   onSave: (changes: Change[], message: string) => Promise<void>
   onAsk: (label: string) => void
   onSelect: (kind: Kind, id: string) => void
+  /** 编辑器顶栏「保存」前先把表单里还没应用的改动应用掉 */
+  flushRef?: { current: (() => Promise<void>) | null }
+  onDirty?: (n: number) => void
 }) {
   const { doc, kind, id } = props
   const original: Rec | undefined = useMemo(() => (kind === 'meta' ? doc.meta : (doc[kind] as Rec[]).find((e) => e.id === id)), [doc, kind, id])
   const [d, setD] = useState<Rec | undefined>(original)
   const [busy, setBusy] = useState(false)
   useEffect(() => { setD(original ? structuredClone(original) : undefined) }, [original])
+  const dirtyCount = original && d ? Object.keys({ ...original, ...d }).filter((k) => JSON.stringify(original[k]) !== JSON.stringify(d[k])).length : 0
+  useEffect(() => props.onDirty?.(dirtyCount), [dirtyCount])
+  useEffect(() => () => props.onDirty?.(0), [])
   if (!original || !d) return <p className="dim">这个实体已经不存在了。</p>
 
   const set = (k: string, v: unknown) => setD({ ...d, [k]: v })
   const changed = Object.keys({ ...original, ...d }).filter((k) => JSON.stringify(original[k]) !== JSON.stringify(d[k]))
   const name = kind === 'meta' ? '模组总览' : (d.name ?? d.title)
   const save = async () => {
+    if (!changed.length) return
     setBusy(true)
     try {
       const fields = Object.fromEntries(changed.map((k) => [k, d[k]]))
@@ -46,6 +53,7 @@ export function EntityForm(props: {
       setBusy(false)
     }
   }
+  if (props.flushRef) props.flushRef.current = changed.length ? save : null
   const locOptions = doc.locations.map((l) => (
     <option key={l.id} value={l.id}>
       {l.name}
@@ -282,14 +290,14 @@ export function EntityForm(props: {
               </label>
             ))}
           </div>
-          <span className="hint mute">预设调查员的数值为演示用：原书只给了姓名、年龄与职业。</span>
+          <span className="hint mute">预设调查员的数值为演示用，可以按需要改。</span>
         </>
       )}
 
       {!ro && (
         <div className="row" style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>
           <button className="btn primary" type="button" disabled={!changed.length || busy} onClick={save}>
-            保存{changed.length ? `（${changed.length} 处）` : ''}
+            应用{changed.length ? `（${changed.length} 处）` : ''}
           </button>
           {changed.length > 0 && (
             <button className="btn ghost" type="button" onClick={() => setD(structuredClone(original))}>

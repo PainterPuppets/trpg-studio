@@ -1,4 +1,4 @@
-// 作品的文件夹：导出 zip、导入文件夹或 zip（作为主线新版本，或新建作品）。错误按文件和行号列出来。
+// 剧本的文件夹：导出 zip、导入文件夹或 zip（作为新版本，或新建剧本）。错误按文件和行号列出来。
 import { useState } from 'react'
 
 import { navigate } from './shell'
@@ -77,7 +77,7 @@ export function FilesDialog({ workId, head, onClose, onImported }: { workId: str
         <span className="label">导入</span>
         <div className="row" role="radiogroup" aria-label="导入到">
           <label className="row" style={{ gap: 6 }}>
-            <input type="radio" checked={target === 'version'} onChange={() => setTarget('version')} /> 作为主线新版本（v{head + 1}）
+            <input type="radio" checked={target === 'version'} onChange={() => setTarget('version')} /> 作为新版本（v{head + 1}）
           </label>
           <label className="row" style={{ gap: 6 }}>
             <input type="radio" checked={target === 'new'} onChange={() => setTarget('new')} /> 新建一个作品

@@ -282,6 +282,9 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--t
 /* 作品列表 */
 .works { max-width: 760px; margin: 0 auto; padding: 28px 20px; }
 .work-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
-.work-card { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 14px 16px; border: 1px solid var(--line2); border-radius: 10px; background: #141f1a; color: var(--text); text-decoration: none; }
+.work-card { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--line2); border-radius: 10px; background: #141f1a; color: var(--text); text-decoration: none; }
 .work-card:hover { border-color: #3f5a51; background: #1c2b25; }
 .work-card strong { font-weight: 500; font-size: 15px; }
+
+/* 未连接模型 */
+.not-connected { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 8px 12px; border: 1px dashed #5a332c; border-radius: 8px; color: var(--red); font-size: 13px; background: #1a1413; }

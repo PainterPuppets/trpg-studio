@@ -1,4 +1,4 @@
-// 不设 TRPG_MOCK：走真实的「设置 → AI SDK → HTTP」路径，对面是一个本地假 OpenAI 兼容服务。
+// 不注入模型：和产品启动一样。走真实的「设置 → AI SDK → HTTP」路径，对面是一个本地假 OpenAI 兼容服务。
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
@@ -7,7 +7,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from './app'
 import { openDb } from './db'
 
-delete process.env.TRPG_MOCK
 for (const k of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'AI_GATEWAY_API_KEY']) delete process.env[k]
 
 const requests: any[] = []
@@ -57,8 +56,19 @@ const req = async (method: string, path: string, body?: unknown) => {
 }
 
 describe('真实模型路径（假 OpenAI 兼容服务）', () => {
-  it('没有任何 key 时默认 mock', async () => {
-    expect((await req('GET', '/meta')).json.roles).toEqual({ kp: 'mock', assistant: 'mock' })
+  it('没有配置模型时是「未连接」：回合和 Agent 都返回 503，什么都不写', async () => {
+    expect((await req('GET', '/meta')).json).toEqual({ roles: { kp: null, assistant: null }, connected: { kp: false, assistant: false } })
+    const work = (await req('GET', '/works')).json[0].id
+    const save = (await req('POST', `/works/${work}/saves`, { investigators: ['lin-zhiyuan'] })).json.id
+    const turn = await req('POST', `/play/${save}/turn`, { input: '去老韩的屋子' })
+    expect(turn.status).toBe(503)
+    expect(turn.json).toMatchObject({ code: 'no-model', error: expect.stringContaining('未连接模型') })
+    expect((await req('GET', `/play/${save}`)).json.turns).toHaveLength(1)
+    expect((await req('POST', `/play/${save}/suggest`, {})).status).toBe(503)
+    const sid = (await req('GET', `/works/${work}/workspace`)).json.id
+    const chat = await req('POST', `/sessions/${sid}/chat`, { text: '改一下葛老四' })
+    expect(chat.status).toBe(503)
+    expect((await req('GET', `/sessions/${sid}`)).json.messages).toEqual([])
   })
 
   it('添加服务商 → 列模型 → 测试 → 设为 KP → 跑一回合', async () => {
