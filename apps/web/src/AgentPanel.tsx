@@ -77,7 +77,7 @@ interface Att {
 const ACCEPT = '.pdf,.docx,.md,.markdown,.txt,.csv,.tsv,.json,.yaml,.yml,.html,.htm,.png,.jpg,.jpeg,.gif,.webp'
 /** 附件的一行说明：图片、PDF 页数、文字字数 */
 const attDesc = (a: AttachmentInfo) => (a.kind === 'image' ? '图片' : a.kind === 'pdf' && a.pages ? `PDF · ${a.pages} 页` : `${a.kind.toUpperCase()} · ${fmtChars(a.chars)}`)
-const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`)
+export const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`)
 const fmtChars = (n: number) => (n < 10000 ? `${n} 字` : `${(n / 10000).toFixed(1)} 万字`)
 
 export function AgentPanel(props: {
@@ -888,7 +888,7 @@ function ModelMenu({ current, onClose, onError }: { current: string | null; onCl
   )
 }
 
-function Icon({ name }: { name: 'plus' | 'slash' | 'chevron' | 'up' | 'stop' | 'bolt' | 'list' | 'chat' | 'pen' | 'trash' }) {
+export function Icon({ name }: { name: 'plus' | 'slash' | 'chevron' | 'up' | 'stop' | 'bolt' | 'list' | 'chat' | 'pen' | 'trash' }) {
   const p = { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true }
   switch (name) {
     case 'plus':
@@ -914,7 +914,7 @@ function Icon({ name }: { name: 'plus' | 'slash' | 'chevron' | 'up' | 'stop' | '
   }
 }
 
-function FileIcon() {
+export function FileIcon() {
   return (
     <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z" />

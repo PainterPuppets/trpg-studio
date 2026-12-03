@@ -380,3 +380,10 @@ a.att-chip { text-decoration: none; }
 a.att-chip[href]:hover { border-color: var(--brass); }
 .att-img { display: block; max-width: 220px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line2); }
 .att-img img { display: block; max-width: 100%; max-height: 180px; object-fit: contain; background: #0d1412; }
+/* 首页起草输入框 */
+.draftbox { position: relative; margin-bottom: 28px; }
+.draftbox h2 { font-family: var(--serif, inherit); font-weight: 500; font-size: 22px; margin: 6px 0 4px; }
+.draftbox > p { margin: 0 0 12px; font-size: 13px; }
+.draftbox .cbox textarea { min-height: 76px; }
+.draftbox.dragging .cbox { border-color: var(--gold); }
+.works-h { font-size: 13px; font-weight: 500; color: var(--mute); margin: 0 0 10px; letter-spacing: .05em; }

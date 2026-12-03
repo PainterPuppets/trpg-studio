@@ -144,6 +144,34 @@ export function createApp(opts: AppOptions) {
     if (body.starter === 'blank') return c.json({ id: db.createWork(STARTERS.blank.doc(title), '新建空白作品', STARTERS.blank.files(title)) })
     return c.json({ id: db.createWork(st.doc(), `从${st.label}创建`, st.files()) })
   })
+  /**
+   * 从输入框起草：一句设想和 / 或几份设定集（multipart：idea、title、file 可多个）。
+   * 先把所有文件读完，有读不了的就整个拒绝（422，指明哪个文件），不留下半成品剧本；
+   * 都读好了才建空白剧本，附件挂到它的工作区上。起草本身由编辑器里的 Agent 发起，照常走提案、审阅、保存。
+   */
+  api.post('/works/draft', async (c) => {
+    const form = await c.req.parseBody({ all: true })
+    const files = ([] as unknown[]).concat(form.file ?? []).filter((f): f is File => f instanceof File)
+    const idea = typeof form.idea === 'string' ? form.idea.trim() : ''
+    const title = typeof form.title === 'string' ? form.title.trim().slice(0, 40) : ''
+    if (!idea && !files.length) throw new Conflict('写一句设想，或者附上设定集')
+    if (files.length > 10) throw new Conflict('一次最多 10 个文件')
+    resolveAssistantOrThrow()
+    const read = []
+    for (const file of files) {
+      try {
+        if (file.size > MAX_UPLOAD) throw new ExtractError(`文件太大（${(file.size / 1048576).toFixed(1)} MB），上限 20 MB`)
+        read.push({ file, r: await extract(file.name, file.type, new Uint8Array(await file.arrayBuffer())) })
+      } catch (e) {
+        if (e instanceof ExtractError) return c.json({ error: `《${file.name}》${e.message}`, file: file.name }, 422)
+        throw e
+      }
+    }
+    const id = db.createWork(STARTERS.blank.doc(title || 'AI 起草中'), '新建空白作品（AI 起草）', STARTERS.blank.files(title || 'AI 起草中'))
+    const sid = db.workspace(id)
+    const attachments = read.map(({ file, r }) => db.addAttachment(sid, { name: file.name, kind: r.kind, size: file.size, text: r.text, truncated: r.truncated, pages: r.pages, mediaType: r.mediaType, data: r.data }))
+    return c.json({ id, sid, attachments })
+  })
   if (!db.listWorks().length) db.createWork(STARTERS.demo.doc(), `从${STARTERS.demo.label}创建`, STARTERS.demo.files())
 
   // ---------- 导入导出：文件夹（JSON：路径 → 文本）或 zip ----------

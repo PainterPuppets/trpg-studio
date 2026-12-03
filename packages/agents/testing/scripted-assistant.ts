@@ -53,7 +53,13 @@ export class ScriptedAssistant implements ChatModel {
           .map((l) => l.replace(/^\s*\d+\t/, ''))
           .join('\n')
           .slice(0, 300)
-        return call('propose_changes', { summary: `按《${name}》补一条世界书`, changes: [{ op: 'upsert', kind: 'lore', entity: { id: `doc-${d.lore.length + 1}`, title: `文档：${name}`, keys: [], always: false, content: body } }] })
+        const lore = { op: 'upsert', kind: 'lore', entity: { id: `doc-${d.lore.length + 1}`, title: `文档：${name}`, keys: [], always: false, content: body } }
+        // 从设定集起草：骨架（标题取文件名）+ 文档要点
+        if (raw.startsWith(DRAFT_PREFIX)) {
+          const idea = raw.slice(DRAFT_PREFIX.length).split('\n\n【附件')[0].trim()
+          return call('propose_changes', { summary: `按《${name}》起草模组骨架`, changes: [...draftSkeleton(`「${name.replace(/\.[^.]+$/, '')}」${idea}`, d), lore] })
+        }
+        return call('propose_changes', { summary: `按《${name}》补一条世界书`, changes: [lore] })
       }
       const r = lastResult(history, 'propose_changes')
       return { text: r && !r.isError ? `${r.content}。\n\n（脚本助手只把文档开头记成一条世界书；真实模型会按文档改写相关实体。）` : summarize(r), toolCalls: [] }

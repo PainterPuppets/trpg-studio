@@ -1,10 +1,12 @@
-// 首页：剧本列表。每张卡片「编辑」进编辑器，「开始」用最后保存的版本开一局。
-// 新建有三种起点：示例模组、空白剧本、用一句话让 AI 起草。AI 起草不是另一条写入路径：
-// 先建空白剧本，再把设想发给编辑器里的 Agent；它的提案照常由作者接受，点「保存」才写进剧本。
-import { useEffect, useState } from 'react'
+// 首页：起草输入框 + 剧本列表。每张卡片「编辑」进编辑器，「开始」用最后保存的版本开一局。
+// 起草输入框：写一句设想、拖进设定集（PDF、Word、图片……），发送就建一个空白剧本，把设想和附件交给编辑器里的 Agent。
+// AI 起草不是另一条写入路径：Agent 的提案照常由作者接受，点「保存」才写进剧本。
+// 「＋ 新建剧本」只剩两个不用 AI 的起点：示例模组、空白剧本。
+import { useEffect, useRef, useState } from 'react'
 
+import { FileIcon, fmtSize, Icon } from './AgentPanel'
 import { type AttachmentInfo, get, post, type WorldDoc } from './api'
-import { Header, navigate, NotConnected, StartPlay, useMode, useToast } from './shell'
+import { Header, navigate, openSettings, StartPlay, useMode, useToast } from './shell'
 
 interface WorkRow {
   id: string
@@ -12,7 +14,7 @@ interface WorkRow {
   head: number
   created_at: string
 }
-type Starter = 'demo' | 'blank' | 'ai'
+type Starter = 'demo' | 'blank'
 
 /** 和 packages/agents/src/assistant.ts 的 DRAFT_PREFIX 一致：系统提示据此进入「从零起草」 */
 const DRAFT_PREFIX = '（从零起草）'
@@ -38,6 +40,8 @@ export function Works() {
     <>
       <Header title="剧本" right={<button className="btn primary sm" type="button" onClick={() => setCreating(true)}>＋ 新建剧本</button>} />
       <main className="works">
+        <DraftBox />
+        <h3 className="works-h">我的剧本</h3>
         {!works && <p className="dim">加载中…</p>}
         {works?.length === 0 && <p className="dim">还没有剧本。</p>}
         <ul className="work-list" aria-label="剧本列表">
@@ -66,40 +70,174 @@ export function Works() {
   )
 }
 
+const ACCEPT = '.pdf,.docx,.md,.markdown,.txt,.html,.htm,.csv,.json,.yaml,.yml,.png,.jpg,.jpeg,.gif,.webp'
+const OK_EXT = new Set(ACCEPT.split(',').map((x) => x.slice(1)))
+
+/**
+ * 起草输入框：和编辑器里 Agent 的输入框一个样子。设想、设定集至少有一样；
+ * 发送时服务端先读完所有文件（有读不了的就整个拒绝，标出是哪个），再建剧本、挂附件，然后进编辑器让 Agent 起草。
+ */
+function DraftBox() {
+  const meta = useMode()
+  const noAgent = !!meta && !meta.connected.assistant
+  const [idea, setIdea] = useState('')
+  const [files, setFiles] = useState<{ key: string; file: File; error?: string }[]>([])
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const add = (list: FileList | File[]) => {
+    setErr(null)
+    // 先拷出来：FileList 是活的，选择框清空后就没了
+    const picked = Array.from(list).map((file) => {
+      const ext = file.name.toLowerCase().split('.').pop() ?? ''
+      return { key: `${file.name}-${file.size}-${Math.random()}`, file, error: OK_EXT.has(ext) ? undefined : ext === 'doc' ? '不支持旧版 .doc，请另存为 .docx 或 PDF' : '不支持这种文件' }
+    })
+    setFiles((f) => [...f, ...picked])
+  }
+  const bad = files.some((f) => f.error)
+  const ok = (idea.trim().length >= 4 || files.length > 0) && !bad && !noAgent && !!meta && !busy
+  const send = async () => {
+    if (!ok) return
+    setBusy(true)
+    setErr(null)
+    try {
+      const fd = new FormData()
+      fd.append('idea', idea.trim())
+      for (const f of files) fd.append('file', f.file)
+      const r = await fetch('/api/works/draft', { method: 'POST', body: fd })
+      const j = (await r.json()) as { id: string; sid: string; attachments: AttachmentInfo[]; error?: string; file?: string }
+      if (!r.ok) {
+        if (j.file) setFiles((fs) => fs.map((f) => (f.file.name === j.file ? { ...f, error: j.error?.replace(`《${j.file}》`, '') } : f)))
+        else setErr(j.error ?? `HTTP ${r.status}`)
+        setBusy(false)
+        return
+      }
+      const text = idea.trim() || (files.length > 1 ? '按附件里的设定集起草这个模组。' : '按附件里的文档起草这个模组。')
+      sessionStorage.setItem('agentAutoSend', JSON.stringify({ sid: j.sid, text: `${DRAFT_PREFIX}${text}`, attachments: j.attachments }))
+      navigate(`/w/${j.id}`)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+      setBusy(false)
+    }
+  }
+  return (
+    <section
+      className={`draftbox${dragging ? ' dragging' : ''}`}
+      aria-label="AI 起草新模组"
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return
+        e.preventDefault()
+        setDragging(true)
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false)
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return
+        e.preventDefault()
+        setDragging(false)
+        add(e.dataTransfer.files)
+      }}
+    >
+      <h2>想做一个什么样的模组？</h2>
+      <p className="dim">写一句设想，或者把设定集、故事大纲、旧模组、地图拖进来。AI 会读完再起草一份能玩的模组，你审阅、试玩，满意了再保存。</p>
+      <div className={`cbox${noAgent ? ' off' : ''}`}>
+        {noAgent && (
+          <div className="cbox-banner" role="status" data-testid="not-connected-assistant">
+            <span>未连接模型 · AI 起草需要一个 Agent 模型</span>
+            <button className="btn sm" type="button" onClick={openSettings}>
+              去设置
+            </button>
+          </div>
+        )}
+        {files.length > 0 && (
+          <div className="cbox-refs">
+            {files.map((f) => (
+              <span key={f.key} className={`att-chip${f.error ? ' bad' : ''}`} data-testid="draft-file" title={f.error ?? f.file.name}>
+                <FileIcon />
+                <span className="att-t">
+                  <span className="att-n">{f.file.name}</span>
+                  <span className="att-s">{f.error ?? (busy ? `${fmtSize(f.file.size)} · 读取中…` : fmtSize(f.file.size))}</span>
+                </span>
+                <button type="button" disabled={busy} onClick={() => setFiles((x) => x.filter((y) => y.key !== f.key))} aria-label={`移除附件 ${f.file.name}`}>
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <textarea
+          aria-label="模组设想"
+          rows={3}
+          value={idea}
+          disabled={busy}
+          onChange={(e) => setIdea(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              void send()
+            }
+          }}
+          onPaste={(e) => {
+            if (e.clipboardData.files.length) {
+              e.preventDefault()
+              add(e.clipboardData.files)
+            }
+          }}
+          placeholder={files.length ? '可以不写，AI 按设定集起草。也可以补一句要求，比如「改成 1–2 人、半小时的短团」' : '例如：1930 年代的上海，一家照相馆冲洗出的底片上总多出一个人。'}
+        />
+        <div className="cbox-bar">
+          <button className="ibtn" type="button" aria-label="上传设定集" title="上传设定集：PDF、Word、图片、Markdown、TXT（也可以拖进来或粘贴）" onClick={() => input.current?.click()} disabled={busy}>
+            <Icon name="plus" />
+          </button>
+          <input
+            ref={input}
+            type="file"
+            multiple
+            accept={ACCEPT}
+            hidden
+            aria-label="选择设定集文件"
+            onChange={(e) => {
+              if (e.target.files?.length) add(e.target.files)
+              e.target.value = ''
+            }}
+          />
+          <span className="dim" style={{ fontSize: 12, marginLeft: 4 }}>
+            {busy ? (files.length ? '正在读取设定集…' : '正在新建…') : 'PDF、Word、图片、Markdown、TXT'}
+          </span>
+          <span className="spacer" />
+          <button className="sendbtn" type="button" disabled={!ok} onClick={send} aria-label="起草" title="起草（Enter）">
+            {busy ? <span className="spin" /> : <Icon name="up" />}
+          </button>
+        </div>
+      </div>
+      {dragging && (
+        <div className="drop-hint" aria-hidden="true" style={{ inset: 0 }}>
+          <FileIcon />
+          松开添加设定集
+        </div>
+      )}
+      {err && (
+        <div className="issues" style={{ marginTop: 8 }}>
+          <span className="error">{err}</span>
+        </div>
+      )}
+    </section>
+  )
+}
+
 function NewWork({ onClose }: { onClose: () => void }) {
   const [starter, setStarter] = useState<Starter>('demo')
   const [title, setTitle] = useState('')
-  const [idea, setIdea] = useState('')
-  /** 可选：附一份文档（设定、大纲、旧模组），AI 照着它起草 */
-  const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  const meta = useMode()
-  const noAgent = !meta || !meta.connected.assistant
-  const ok = starter !== 'ai' || ((idea.trim().length >= 4 || !!file) && !noAgent)
 
   const create = async () => {
     setBusy(true)
     setErr(null)
     try {
-      if (starter !== 'ai') {
-        const { id } = await post<{ id: string }>('/works', { starter, title: title.trim() || undefined })
-        navigate(`/w/${id}`)
-        return
-      }
-      const { id } = await post<{ id: string }>('/works', { starter: 'blank', title: title.trim() || 'AI 起草中' })
-      const sid = (await get<{ id: string }>(`/works/${id}/workspace`)).id
-      let attachments: AttachmentInfo[] = []
-      if (file) {
-        const fd = new FormData()
-        fd.append('file', file)
-        const r = await fetch(`/api/sessions/${sid}/attachments`, { method: 'POST', body: fd })
-        const j = await r.json()
-        if (!r.ok) throw new Error(`附件读取失败：${j.error ?? r.status}`)
-        attachments = [j]
-      }
-      const text = idea.trim() || '按附件里的文档起草这个模组。'
-      sessionStorage.setItem('agentAutoSend', JSON.stringify({ sid, text: `${DRAFT_PREFIX}${text}`, attachments }))
+      const { id } = await post<{ id: string }>('/works', { starter, title: title.trim() || undefined })
       navigate(`/w/${id}`)
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e))
@@ -110,7 +248,6 @@ function NewWork({ onClose }: { onClose: () => void }) {
   const options: { id: Starter; label: string; hint: string }[] = [
     { id: 'demo', label: '示例模组「渡口夜灯」', hint: '原创的入门模组：7 个地点、5 个 NPC、两条任务。' },
     { id: 'blank', label: '空白剧本', hint: '只有一个起始地点和一名默认调查员，从头自己写。' },
-    { id: 'ai', label: '用一句话让 AI 起草', hint: '新建空白剧本，把你的设想交给编辑器里的 Agent。它提出整份草稿，你审阅、试玩，满意了点「保存」。需要先连接模型。' },
   ]
   return (
     <div className="modal-bg" onClick={onClose}>
@@ -129,26 +266,13 @@ function NewWork({ onClose }: { onClose: () => void }) {
             </label>
           ))}
         </div>
-        {starter !== 'demo' && (
+        {starter === 'blank' && (
           <label className="field">
             <span className="label">标题（可选）</span>
-            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={starter === 'ai' ? '留空则由 AI 起名' : '未命名剧本'} maxLength={40} />
+            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="未命名剧本" maxLength={40} />
           </label>
         )}
-        {starter === 'ai' && meta && noAgent && <NotConnected role="assistant" />}
-        {starter === 'ai' && (
-          <label className="field">
-            <span className="label">一句话设想</span>
-            <textarea aria-label="一句话设想" rows={3} value={idea} onChange={(e) => setIdea(e.target.value)} placeholder={file ? '可以不写：AI 会按文档起草。也可以补一句要求，比如「改成 1–2 人、半小时的短团」' : '例如：1930 年代的上海，一家照相馆冲洗出的底片上总多出一个人。'} />
-          </label>
-        )}
-        {starter === 'ai' && (
-          <label className="field">
-            <span className="label">附上文档（可选）</span>
-            <input type="file" accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm,.png,.jpg,.jpeg,.webp" aria-label="附上文档" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-            <span className="hint">设定集、故事大纲、旧模组、地图都行：PDF、Word、图片、Markdown、TXT。AI 会读文档再起草，长文档按需分段读。</span>
-          </label>
-        )}
+        <p className="hint">想让 AI 起草？用剧本列表上方的输入框：写一句设想，或者直接拖进设定集。</p>
         {err && (
           <div className="issues">
             <span className="error">{err}</span>
@@ -159,8 +283,8 @@ function NewWork({ onClose }: { onClose: () => void }) {
           <button className="btn ghost" type="button" onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" type="button" disabled={!ok || busy} onClick={create}>
-            {starter === 'ai' ? '新建并起草' : '新建'}
+          <button className="btn primary" type="button" disabled={busy} onClick={create}>
+            新建
           </button>
         </div>
       </div>

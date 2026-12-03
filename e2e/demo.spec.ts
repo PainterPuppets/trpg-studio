@@ -444,7 +444,7 @@ test.describe('手机试玩', () => {
   })
 })
 
-test('新建剧本：空白剧本能开局；一句话让 AI 起草 → 审阅提案 → 试玩 → 保存后列表里换成新标题', async ({ page }) => {
+test('新建剧本：空白剧本能开局；首页输入框一句话让 AI 起草 → 审阅提案 → 试玩 → 保存后列表里换成新标题', async ({ page }) => {
   // 空白剧本
   await page.goto('/')
   await page.getByRole('button', { name: '＋ 新建剧本' }).click()
@@ -462,11 +462,9 @@ test('新建剧本：空白剧本能开局；一句话让 AI 起草 → 审阅�
   await expect(page.getByRole('listitem').filter({ hasText: /^我的空白模组/ })).toBeVisible()
 
   // AI 起草（脚本助手只搭骨架，但走的是真实的提案 → 接受 → 试玩 → 保存）
-  await page.getByRole('button', { name: '＋ 新建剧本' }).click()
-  dlg = page.getByRole('dialog', { name: '新建剧本' })
-  await dlg.getByRole('radio', { name: '用一句话让 AI 起草' }).check()
-  await dlg.getByLabel('一句话设想').fill('「暗房」1930 年代的上海，一家照相馆冲洗出的底片上总多出一个人')
-  await dlg.getByRole('button', { name: '新建并起草' }).click()
+  // 首页的起草输入框：写一句设想就发
+  await page.getByLabel('模组设想').fill('「暗房」1930 年代的上海，一家照相馆冲洗出的底片上总多出一个人')
+  await page.getByRole('button', { name: '起草', exact: true }).click()
   const cs = page.getByTestId('changeset')
   await expect(cs).toContainText('线索之地')
   await expect(cs).toContainText('关键人物')
@@ -484,4 +482,36 @@ test('新建剧本：空白剧本能开局；一句话让 AI 起草 → 审阅�
   await page.goto('/')
   await expect(page.getByRole('listitem').filter({ hasText: /^暗房/ })).toBeVisible()
   await page.screenshot({ path: 'test-results/works.png' })
+})
+
+test('从设定集起草：首页输入框拖进设定集 → 读不了的文件当场标出、不建剧本 → 去掉后起草 → 提案里用上了文档', async ({ page }) => {
+  await page.goto('/')
+  const before = await page.getByRole('listitem').count()
+  const box = page.getByRole('region', { name: 'AI 起草新模组' })
+  await box.getByLabel('选择设定集文件').setInputFiles([
+    { name: '雾港疑云.md', mimeType: 'text/markdown', buffer: Buffer.from('# 雾港疑云\n\n1924 年的宁波港，每逢大雾，码头上就会多出一具穿旧式水手服的尸体。') },
+    { name: '坏图.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71]) },
+  ])
+  const chips = box.getByTestId('draft-file')
+  await expect(chips).toHaveCount(2)
+  await expect(box.getByLabel('模组设想')).toHaveAttribute('placeholder', /可以不写/)
+  await box.getByRole('button', { name: '起草', exact: true }).click()
+  // 服务端先读完所有文件：坏图读不了 → 整个拒绝，标在那个文件上，也不会多出一个半成品剧本
+  await expect(chips.filter({ hasText: '坏图.png' })).toContainText('已损坏')
+  await expect(box.getByRole('button', { name: '起草', exact: true })).toBeDisabled()
+  await page.screenshot({ path: 'test-results/draft-from-doc.png' })
+  await page.reload()
+  await expect(page.getByRole('listitem')).toHaveCount(before)
+  await box.getByLabel('选择设定集文件').setInputFiles([{ name: '雾港疑云.md', mimeType: 'text/markdown', buffer: Buffer.from('# 雾港疑云\n\n1924 年的宁波港，每逢大雾，码头上就会多出一具穿旧式水手服的尸体。') }])
+  await box.getByRole('button', { name: '起草', exact: true }).click()
+  // 进了编辑器：消息带着设定集，Agent 读完起草
+  await expect(page.getByTestId('agent-user').first()).toContainText('雾港疑云.md')
+  const cs = page.getByTestId('changeset')
+  await expect(cs).toContainText('文档：雾港疑云.md')
+  await expect(cs).toContainText('宁波港')
+  await cs.getByRole('button', { name: '全部接受' }).click()
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByTestId('save-state')).toHaveText(/已保存 · v2/)
+  await page.goto('/')
+  await expect(page.getByRole('listitem').filter({ hasText: /^雾港疑云/ })).toBeVisible()
 })

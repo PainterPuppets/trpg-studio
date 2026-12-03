@@ -61,14 +61,12 @@ test('record demo', async ({ page }) => {
   await page.getByRole('dialog', { name: '开始试玩' }).getByRole('button', { name: '取消' }).click()
   await pause(500)
 
-  // 4. 用一句话新建剧本
-  await page.getByRole('button', { name: '＋ 新建剧本' }).click()
-  const dlg = page.getByRole('dialog', { name: '新建剧本' })
+  // 4. 首页输入框：一句话起草新剧本
+  await page.goto('/')
   await pause(800)
-  await dlg.getByRole('radio', { name: '用一句话让 AI 起草' }).check()
-  await dlg.getByLabel('一句话设想').pressSequentially('「暗房」1930 年代的上海，一家照相馆冲洗出的底片上总多出一个人', { delay: 25 })
+  await page.getByLabel('模组设想').pressSequentially('「暗房」1930 年代的上海，一家照相馆冲洗出的底片上总多出一个人', { delay: 25 })
   await pause(500)
-  await dlg.getByRole('button', { name: '新建并起草' }).click()
+  await page.getByRole('button', { name: '起草', exact: true }).click()
   await expect(page.getByTestId('changeset')).toContainText('线索之地')
   await pause(3000)
 })

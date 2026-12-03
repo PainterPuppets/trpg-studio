@@ -122,6 +122,30 @@ describe('附件：上传文档，Agent 按文档提案', () => {
   })
 })
 
+describe('从设定集起草', () => {
+  const draft = async (idea: string, files: File[]) => {
+    const fd = new FormData()
+    fd.append('idea', idea)
+    for (const f of files) fd.append('file', f)
+    const r = await app.request('/api/works/draft', { method: 'POST', body: fd })
+    return { status: r.status, json: (await r.json()) as any }
+  }
+  it('先读完所有文件：有读不了的整个拒绝并指明文件，不留半成品；都能读才建剧本、挂附件', async () => {
+    const n = (await req('GET', '/works')).json.length
+    const bad = await draft('', [new File(['# 设定'], '设定.md', { type: 'text/markdown' }), new File([new Uint8Array([1, 2])], '图.png', { type: 'image/png' })])
+    expect(bad.status).toBe(422)
+    expect(bad.json).toMatchObject({ file: '图.png', error: expect.stringContaining('《图.png》') })
+    expect((await req('GET', '/works')).json.length).toBe(n)
+    expect((await draft('  ', [])).status).toBe(409)
+    const ok = await draft('改成短团', [new File(['# 设定\n\n雾港'], '设定.md', { type: 'text/markdown' }), new File([PNG as BlobPart], '地图.png', { type: 'image/png' })])
+    expect(ok.status).toBe(200)
+    expect(ok.json.attachments.map((a: any) => a.name)).toEqual(['设定.md', '地图.png'])
+    expect((await req('GET', `/works/${ok.json.id}/workspace`)).json.id).toBe(ok.json.sid)
+    expect(db.attachments(ok.json.sid)).toHaveLength(2)
+    expect((await req('GET', '/works')).json.length).toBe(n + 1)
+  })
+})
+
 describe('对话：同一个草稿里的多段 Agent 对话', () => {
   it('不带 thread 发消息会新开对话；带 thread 接着聊；列表、只看一段、改名、删除', async () => {
     const w = (await req('POST', '/works', { starter: 'demo' })).json.id
