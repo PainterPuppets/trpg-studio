@@ -83,10 +83,11 @@ export function AgentPanel(props: {
     if (p?.sid && payload && payload.session.id !== p.sid) setPending(null)
   }, [payload?.session.id])
 
-  // 新建作品对话框留下的起草请求：打开这个会话时自动发出一次
+  // 新建剧本对话框留下的起草请求：打开这个会话时自动发出一次。
+  // 等 /meta 回来、且 Agent 已连接再发；没连接就先留着（面板上有「未连接」提示），连上后自动发出
   useEffect(() => {
     const sid = payload?.session.id
-    if (!sid || busy) return
+    if (!sid || busy || !meta || noModel) return
     let job: { sid: string; text: string } | null = null
     try {
       job = JSON.parse(sessionStorage.getItem('agentAutoSend') ?? 'null')
@@ -94,7 +95,7 @@ export function AgentPanel(props: {
     if (job?.sid !== sid) return
     sessionStorage.removeItem('agentAutoSend')
     void send(job.text)
-  }, [payload?.session.id])
+  }, [payload?.session.id, meta])
 
   const patchItems = (f: (items: Item[]) => Item[]) => setPending((p) => (p ? { ...p, items: f(p.items) } : p))
   /** override：程序代发的整条消息（新建作品时「用一句话让 AI 起草」），不加模式前缀 */

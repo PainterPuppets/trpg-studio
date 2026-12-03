@@ -69,6 +69,17 @@ describe('真实模型路径（假 OpenAI 兼容服务）', () => {
     const chat = await req('POST', `/sessions/${sid}/chat`, { text: '改一下葛老四' })
     expect(chat.status).toBe(503)
     expect((await req('GET', `/sessions/${sid}`)).json.messages).toEqual([])
+    // 界面实际用的两个流式接口
+    const raw = async (path: string, body: unknown) => {
+      const r = await app.request(`/api${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      return { status: r.status, text: await r.text() }
+    }
+    const stream = await raw(`/sessions/${sid}/chat/stream`, { text: '改一下葛老四' })
+    expect(stream.text).toContain('未连接模型')
+    expect((await req('GET', `/sessions/${sid}`)).json.messages).toEqual([])
+    const play = await raw(`/play/${save}/chat`, { input: '去老韩的屋子' })
+    expect(play.text).toContain('未连接模型')
+    expect((await req('GET', `/play/${save}`)).json.turns).toHaveLength(1)
   })
 
   it('添加服务商 → 列模型 → 测试 → 设为 KP → 跑一回合', async () => {

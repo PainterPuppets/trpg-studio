@@ -14,11 +14,11 @@ export function EntityForm(props: {
   id: string
   issues: Issue[]
   readOnly?: boolean
-  onSave: (changes: Change[], message: string) => Promise<void>
+  onSave: (changes: Change[], message: string) => Promise<boolean>
   onAsk: (label: string) => void
   onSelect: (kind: Kind, id: string) => void
   /** 编辑器顶栏「保存」前先把表单里还没应用的改动应用掉 */
-  flushRef?: { current: (() => Promise<void>) | null }
+  flushRef?: { current: (() => Promise<boolean>) | null }
   onDirty?: (n: number) => void
 }) {
   const { doc, kind, id } = props
@@ -34,12 +34,13 @@ export function EntityForm(props: {
   const set = (k: string, v: unknown) => setD({ ...d, [k]: v })
   const changed = Object.keys({ ...original, ...d }).filter((k) => JSON.stringify(original[k]) !== JSON.stringify(d[k]))
   const name = kind === 'meta' ? '模组总览' : (d.name ?? d.title)
-  const save = async () => {
-    if (!changed.length) return
+  /** 应用到编辑中；返回是否成功（顶栏保存 / 试玩前会先调它，失败就停下） */
+  const save = async (): Promise<boolean> => {
+    if (!changed.length) return true
     setBusy(true)
     try {
       const fields = Object.fromEntries(changed.map((k) => [k, d[k]]))
-      await props.onSave([kind === 'meta' ? { op: 'meta', fields } : { op: 'patch', kind, id, fields }], `编辑 ${name}`)
+      return await props.onSave([kind === 'meta' ? { op: 'meta', fields } : { op: 'patch', kind, id, fields }], `编辑 ${name}`)
     } finally {
       setBusy(false)
     }
@@ -296,7 +297,7 @@ export function EntityForm(props: {
 
       {!ro && (
         <div className="row" style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>
-          <button className="btn primary" type="button" disabled={!changed.length || busy} onClick={save}>
+          <button className="btn primary" type="button" disabled={!changed.length || busy} onClick={() => void save()}>
             应用{changed.length ? `（${changed.length} 处）` : ''}
           </button>
           {changed.length > 0 && (

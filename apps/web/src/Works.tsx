@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 
 import { get, post, type WorldDoc } from './api'
-import { Header, navigate, StartPlay, useToast } from './shell'
+import { Header, navigate, NotConnected, StartPlay, useMode, useToast } from './shell'
 
 interface WorkRow {
   id: string
@@ -72,7 +72,9 @@ function NewWork({ onClose }: { onClose: () => void }) {
   const [idea, setIdea] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  const ok = starter !== 'ai' || idea.trim().length >= 4
+  const meta = useMode()
+  const noAgent = !meta || !meta.connected.assistant
+  const ok = starter !== 'ai' || (idea.trim().length >= 4 && !noAgent)
 
   const create = async () => {
     setBusy(true)
@@ -121,6 +123,7 @@ function NewWork({ onClose }: { onClose: () => void }) {
             <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={starter === 'ai' ? '留空则由 AI 起名' : '未命名剧本'} maxLength={40} />
           </label>
         )}
+        {starter === 'ai' && meta && noAgent && <NotConnected role="assistant" />}
         {starter === 'ai' && (
           <label className="field">
             <span className="label">一句话设想</span>

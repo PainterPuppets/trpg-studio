@@ -33,7 +33,7 @@ export function Editor({ workId }: { workId: string }) {
   const [askRevert, setAskRevert] = useState(false)
   const [conflicts, setConflicts] = useState<Conflict[] | null>(null)
   /** 当前表单里还没「应用」的改动：顶栏「保存」会先应用它们 */
-  const flushForm = useRef<(() => Promise<void>) | null>(null)
+  const flushForm = useRef<(() => Promise<boolean>) | null>(null)
   const [formDirty, setFormDirty] = useState(0)
   const toast = useToast()
   /** Agent 流式回来的数据比并发中的 load() 新：用序号丢掉过时的 load 结果 */
@@ -72,15 +72,19 @@ export function Editor({ workId }: { workId: string }) {
     try {
       setSp(await post<SessionPayload>(`/sessions/${sid}/edit`, { changes }))
       if (changes[0].op === 'delete') setSel({ kind: 'meta', id: 'meta' })
+      return true
     } catch (e) {
       toast.show(e)
+      return false
     }
   }
+  /** 表单里还没「应用」的改动先应用；失败（校验不过）就返回 false，调用方停下 */
+  const flush = async () => (flushForm.current ? flushForm.current() : true)
   /** 保存：草稿 → 新版本。剧本在别处被改过且同一字段冲突时，先让作者选 */
   const commit = async (resolutions: Record<string, Resolution> = {}) => {
     setSaving(true)
     try {
-      if (flushForm.current) await flushForm.current()
+      if (!(await flush())) return
       const r = await fetch(`/api/sessions/${sid}/save`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ resolutions }) })
       const j = await r.json()
       if (r.status === 409 && j.detail?.conflicts) return setConflicts(j.detail.conflicts)
@@ -163,7 +167,7 @@ export function Editor({ workId }: { workId: string }) {
                   放弃修改
                 </button>
               ))}
-            <button className="btn" type="button" onClick={() => setPlayOpen(true)} title={unsaved ? '试玩当前编辑中的内容（包括还没保存的修改）' : undefined}>
+            <button className="btn" type="button" onClick={async () => (await flush()) && setPlayOpen(true)} title={unsaved ? '试玩当前编辑中的内容（包括还没保存的修改）' : undefined}>
               ▶ 试玩{unsaved ? '（含未保存）' : ''}
             </button>
             <button className="btn primary" type="button" disabled={!unsaved || saving || errCount > 0} onClick={() => commit()} title={errCount ? '先修正错误再保存' : undefined}>
