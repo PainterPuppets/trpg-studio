@@ -1,5 +1,5 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
-import { type AgentHandlers, type AgentMessage, type ChatModel, chatModelFor, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY } from '@trpg/agents'
+import { type AgentHandlers, type AgentMessage, type ChatModel, chatModelFor, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
 import { type GameEvent, type GameState, initialState, playerView } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, INVESTIGATOR_TEMPLATES, isTemplateId, references, validate, type WorldDoc } from '@trpg/schema'
 import { STARTERS } from '@trpg/schema/seed'
@@ -567,7 +567,7 @@ export function createApp(opts: AppOptions) {
       state: base,
       player,
       input,
-      history: history.map((t) => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls })),
+      history: history.map((t) => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'] })),
       model,
       on,
       signal,
