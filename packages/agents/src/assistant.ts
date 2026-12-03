@@ -2,6 +2,7 @@
 import { applyChanges, Change, ChangeError, diffDocs, type EntityDiff, entityName, KINDS, locate, type WorldDoc } from '@trpg/schema'
 import { z } from 'zod'
 
+import { COMPACT_AT, contextWindowFor, estimateTokens, offloader, trimTurn, type OutputStore, readOutput, recentUserTexts, summarize, toReplay } from './compact'
 import { type AgentHandlers, type AgentMessage, type ChatModel, type Media, type ModelCaps, runAgent, TEXT_ONLY, tool, type ToolSet, withMedia } from './loop'
 import { formatScriptResult, runScript, SCRIPT_TIMEOUT_MS } from './script'
 import { FETCH_CHARS, webFetch } from './web'
@@ -15,7 +16,7 @@ export interface Proposal {
   diff: EntityDiff[]
 }
 
-const SYSTEM = `你是跑团模组编辑器里的创作助手，帮作者修改一个跑团模组（规则由作品自带的规则包决定，见 meta.ruleset 和「规则」部分）。
+export const ASSISTANT_SYSTEM = `你是跑团模组编辑器里的创作助手，帮作者修改一个跑团模组（规则由作品自带的规则包决定，见 meta.ruleset 和「规则」部分）。
 
 作品结构（刻意保持简单）：
 - 每个实体（地点、NPC、物品、任务、世界书）主要是两段文字：public（玩家可见）和 kp（只给 AI KP 看：秘密、动机、怎样才会松口、检定建议）。
@@ -109,7 +110,7 @@ export function parsePages(spec: string | undefined, total: number): [number, nu
   return [a, b]
 }
 
-export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => string, files?: AttachmentSource, opts: { caps?: ModelCaps; fetcher?: typeof fetch } = {}): ToolSet {
+export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => string, files?: AttachmentSource, opts: { caps?: ModelCaps; fetcher?: typeof fetch; outputs?: OutputStore } = {}): ToolSet {
   /** 这一轮已经提出、还没被接受的修改 */
   const staged: Change[] = []
   const caps = opts.caps ?? TEXT_ONLY
@@ -217,9 +218,20 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
         }),
       }
     : {}
+  const outputs = opts.outputs
+  const outputTools: ToolSet = outputs
+    ? {
+        read_output: tool({
+          description: '读一段存起来的长输出（之前的工具结果太长时只给了开头结尾和一个 id，如 out_xxx）。按行读：offset 从 1 开始，limit 默认 300 行。',
+          input: z.object({ id: z.string(), offset: z.number().int().min(1).optional(), limit: z.number().int().min(1).max(MAX_LINES).optional() }),
+          run: ({ id, offset, limit }) => readOutput(outputs, id, offset, limit),
+        }),
+      }
+    : {}
   return {
     ...fileTools,
     ...webTools,
+    ...outputTools,
     list_entities: tool({
       description: '列出作品里的实体（id、名称、一句话）。kind 可选：locations npcs items quests lore investigators vars scripts',
       input: z.object({ kind: z.enum(KINDS).optional() }),
@@ -259,9 +271,94 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
   }
 }
 
-export async function runAssistant(opts: { model: ChatModel; doc: () => WorldDoc; history: AgentMessage[]; onPropose: (p: Proposal) => string; attachments?: AttachmentSource; on?: AgentHandlers; signal?: AbortSignal }) {
-  // 有附件时要读文档、可能分几次提案，步数放宽
+export async function runAssistant(opts: { model: ChatModel; doc: () => WorldDoc; history: AgentMessage[]; onPropose: (p: Proposal) => string; attachments?: AttachmentSource; outputs?: OutputStore; on?: AgentHandlers; signal?: AbortSignal }) {
   // 有附件时要读文档、可能分几次提案；查资料、跑脚本也要多走几步
   const maxSteps = opts.attachments?.list().length ? 24 : 16
-  return runAgent({ model: opts.model, system: SYSTEM, tools: assistantTools(opts.doc, opts.onPropose, opts.attachments, { caps: opts.model.caps }), history: opts.history, maxSteps, on: opts.on, signal: opts.signal })
+  const tools = assistantTools(opts.doc, opts.onPropose, opts.attachments, { caps: opts.model.caps, outputs: opts.outputs })
+  const store = opts.outputs
+  const budget = windowOf(opts.model) * 0.85 - estimateTokens(ASSISTANT_SYSTEM)
+  return runAgent({
+    model: opts.model,
+    system: ASSISTANT_SYSTEM,
+    tools,
+    history: opts.history,
+    maxSteps,
+    on: opts.on,
+    signal: opts.signal,
+    offload: store ? offloader(store) : undefined,
+    trim: store ? (h) => trimTurn(h, opts.history.length, store, budget) : undefined,
+  })
 }
+
+// ---------- 对话历史与压缩 ----------
+
+/** 数据库里的一条对话消息。compact = 一次压缩（content 是交接摘要），之前的消息模型不再直接看到 */
+export interface ThreadRow {
+  role: string
+  content: string
+  /** 助手消息：这一轮的工具调用和结果（已经去掉原件、长输出换成指针）。旧消息没有 */
+  trace?: AgentMessage[] | null
+}
+
+const HANDOFF = `【上下文交接】这段对话更早的部分已经压缩。之前的助手做了一部分工作，下面是作者说过的话（原文）和它写的交接摘要。接着做，不要重复已经做完的事；剧本的现状用工具重新读，摘要里提到的 out_ 编号可以用 read_output 读回。`
+
+/**
+ * 拼给模型的历史：最后一次压缩之后的消息（含每轮的工具调用和结果）；有压缩时，第一条用户消息前面加上交接块。
+ * user：把一条用户消息变成模型消息（附件内联由服务端决定）
+ */
+export async function assistantHistory(rows: ThreadRow[], user: (row: ThreadRow, index: number) => Promise<{ text: string; media?: Media[] }>): Promise<AgentMessage[]> {
+  const cut = rows.findLastIndex((r) => r.role === 'compact')
+  const out: AgentMessage[] = []
+  let handoff = ''
+  if (cut >= 0) {
+    const said = recentUserTexts(rows.slice(0, cut).filter((r) => r.role === 'user').map((r) => r.content))
+    handoff = `${HANDOFF}\n\n<作者之前说过的话>\n${said.map((t) => `- ${t.replace(/\n/g, '\n  ')}`).join('\n')}\n</作者之前说过的话>\n\n<交接摘要>\n${rows[cut].content}\n</交接摘要>\n\n---\n\n`
+  }
+  const rest = rows.slice(cut + 1)
+  // 历史必须从用户消息开始
+  const first = rest.findIndex((r) => r.role === 'user')
+  for (let i = Math.max(0, first); first >= 0 && i < rest.length; i++) {
+    const r = rest[i]
+    if (r.role === 'user') {
+      const m = await user(r, cut + 1 + i)
+      out.push({ role: 'user', text: handoff + m.text, media: m.media })
+      handoff = ''
+    } else if (r.role === 'assistant') {
+      const trace = r.trace ?? []
+      out.push(...trace)
+      // 没有记录（旧消息、失败、被停止）或记录没有以一句回复结束：补上最终文字
+      const last = trace.at(-1)
+      if (!last || last.role !== 'assistant' || last.toolCalls.length) out.push({ role: 'assistant', text: r.content, toolCalls: [] })
+    }
+  }
+  return out
+}
+
+/** 模型的上下文窗口：服务商设置里填了就用，没填按模型名估计 */
+export const windowOf = (model: ChatModel) => model.contextWindow ?? contextWindowFor(model.name)
+/** 下一轮开始前要不要先压缩 */
+export function needsCompact(history: AgentMessage[], model: ChatModel, at = COMPACT_AT): boolean {
+  return estimateTokens(ASSISTANT_SYSTEM) + estimateTokens(history) > windowOf(model) * at
+}
+
+const COMPACT_PROMPT = `你在做上下文压缩：给接手的另一个助手写一份交接摘要，让它能接着帮作者改这个剧本，不用重新问。用中文，按下面的小标题写，简洁、具体：
+
+## 作者想要什么
+目标、风格和设定上的偏好、明确说过不要的东西。
+
+## 做过的决定和提案
+每份提案一行：编号、改了什么、结果（已接受 / 部分接受 / 待审阅 / 被否决，被否决的写原因）。
+
+## 查过的资料
+关键事实和出处（网址、附件名和行号或页码、out_ 编号），以后还用得上的才写。
+
+## 还没做完的
+正在做的事、下一步、作者还在等的回答。
+
+不用复述剧本现在的内容（接手的助手能直接读）。不要寒暄，只输出摘要。`
+
+/** 压缩一段对话：返回交接摘要。notes：程序知道、模型未必知道的事（例如提案后来是否被接受） */
+export function compactAssistant(model: ChatModel, opts: { messages: AgentMessage[]; previous?: string; notes?: string; signal?: AbortSignal }): Promise<string> {
+  return summarize(model, { system: ASSISTANT_SYSTEM, prompt: opts.notes ? `${opts.notes}\n\n${COMPACT_PROMPT}` : COMPACT_PROMPT, messages: opts.messages, previous: opts.previous, signal: opts.signal })
+}
+

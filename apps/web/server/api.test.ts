@@ -527,3 +527,111 @@ describe('默认车卡', () => {
     expect((await req('GET', `/works/${work}/versions/${head}`)).json.doc.investigators.some((v: any) => v.id.startsWith('tpl-'))).toBe(false)
   })
 })
+
+describe('上下文压缩', () => {
+  /** 记下模型每一步看到的历史；compact = 被要求写摘要时 */
+  const recorder = (step: (h: any[], n: number) => ModelTurn) => {
+    const calls: { history: any[]; compact: boolean }[] = []
+    const model: ChatModel = {
+      name: 'stub-model',
+      async next(_s, h): Promise<ModelTurn> {
+        const last = h.at(-1)
+        const compact = last?.role === 'user' && last.text.includes('<对话记录>')
+        calls.push({ history: [...h], compact })
+        if (compact) return { text: '## 作者想要什么\n摘要：作者想看老韩的设定', toolCalls: [] }
+        return step(h, calls.length)
+      },
+    }
+    return { calls, model }
+  }
+  const appWith = (opts: Parameters<typeof createApp>[0]) => {
+    const a = createApp(opts)
+    return async (method: string, path: string, body?: unknown) => {
+      const r = await a.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+      return { status: r.status, json: (await r.json()) as any }
+    }
+  }
+  /** 这一轮还没调用过工具就跑一段脚本（输出很长），调用过就收尾 */
+  const scriptThenAnswer = (h: any[]): ModelTurn => {
+    const i = h.findLastIndex((m) => m.role === 'user')
+    if (!h.slice(i).some((m) => m.role === 'tool')) return { text: '', toolCalls: [{ id: `c${h.length}`, name: 'run_script', input: { code: 'return Array.from({ length: 1500 }, (_, i) => "第" + i + "行").join("\\n")' } }] }
+    return { text: '算好了。', toolCalls: [] }
+  }
+
+  it('编辑 Agent：上一轮的工具调用回放给下一轮，长输出换成指针、能读回；/compact 之后历史换成交接摘要', async () => {
+    const db2 = openDb(':memory:')
+    const { calls, model } = recorder(scriptThenAnswer)
+    const r = appWith({ db: db2, assistantModel: model })
+    const w = (await r('POST', '/works', { starter: 'demo' })).json.id
+    const sid = (await r('GET', `/works/${w}/workspace`)).json.id
+    const a = (await r('POST', `/sessions/${sid}/chat?thread=new`, { text: '算一下' })).json
+    const tid = a.thread.id
+    // 本轮内：模型看到的脚本输出已经是指针
+    const inTurn = calls.at(-1)!.history.at(-1)
+    expect(inTurn.role).toBe('tool')
+    const id = /完整内容已存为 (out_\w+)/.exec(inTurn.results[0].content)![1]
+    expect(db2.readOutput(sid, id)).toContain('第1499行')
+    // 下一轮：上一轮的工具调用和结果还在
+    await r('POST', `/sessions/${sid}/chat?thread=${tid}`, { text: '再算一次', thread: tid })
+    const second = calls.find((c, i) => i > 1 && c.history.at(-1).text === '再算一次')!.history
+    expect(second.map((m: any) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'user'])
+    expect(second[2].results[0].content).toContain(id)
+    // 前端拿到的消息里不带 trace
+    expect(JSON.stringify((await r('GET', `/sessions/${sid}?thread=${tid}`)).json.messages)).not.toContain('"trace"')
+
+    const c = await r('POST', `/threads/${tid}/compact`)
+    expect(c.status).toBe(200)
+    expect(c.json.messages.map((m: any) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'compact'])
+    expect(calls.at(-1)!.compact).toBe(true)
+    // 压缩之后没有新消息，再压一次是 409
+    expect((await r('POST', `/threads/${tid}/compact`)).status).toBe(409)
+    await r('POST', `/sessions/${sid}/chat?thread=${tid}`, { text: '第三次', thread: tid })
+    const third = calls.find((x) => !x.compact && x.history.at(-1).text?.endsWith('第三次'))!.history
+    expect(third).toHaveLength(1)
+    expect(third[0].text).toMatch(/^【上下文交接】/)
+    expect(third[0].text).toContain('- 算一下')
+    expect(third[0].text).toContain('作者想看老韩的设定')
+  })
+
+  it('编辑 Agent：快满了自动压缩，摘要排在新消息前面', async () => {
+    const { calls, model } = recorder(() => ({ text: '收到。', toolCalls: [] }))
+    const r = appWith({ db: openDb(':memory:'), assistantModel: model })
+    const w = (await r('POST', '/works', { starter: 'demo' })).json.id
+    const sid = (await r('GET', `/works/${w}/workspace`)).json.id
+    // stub-model 认不出，按 64k 窗口；一条消息就超过 60%
+    const a = (await r('POST', `/sessions/${sid}/chat?thread=new`, { text: `设定集：${'字'.repeat(45_000)}` })).json
+    expect(a.messages.map((m: any) => m.role)).toEqual(['user', 'assistant'])
+    const b = (await r('POST', `/sessions/${sid}/chat?thread=${a.thread.id}`, { text: '接着说', thread: a.thread.id })).json
+    expect(b.messages.map((m: any) => m.role)).toEqual(['user', 'assistant', 'compact', 'user', 'assistant'])
+    const last = calls.at(-1)!.history
+    expect(last).toHaveLength(1)
+    expect(last[0].text).toMatch(/接着说$/)
+  })
+
+  it('KP：回合多了把更早的回合压成前情提要，最近几回合保留原文；回退到提要之前就作废', async () => {
+    const db2 = openDb(':memory:')
+    const { calls, model } = recorder(() => ({ text: '你看了看。', toolCalls: [] }))
+    const r = appWith({ db: db2, kpModel: model })
+    const w = (await r('GET', '/works')).json[0].id
+    const id = (await r('POST', `/works/${w}/saves`, { investigators: ['lin-zhiyuan'] })).json.id
+    // 开场是第 0 回合：第 21 回合开始前已有 21 回合没压缩，超过 20
+    for (let i = 1; i <= 20; i++) expect((await r('POST', `/play/${id}/turn`, { input: `行动${i}` })).status).toBe(200)
+    expect(db2.recap(id)).toBeNull()
+    await r('POST', `/play/${id}/turn`, { input: '行动21' })
+    const recap = db2.recap(id)!
+    expect(recap.text).toContain('作者想看老韩的设定')
+    expect(recap.upto).toBe(14)
+    const h = calls.at(-1)!.history
+    const users = h.filter((m: any) => m.role === 'user')
+    expect(users).toHaveLength(7)
+    expect(users[0].text).toMatch(/^【前情提要】[\s\S]*行动15$/)
+    expect(users.at(-1).text).toMatch(/^<本轮上下文>[\s\S]*行动21$/)
+    // KP 视角里能看到这一回合用的前情提要
+    expect((await r('GET', `/play/${id}/kp`)).status).toBe(200)
+    await r('POST', `/play/${id}/rewind`, { idx: 10 })
+    await r('POST', `/play/${id}/turn`, { input: '换个做法' })
+    expect(db2.recap(id)).toBeNull()
+    // 第 0–10 回合原文回放 + 这一回合
+    expect(calls.at(-1)!.history.filter((m: any) => m.role === 'user')).toHaveLength(12)
+  })
+})

@@ -21,7 +21,9 @@ export class ScriptedAssistant implements ChatModel {
   }
 
   async next(_system: string, history: AgentMessage[]): Promise<ModelTurn> {
-    const raw = lastUserText(history).replace(/^【[^】]*】\n\n/, '')
+    // 压缩：只数一数记录里有几条，写一份固定格式的摘要
+    if (lastUserText(history).includes('<对话记录>')) return { text: `## 作者想要什么\n（脚本助手的摘要）记录里有 ${(lastUserText(history).match(/【用户】/g) ?? []).length} 条作者消息。`, toolCalls: [] }
+    const raw = lastUserText(history).replace(/^【上下文交接】[\s\S]*?\n---\n\n/, '').replace(/^【[^】]*】\n\n/, '')
     const noEdit = /^（只回答问题|^（先列出修改计划/.test(raw)
     const t = raw.replace(/^（[^）]*）/, '')
     const stage = sinceLastUser(history).filter((m) => m.role === 'assistant').length

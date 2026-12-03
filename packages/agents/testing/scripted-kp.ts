@@ -3,6 +3,7 @@
 import type { GameState, PlayerState } from '@trpg/runtime'
 import type { WorldDoc } from '@trpg/schema'
 
+import { kpAction } from '../src/kp'
 import { type AgentMessage, type ChatModel, lastUserText, type ModelTurn, sinceLastUser, type ToolCall } from '../src/loop'
 
 type Results = { name: string; content: string; isError: boolean }[]
@@ -38,12 +39,14 @@ export class ScriptedKp implements ChatModel {
   private skipped = 0
 
   async next(_system: string, history: AgentMessage[]): Promise<ModelTurn> {
+    // 压缩成前情提要：脚本 KP 不会总结，只列出记录里的玩家行动
+    if (lastUserText(history).includes('<对话记录>')) return { text: `## 剧情经过\n${(lastUserText(history).match(/【用户】.*/g) ?? []).map((l) => `- ${l.slice(4)}`).join('\n')}`, toolCalls: [] }
     const since = sinceLastUser(history)
     const stage = since.filter((m) => m.role === 'assistant').length
     const s = this.get()
     const p = s.players.find((x) => x.id === this.player) ?? s.players[0]
     if (stage === 0) {
-      this.steps = this.plan(lastUserText(history).replace(/^\[[^\]]+\]\s*/, ''), s, p)
+      this.steps = this.plan(kpAction(lastUserText(history)).replace(/^\[[^\]]+\]\s*/, ''), s, p)
       this.skipped = 0
     }
     const lastTool = [...since].reverse().find((m) => m.role === 'tool')

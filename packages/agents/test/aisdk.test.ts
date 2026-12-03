@@ -71,3 +71,32 @@ describe('AI SDK 适配', () => {
     expect(() => chatModelFor('nope:x', [])).toThrow(/找不到模型/)
   })
 })
+
+describe('缓存断点', () => {
+  const capture = () => {
+    const prompts: any[] = []
+    const model = new MockLanguageModelV4({
+      doGenerate: async (opts) => {
+        prompts.push(opts.prompt)
+        return { content: [{ type: 'text', text: '好' }], finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [] }
+      },
+    })
+    return { prompts, model }
+  }
+  it('cache 打开时最后一条消息带 Anthropic 的缓存断点；没打开就不带', async () => {
+    const a = capture()
+    await new AiSdkModel(a.model, 'x', { cache: true }).next('系统', [{ role: 'user', text: '一' }, { role: 'assistant', text: '二', toolCalls: [] }, { role: 'user', text: '三' }], {})
+    const msgs = a.prompts[0].filter((m: any) => m.role !== 'system')
+    expect(msgs.at(-1).providerOptions).toEqual({ anthropic: { cacheControl: { type: 'ephemeral' } } })
+    expect(msgs[0].providerOptions).toBeUndefined()
+    const b = capture()
+    await new AiSdkModel(b.model, 'x').next('系统', [{ role: 'user', text: '一' }], {})
+    expect(JSON.stringify(b.prompts[0])).not.toContain('cacheControl')
+  })
+  it('Anthropic 服务商默认打开；服务商设置里的上下文窗口传给模型', () => {
+    const m = chatModelFor('a:claude-sonnet-5-5', [{ id: 'a', type: 'anthropic', name: 'A', apiKey: 'k', models: [], contextWindow: 150_000 }])
+    expect(m.contextWindow).toBe(150_000)
+    expect((m as any).opts.cache).toBe(true)
+    expect((chatModelFor('o:gpt', [{ id: 'o', type: 'openai', name: 'O', apiKey: 'k', models: [] }]) as any).opts.cache).toBeUndefined()
+  })
+})

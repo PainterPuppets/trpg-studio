@@ -421,6 +421,16 @@ export function Play({ saveId }: { saveId: string }) {
           </pre>
         </details>
       )}
+      {lastKp?.context?.recap && (
+        <details data-testid="kp-recap">
+          <summary className="dim" style={{ cursor: 'pointer', fontSize: 12 }}>
+            前情提要 · 第 0–{lastKp.context.recap.upto} 回合已压缩，KP 看到的是这份摘要
+          </summary>
+          <pre className="mono" style={{ whiteSpace: 'pre-wrap', color: '#a9bbb3', maxHeight: 320, overflow: 'auto' }}>
+            {lastKp.context.recap.text}
+          </pre>
+        </details>
+      )}
       <div className="field" data-testid="relations">
         <span className="label">关系表 · NPC 对调查员的记忆（运行时）</span>
         {kp.relations.length === 0 && <span className="mute" style={{ fontSize: 13 }}>还没有记录。AI 会在 NPC 态度变化或认识调查员时写进来。</span>}

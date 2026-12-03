@@ -50,10 +50,20 @@ export class AiSdkModel implements ChatModel {
   constructor(
     private model: LanguageModel,
     readonly name: string,
-    private opts: { providerOptions?: Record<string, Record<string, unknown>>; maxOutputTokens?: number; caps?: ModelCaps; native?: { web_search?: () => Tool } } = {},
+    private opts: { providerOptions?: Record<string, Record<string, unknown>>; maxOutputTokens?: number; caps?: ModelCaps; native?: { web_search?: () => Tool }; contextWindow?: number; cache?: boolean } = {},
   ) {}
   get caps() {
     return this.opts.caps ?? TEXT_ONLY
+  }
+  get contextWindow() {
+    return this.opts.contextWindow
+  }
+  /** Anthropic 要显式打缓存断点：打在最后一条消息上，下一步 / 下一轮请求的前缀就能命中 */
+  private messages(history: AgentMessage[]): ModelMessage[] {
+    const out = toMessages(history, this.caps)
+    const last = out.at(-1)
+    if (this.opts.cache && last) out[out.length - 1] = { ...last, providerOptions: { ...last.providerOptions, anthropic: { cacheControl: { type: 'ephemeral' } } } } as ModelMessage
+    return out
   }
 
   private toolDefs(tools: ToolSet) {
@@ -75,7 +85,7 @@ export class AiSdkModel implements ChatModel {
     const res = await generateText({
       model: this.model,
       instructions: system,
-      messages: toMessages(history, this.caps),
+      messages: this.messages(history),
       tools: this.toolDefs(tools),
       maxOutputTokens: this.opts.maxOutputTokens,
       maxRetries: 1,
@@ -95,7 +105,7 @@ export class AiSdkModel implements ChatModel {
     const res = streamText({
       model: this.model,
       instructions: system,
-      messages: toMessages(history, this.caps),
+      messages: this.messages(history),
       tools: this.toolDefs(tools),
       maxOutputTokens: this.opts.maxOutputTokens,
       maxRetries: 1,

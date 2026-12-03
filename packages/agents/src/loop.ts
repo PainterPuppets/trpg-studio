@@ -69,6 +69,8 @@ export interface ChatModel {
   readonly name: string
   /** 不写 = 只能看文字 */
   readonly caps?: ModelCaps
+  /** 上下文窗口（token）。不写就按模型名估计（compact.ts 的 contextWindowFor） */
+  readonly contextWindow?: number
   next(system: string, history: AgentMessage[], tools: ToolSet, signal?: AbortSignal): Promise<ModelTurn>
   /** 可选：边生成边回调文字片段。没有实现时，循环会在一步结束后把整段文字一次性交给 onText */
   stream?(system: string, history: AgentMessage[], tools: ToolSet, onText: (delta: string) => void, signal?: AbortSignal): Promise<ModelTurn>
@@ -89,13 +91,26 @@ export interface AgentTrace {
   finalText: string
 }
 
-export async function runAgent(opts: { model: ChatModel; system: string; tools: ToolSet; history: AgentMessage[]; maxSteps?: number; on?: AgentHandlers; signal?: AbortSignal }): Promise<AgentTrace> {
-  const history = [...opts.history]
+export async function runAgent(opts: {
+  model: ChatModel
+  system: string
+  tools: ToolSet
+  history: AgentMessage[]
+  maxSteps?: number
+  on?: AgentHandlers
+  signal?: AbortSignal
+  /** 工具结果进历史之前可以换成别的文字（大输出留指针，见 compact.ts）；界面上看到的仍是原文 */
+  offload?: (call: ToolCall, result: { content: string; isError: boolean }) => string
+  /** 每步调用模型前可以整理本轮的历史（太长时把较早的工具结果换成指针，见 compact.ts 的 trimTurn） */
+  trim?: (history: AgentMessage[]) => AgentMessage[]
+}): Promise<AgentTrace> {
+  let history = [...opts.history]
   const max = opts.maxSteps ?? 12
   const on = opts.on ?? {}
   for (let i = 0; i < max; i++) {
     opts.signal?.throwIfAborted()
     on.step?.()
+    if (opts.trim) history = opts.trim(history)
     let turn: ModelTurn
     if (opts.model.stream) turn = await opts.model.stream(opts.system, history, opts.tools, (d) => on.text?.(d), opts.signal)
     else {
@@ -115,7 +130,7 @@ export async function runAgent(opts: { model: ChatModel; system: string; tools: 
       on.toolStart?.(call)
       const r = await dispatch(opts.tools, call)
       on.toolEnd?.(call, r)
-      results.push({ id: call.id, name: call.name, ...r })
+      results.push({ id: call.id, name: call.name, ...r, content: opts.offload ? opts.offload(call, r) : r.content })
     }
     history.push({ role: 'tool', results })
   }

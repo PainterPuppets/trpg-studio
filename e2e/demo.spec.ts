@@ -359,6 +359,23 @@ test('Agent 对话管理：新对话、历史切换、改名、删除；/ 命令
   await expect(page.getByRole('button', { name: '历史对话' })).toContainText('葛老四的开口条件')
 })
 
+test('/compact：之前的对话压成交接摘要，界面上照常显示，分隔条点开能看摘要', async ({ page }) => {
+  await openDemo(page)
+  const box = page.getByLabel('给 Agent 的消息')
+  await page.getByRole('button', { name: '新对话' }).first().click()
+  await box.fill('加一个 NPC：药铺的孙婆婆，在青石老街')
+  await box.press('Enter')
+  await expect(page.getByTestId('changeset').last()).toContainText('孙婆婆')
+  await box.fill('/compa')
+  await box.press('Enter')
+  const mark = page.getByTestId('compact-mark')
+  await expect(mark).toContainText('上下文已压缩')
+  await expect(page.getByTestId('agent-user')).toHaveCount(1)
+  await mark.locator('summary').click()
+  await expect(mark).toContainText('脚本助手的摘要')
+  await page.screenshot({ path: 'test-results/agent-compact.png' })
+})
+
 test('附件：上传文档和图片 → 带着附件发消息 → Agent 读附件后提案；损坏的文件当场报错', async ({ page }) => {
   await openDemo(page)
   await page.getByRole('button', { name: '新对话' }).first().click()

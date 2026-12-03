@@ -6,6 +6,7 @@ import type { WorldDoc } from '@trpg/schema'
 import { locate } from '@trpg/schema'
 import { z } from 'zod'
 
+import { contextWindowFor, COMPACT_AT, estimateTokens, summarize } from './compact'
 import { type AgentMessage, type ChatModel, runAgent, tool, type ToolSet } from './loop'
 
 export interface TurnRecord {
@@ -53,12 +54,76 @@ export const KP_PROTOCOL = `你是这场文字跑团的主持人（KP），用�
 - 调查员到达一个新地点（或第一次仔细观察）时：先描写他看到、听到、闻到的，并自然地点出 2–4 个值得注意的东西（家具、门窗、人、痕迹），让玩家知道可以从哪里下手。只描写看得到的表面，不说调查结果，不点名技能，不透露「仅 KP」的内容。
 - 不要替玩家列选项、不要在结尾问「你要怎么做」以外的引导；玩家需要建议时会自己点「推荐行动」。
 - 需要查看某个地点、NPC、物品或世界书的完整设定时调用 inspect。
+- 最新一条玩家消息前面的 <本轮上下文> 是引擎此刻生成的状态（每轮重新生成），以它为准；更早的回合如果有「前情提要」，那是之前回合的摘要。
 `
 
-/** 最终的系统提示：协议 + 规则包的规则说明 + 本轮上下文 */
-export function kpSystem(doc: WorldDoc, context: string): string {
+/**
+ * 系统提示：协议 + 规则包的规则说明。每轮都一样，服务商的前缀缓存才能命中；
+ * 每轮变化的上下文放在最新一条玩家消息前面（见 kpUserMessage）。
+ */
+export function kpSystem(doc: WorldDoc): string {
   const rules = doc.meta.rules.trim()
-  return `${KP_PROTOCOL}${rules ? `\n# 规则：${doc.meta.ruleset || '本作品'}\n${rules}\n` : ''}\n以下是本轮的上下文（每轮重新生成）：\n${context}`
+  return `${KP_PROTOCOL}${rules ? `\n# 规则：${doc.meta.ruleset || '本作品'}\n${rules}\n` : ''}`
+}
+/** 这一轮发给 KP 的玩家消息：本轮上下文 + 行动 */
+export const kpUserMessage = (context: string, action: string) => `<本轮上下文>\n${context}\n</本轮上下文>\n\n${action}`
+/** 从 kpUserMessage 里取回玩家的行动（脚本 KP 用） */
+export const kpAction = (text: string) => text.replace(/^<本轮上下文>[\s\S]*?<\/本轮上下文>\n\n/, '')
+
+/** 最近这么多回合保留原文；更早的压成前情提要 */
+export const KP_KEEP_TURNS = 6
+/** 没压缩的回合超过这么多（或估算超过窗口的 COMPACT_AT）就压缩 */
+export const KP_COMPACT_TURNS = 20
+/** 兜底：最多回放这么多回合 */
+const KP_MAX_REPLAY = 30
+
+/** 之前的回合 → 模型消息：玩家行动、引擎执行过的工具调用和结果、KP 的叙述 */
+export function replayTurns(turns: TurnRecord[], prefix = ''): AgentMessage[] {
+  const out: AgentMessage[] = []
+  turns.forEach((h, t) => {
+    out.push({ role: 'user', text: (t === 0 ? prefix : '') + (h.input || '（开场）') })
+    // 回放这回合的工具调用：之前只回放叙述，模型看不到自己掷过骰，会以为「没有真正掷骰」
+    const calls = (h.calls ?? []).filter((c) => !REPLAY_SKIP.has(c.name))
+    if (calls.length) {
+      const ids = calls.map((_, i) => `past_${t}_${i}`)
+      out.push({ role: 'assistant', text: '', toolCalls: calls.map((c, i) => ({ id: ids[i], name: c.name, input: c.input })) })
+      out.push({ role: 'tool', results: calls.map((c, i) => ({ id: ids[i], name: c.name, content: c.result.length > REPLAY_MAX ? `${c.result.slice(0, REPLAY_MAX)}…` : c.result, isError: c.isError })) })
+    }
+    out.push({ role: 'assistant', text: h.narration, toolCalls: [] })
+  })
+  return out
+}
+const recapBlock = (recap: string) => `【前情提要】更早回合的摘要（数值、位置、物品以本轮上下文为准）：\n${recap}\n\n---\n\n`
+
+/** 下一回合开始前要不要先把更早的回合压成前情提要 */
+export function kpNeedsCompact(doc: WorldDoc, turns: TurnRecord[], model: { name: string; contextWindow?: number }): boolean {
+  if (turns.length <= KP_KEEP_TURNS) return false
+  if (turns.length > KP_COMPACT_TURNS) return true
+  return estimateTokens(kpSystem(doc)) + estimateTokens(replayTurns(turns)) + 8000 > (model.contextWindow ?? contextWindowFor(model.name)) * COMPACT_AT
+}
+
+const KP_COMPACT_PROMPT = `你在给接手的另一位 KP 写「前情提要」，让它能接着主持这场跑团，前后不矛盾。数值、位置、物品、任务进度由引擎记录，每轮都会给它，不用写。用中文，按下面的小标题写，具体、简洁：
+
+## 剧情经过
+按时间顺序，到记录的最后为止。
+
+## 调查员已经知道的
+给出过的线索、看到听到的东西、拿到的信息。分清事实和他们自己的推测。
+
+## NPC 的态度和说过的话
+态度变化、答应过的事、撒过的谎、约定。
+
+## 玩家的打算
+说出口的计划、怀疑的人、还没去的地方。
+
+## 埋下的伏笔
+叙述里暗示过、还没兑现的东西。
+
+只写记录里发生过的事，不要编造。不要寒暄，只输出前情提要。`
+
+/** 把一段回合压成前情提要（previous：之前的前情提要，会合并进去） */
+export function compactKp(model: ChatModel, opts: { doc: WorldDoc; turns: TurnRecord[]; previous?: string; signal?: AbortSignal }): Promise<string> {
+  return summarize(model, { system: kpSystem(opts.doc), prompt: KP_COMPACT_PROMPT, messages: replayTurns(opts.turns), previous: opts.previous, signal: opts.signal })
 }
 
 function kpTools(doc: WorldDoc, get: () => GameState, set: (s: GameState) => void, events: GameEvent[], emit: (evs: GameEvent[], s: GameState) => void = () => {}): ToolSet {
@@ -111,7 +176,10 @@ export async function runKpTurn(opts: {
   state: GameState
   player: string | null
   input: string
+  /** 前情提要之后的回合（更早的在 recap 里） */
   history: TurnRecord[]
+  /** 更早回合的前情提要 */
+  recap?: string
   /** 模型；或工厂（测试用的脚本 KP 需要读当前状态来决定脚本走向） */
   model: ChatModel | ((get: () => GameState, player: string | null) => ChatModel)
   on?: KpHandlers
@@ -139,23 +207,14 @@ export async function runKpTurn(opts: {
   const recent = [...opts.history.slice(-2).map((h) => `${h.input}\n${h.narration}`), opts.input].join('\n')
   const context = buildKpContext(doc, cur, recent)
   const who = opts.player ? cur.players.find((p) => p.id === opts.player) : undefined
-  const history: AgentMessage[] = []
-  opts.history.slice(-8).forEach((h, t) => {
-    history.push({ role: 'user', text: h.input || '（开场）' })
-    // 回放这回合的工具调用：之前只回放叙述，模型看不到自己掷过骰，会以为「没有真正掷骰」
-    const calls = (h.calls ?? []).filter((c) => !REPLAY_SKIP.has(c.name))
-    if (calls.length) {
-      const ids = calls.map((_, i) => `past_${t}_${i}`)
-      history.push({ role: 'assistant', text: '', toolCalls: calls.map((c, i) => ({ id: ids[i], name: c.name, input: c.input })) })
-      history.push({ role: 'tool', results: calls.map((c, i) => ({ id: ids[i], name: c.name, content: c.result.length > REPLAY_MAX ? `${c.result.slice(0, REPLAY_MAX)}…` : c.result, isError: c.isError })) })
-    }
-    history.push({ role: 'assistant', text: h.narration, toolCalls: [] })
-  })
-  history.push({ role: 'user', text: who ? `[${who.id} ${who.name}] ${opts.input}` : opts.input })
+  const action = who ? `[${who.id} ${who.name}] ${opts.input}` : opts.input
+  const replay = opts.history.slice(-KP_MAX_REPLAY)
+  const prefix = opts.recap ? recapBlock(opts.recap) : ''
+  const history: AgentMessage[] = [...replayTurns(replay, prefix), { role: 'user', text: (replay.length ? '' : prefix) + kpUserMessage(context.text, action) }]
   const model = typeof opts.model === 'function' ? opts.model(() => cur, opts.player) : opts.model
   const trace = await runAgent({
     model,
-    system: kpSystem(doc, context.text),
+    system: kpSystem(doc),
     tools,
     history,
     maxSteps: 10,

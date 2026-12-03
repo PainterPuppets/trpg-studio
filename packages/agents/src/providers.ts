@@ -21,6 +21,8 @@ export const ProviderConfig = z.object({
   apiKey: z.string().optional(),
   /** 手动补充的模型 id（服务商不支持列出模型时用） */
   models: z.array(z.string()).default([]),
+  /** 上下文窗口（token）。不填按模型名估计；本地小模型（Ollama 等）建议填，决定什么时候压缩对话 */
+  contextWindow: z.number().int().min(4000).max(10_000_000).optional(),
 })
 export type ProviderConfig = z.infer<typeof ProviderConfig>
 
@@ -77,7 +79,7 @@ export function chatModelFor(ref: string, providers: ProviderConfig[]): ChatMode
   const p = providers.find((x) => x.id === ref.slice(0, i))
   if (i < 0 || !p) throw new Error(`找不到模型「${ref}」对应的服务商，请在设置里重新选择`)
   const modelId = ref.slice(i + 1)
-  return new AiSdkModel(languageModel(p, modelId), ref, { ...modelOptions(p, modelId), native: nativeTools(p) })
+  return new AiSdkModel(languageModel(p, modelId), ref, { ...modelOptions(p, modelId), native: nativeTools(p), contextWindow: p.contextWindow })
 }
 
 /** 服务商自带、由服务商执行的工具：目前只用网页搜索（不用另配搜索 key） */
@@ -109,7 +111,8 @@ function modelOptionsRaw(p: ProviderConfig, modelId: string): ConstructorParamet
     // Anthropic 必须给 max_tokens；新模型开自适应思考
     const adaptive = /claude-(opus|sonnet|fable)-([5-9]|4-[6-9])/.test(modelId)
     // 上限给足：从零起草时一次提案就是整个模组（几千字的 JSON），加上思考很容易超过 16k
-    return { maxOutputTokens: 32000, providerOptions: adaptive ? { anthropic: { thinking: { type: 'adaptive' }, effort: 'medium' } } : undefined }
+    // cache：最后一条消息打缓存断点，系统提示、工具定义和之前的历史都能命中缓存
+    return { maxOutputTokens: 32000, cache: true, providerOptions: adaptive ? { anthropic: { thinking: { type: 'adaptive' }, effort: 'medium' } } : undefined }
   }
   if (p.type === 'openai') return { providerOptions: { openai: { strictJsonSchema: false } } }
   return {}

@@ -1,5 +1,5 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
-import { type AgentHandlers, type AgentMessage, type ChatModel, chatModelFor, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
+import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
 import { type GameEvent, type GameState, initialState, playerView, scriptIssues } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, INVESTIGATOR_TEMPLATES, isTemplateId, references, validate, type WorldDoc } from '@trpg/schema'
 import { RULESETS, STARTERS } from '@trpg/schema/seed'
@@ -327,7 +327,32 @@ export function createApp(opts: AppOptions) {
    * 跑一轮创作助手。用户消息先入库；无论成功、失败还是被停止，都写一条助手消息，保持「用户 → 助手」交替。
    * on：流式回调（文字片段、工具开始/结束）
    */
-  async function assistantTurn(sid: string, tid: string, body: z.infer<typeof ChatBody>, on: AgentHandlers = {}, signal?: AbortSignal) {
+  /** 这段对话给模型拼历史用的行：消息 + 每轮的工具记录 */
+  const threadRows = (sid: string, tid: string) => {
+    const traces = new Map(db.traces(tid).map((t) => [t.id, t.trace as AgentMessage[] | null]))
+    return db.messages(sid, tid).map((m) => ({ ...m, trace: traces.get(m.id) ?? null }))
+  }
+  const outputStore = (sid: string): OutputStore => ({ save: (name, content) => db.saveOutput(sid, name, content), read: (id) => db.readOutput(sid, id) })
+  /**
+   * 压缩一段对话：把上一次压缩之后的消息（含工具调用）交给模型写交接摘要，记成一条 compact 消息。
+   * 之后给模型的历史 = 作者的原话 + 摘要 + 压缩之后的消息；完整记录还在数据库里，界面照常显示。
+   */
+  async function compactThread(sid: string, tid: string, model: ChatModel, signal?: AbortSignal) {
+    const rows = threadRows(sid, tid)
+    const cut = rows.findLastIndex((r) => r.role === 'compact')
+    const messages = await assistantHistory(rows.slice(cut + 1), async (r) => ({ text: r.content }))
+    if (!messages.length) throw new Conflict('上次压缩之后还没有新的对话')
+    const cs = db.changesets(sid)
+    const status: Record<string, string> = { pending: '待审阅', accepted: '已接受', partial: '部分接受', rejected: '已否决' }
+    const notes = cs.length ? `这些提案现在的状态（以这里为准）：\n${cs.map((c) => `- ${c.id}「${c.summary}」：${status[c.status] ?? c.status}`).join('\n')}` : undefined
+    const summary = await compactAssistant(model, { messages, previous: cut >= 0 ? rows[cut].content : undefined, notes, signal })
+    db.addMessage(sid, 'compact', summary, [], null, tid)
+  }
+  /**
+   * 跑一轮创作助手。用户消息先入库；无论成功、失败还是被停止，都写一条助手消息，保持「用户 → 助手」交替。
+   * on：流式回调（文字片段、工具开始/结束）；onCompact：开始自动压缩时通知界面
+   */
+  async function assistantTurn(sid: string, tid: string, body: z.infer<typeof ChatBody>, on: AgentHandlers = {}, signal?: AbortSignal, onCompact?: () => void) {
     const s = db.session(sid)
     if (s.status !== 'open') throw new Conflict('会话已关闭')
     if (agentRuns.has(tid)) throw new Conflict('Agent 还在处理上一条消息')
@@ -338,20 +363,26 @@ export function createApp(opts: AppOptions) {
     try {
       const userText = body.context ? `【${body.context}】\n\n${body.text}` : body.text
       for (const id of body.attachments) if (db.attachmentText(id).session_id !== sid) throw new Conflict('附件不属于这个剧本')
-      db.addMessage(sid, 'user', userText, [], null, tid, body.attachments)
-      const recent = db.messages(sid, tid).slice(-12)
-      // 历史必须从用户消息开始
-      while (recent.length && recent[0].role !== 'user') recent.shift()
-      const lastUser = recent.findLastIndex((m) => m.role === 'user')
-      // 附件：最新一条消息带内容（短文字全文、图片和短 PDF 原件、长的给开头），更早的只带名字和 id，需要时再用工具读
       const caps = assistant.model.caps ?? TEXT_ONLY
-      const history: AgentMessage[] = await Promise.all(
-        recent.map(async (m, i) => (m.role === 'user' ? { role: 'user' as const, ...(await inlineAttachments(db, m.content, m.attachments, i === lastUser, caps)) } : { role: 'assistant' as const, text: m.content, toolCalls: [] })),
-      )
+      // 附件：最新一条消息带内容（短文字全文、图片和短 PDF 原件、长的给开头），更早的只带名字和 id，需要时再用工具读
+      const build = async (extra: { role: string; content: string }[] = []) => {
+        const rows = [...threadRows(sid, tid), ...extra]
+        const last = rows.findLastIndex((m) => m.role === 'user')
+        return assistantHistory(rows, (r, i) => inlineAttachments(db, r.content, (r as { attachments?: AttachmentInfo[] }).attachments ?? [], i === last, caps))
+      }
+      // 快满了：先把之前的对话压成交接摘要（这条新消息不压），再开始这一轮。压缩失败就照常跑，不挡住作者
+      const prior = threadRows(sid, tid).length > 0
+      if (prior && needsCompact(await build([{ role: 'user', content: userText }]), assistant.model)) {
+        onCompact?.()
+        await compactThread(sid, tid, assistant.model, sig).catch((e: unknown) => console.warn('自动压缩失败：', e instanceof Error ? e.message : e))
+      }
+      db.addMessage(sid, 'user', userText, [], null, tid, body.attachments)
+      const history = await build()
       const files = db.attachments(sid)
       const doc = () => db.sessionDoc(db.session(sid))
       const proposed: string[] = []
       const reads = new Set<string>()
+      const store = outputStore(sid)
       let partial = ''
       const handlers: AgentHandlers = {
         ...on,
@@ -373,6 +404,7 @@ export function createApp(opts: AppOptions) {
         doc,
         history,
         attachments: files.length ? attachmentSource(db, files, caps) : undefined,
+        outputs: store,
         on: handlers,
         signal: sig,
         onPropose: (p: Proposal) => {
@@ -385,11 +417,30 @@ export function createApp(opts: AppOptions) {
       // 失败、被停止也记成一条助手消息：用户能在对话里看到原因
       if ('stopped' in trace) db.addMessage(sid, 'assistant', `${partial.trim() ? `${partial.trim()}\n\n` : ''}（已停止）`, [...reads], cs, tid)
       else if ('failed' in trace) db.addMessage(sid, 'assistant', trace.failed, [...reads], cs, tid)
-      else db.addMessage(sid, 'assistant', trace.finalText || '（没有回复）', [...reads], cs, tid)
+      // 这一轮的工具调用和结果也存下来，下一轮回放（长输出换成指针）
+      else db.addMessage(sid, 'assistant', trace.finalText || '（没有回复）', [...reads], cs, tid, [], toReplay(trace.history.slice(history.length), store))
     } finally {
       if (agentRuns.get(tid) === ac) agentRuns.delete(tid)
     }
   }
+  /** 手动压缩一段对话 */
+  api.post('/threads/:tid/compact', async (c) => {
+    const tid = c.req.param('tid')
+    const t = db.thread(tid)
+    if (agentRuns.has(tid)) throw new Conflict('这段对话里 Agent 还在处理，先停止')
+    const assistant = resolveAssistantOrThrow(() => db.sessionDoc(db.session(t.session_id)))
+    const ac = new AbortController()
+    agentRuns.set(tid, ac)
+    try {
+      await compactThread(t.session_id, tid, assistant.model, ac.signal).catch((e: unknown) => {
+        if (e instanceof Conflict) throw e
+        throw new ModelError(modelFailure(assistant.ref, e))
+      })
+    } finally {
+      agentRuns.delete(tid)
+    }
+    return c.json(sessionPayload(t.session_id, tid))
+  })
   /** 不流式（脚本和测试用） */
   api.post('/sessions/:sid/chat', async (c) => {
     const sid = c.req.param('sid')
@@ -439,6 +490,7 @@ export function createApp(opts: AppOptions) {
               toolEnd: (call, r) => send({ type: 'tool', phase: 'end', id: call.id, name: call.name, input: call.input, isError: r.isError, result: r.content.slice(0, call.name === 'run_script' || call.name.startsWith('web_') ? 3000 : 300) }),
             },
             c.req.raw.signal,
+            () => send({ type: 'compact' }),
           )
           send({ type: 'done', payload: sessionPayload(sid, tid) })
         } catch (e) {
@@ -567,12 +619,38 @@ export function createApp(opts: AppOptions) {
     if (base.ended) throw new Conflict('这局已经结束了')
     const kp = kpModel(sv.doc)
     const model = kp.model
+    const rec = (t: (typeof history)[number]): TurnRecord => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'] })
+    // 前情提要：回退到它总结的回合之前，它就作废了
+    let recap = db.recap(saveId)
+    const lastIdx = history.at(-1)?.idx ?? -1
+    if (recap && recap.upto > lastIdx) {
+      db.setRecap(saveId, null)
+      recap = null
+    }
+    let after = history.filter((t) => t.idx > (recap?.upto ?? -1))
+    // 回合多了：更早的回合压成前情提要，最近几回合保留原文。压缩失败就照常回放，不挡住这一回合
+    if (kpNeedsCompact(sv.doc, after.map(rec), typeof model === 'function' ? { name: kp.ref } : model)) {
+      const old = after.slice(0, -KP_KEEP_TURNS)
+      on.status?.('整理前情提要')
+      const summarizer = typeof model === 'function' ? model(() => base, player) : model
+      const text = await compactKp(summarizer, { doc: sv.doc, turns: old.map(rec), previous: recap?.text, signal }).catch((e: unknown) => {
+        if (signal.aborted) throw e
+        console.warn('前情提要压缩失败：', e instanceof Error ? e.message : e)
+        return null
+      })
+      if (text) {
+        recap = { text, upto: old.at(-1)!.idx }
+        db.setRecap(saveId, recap)
+        after = after.slice(-KP_KEEP_TURNS)
+      }
+    }
     const r = await runKpTurn({
       doc: sv.doc,
       state: base,
       player,
       input,
-      history: history.map((t) => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'] })),
+      history: after.map(rec),
+      recap: recap?.text,
       model,
       on,
       signal,
@@ -581,7 +659,7 @@ export function createApp(opts: AppOptions) {
       throw new ModelError(modelFailure(kp.ref, e))
     })
     signal.throwIfAborted()
-    const t = { player, input, narration: r.narration, events: r.events, calls: r.calls, context: { ...r.context, model: kp.ref }, parts: timelineParts(sv.doc, r.timeline, r.state) }
+    const t = { player, input, narration: r.narration, events: r.events, calls: r.calls, context: { ...r.context, model: kp.ref, recap: recap ?? undefined }, parts: timelineParts(sv.doc, r.timeline, r.state) }
     return req.regenerate ? db.replaceLastTurn(saveId, last!.idx, t, r.state) : db.appendTurn(saveId, t, r.state)
   }
 

@@ -47,7 +47,7 @@ export interface SessionPayload {
   doc: WorldDoc
   issues: Issue[]
   draftDiff: EntityDiff[]
-  messages: { id: number; role: 'user' | 'assistant'; content: string; reads: string[]; changeset_id: string | null; thread_id?: string | null; attachments?: AttachmentInfo[] }[]
+  messages: { id: number; role: 'user' | 'assistant' | 'compact'; content: string; reads: string[]; changeset_id: string | null; thread_id?: string | null; attachments?: AttachmentInfo[] }[]
   changesets: Changeset[]
   /** 当前这段对话；null = 新对话（还没发消息） */
   thread: ThreadInfo | null
@@ -94,5 +94,5 @@ export interface KpPayload {
   relations: { id: string; npc: string; player: string; note: string; turn: number; updated: number; npcName: string; playerName: string }[]
   facts: { id: string; text: string; turn: number }[]
   npcs: { id: string; name: string; location: string | null; locationName: string | null; status: string; damage: number }[]
-  turns: { idx: number; events: PubEvent[]; calls: { name: string; input: unknown; result: string; isError: boolean }[]; context: { injected: Record<string, unknown>; text: string; model?: string } | null }[]
+  turns: { idx: number; events: PubEvent[]; calls: { name: string; input: unknown; result: string; isError: boolean }[]; context: { injected: Record<string, unknown>; text: string; model?: string; recap?: { text: string; upto: number } } | null }[]
 }

@@ -165,6 +165,14 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     db.prepare('INSERT INTO threads (id, session_id, title, created_at, updated_at) VALUES (?,?,?,?,?)').run(tid, r.session_id, threadTitle(firstUser?.content ?? '之前的对话'), r.first, r.last)
     db.prepare('UPDATE messages SET thread_id = ? WHERE session_id = ? AND thread_id IS NULL').run(tid, r.session_id)
   }
+  // 上下文压缩：助手消息带上这一轮的工具调用和结果（回放给模型）；太长的工具输出另存，模型按 id 读回
+  if (!mcols.has('trace')) db.exec('ALTER TABLE messages ADD COLUMN trace TEXT')
+  db.exec(`CREATE TABLE IF NOT EXISTS tool_outputs (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL
+  )`)
+  // 试玩的「前情提要」：更早回合的交接摘要，upto = 总结到第几回合（含）
+  const scols = new Set((db.prepare('PRAGMA table_info(saves)').all() as { name: string }[]).map((c) => c.name))
+  if (!scols.has('recap')) db.exec('ALTER TABLE saves ADD COLUMN recap TEXT')
   // 被重新生成或回退掉的回合不删，挪到这里
   db.exec(`CREATE TABLE IF NOT EXISTS turns_archive (
     save_id TEXT NOT NULL, idx INTEGER NOT NULL, player TEXT, input TEXT NOT NULL, narration TEXT NOT NULL,
@@ -340,12 +348,23 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
           : all<{ id: number; role: string; content: string; reads: string | null; changeset_id: string | null; thread_id: string | null; attachments: string | null; created_at: string }>('SELECT * FROM messages WHERE session_id = ? AND thread_id = ? ORDER BY id', sid, thread)
       ).map((m) => {
         const ids = m.attachments ? (JSON.parse(m.attachments) as string[]) : []
-        return { ...m, reads: m.reads ? (JSON.parse(m.reads) as string[]) : [], attachments: ids.map(attachmentInfo).filter((x): x is AttachmentInfo => !!x) }
+        // trace 只给模型回放用，不发给前端
+        const { trace: _t, ...rest } = m as typeof m & { trace?: unknown }
+        return { ...rest, reads: m.reads ? (JSON.parse(m.reads) as string[]) : [], attachments: ids.map(attachmentInfo).filter((x): x is AttachmentInfo => !!x) }
       }),
-    addMessage(sid: string, role: 'user' | 'assistant', content: string, reads: string[] = [], changesetId: string | null = null, thread: string | null = null, attachments: string[] = []) {
-      run('INSERT INTO messages (session_id, role, content, reads, changeset_id, thread_id, attachments, created_at) VALUES (?,?,?,?,?,?,?,?)', sid, role, content, JSON.stringify(reads), changesetId, thread, attachments.length ? JSON.stringify(attachments) : null, now())
+    /** role = compact：一次上下文压缩，content 是交接摘要；trace：助手这一轮的工具调用和结果（回放给模型） */
+    addMessage(sid: string, role: 'user' | 'assistant' | 'compact', content: string, reads: string[] = [], changesetId: string | null = null, thread: string | null = null, attachments: string[] = [], trace: unknown[] | null = null) {
+      run('INSERT INTO messages (session_id, role, content, reads, changeset_id, thread_id, attachments, created_at, trace) VALUES (?,?,?,?,?,?,?,?,?)', sid, role, content, JSON.stringify(reads), changesetId, thread, attachments.length ? JSON.stringify(attachments) : null, now(), trace ? JSON.stringify(trace) : null)
       if (thread) run('UPDATE threads SET updated_at = ? WHERE id = ?', now(), thread)
     },
+    /** 给模型拼历史用：带 trace */
+    traces: (thread: string) => all<{ id: number; trace: string | null }>('SELECT id, trace FROM messages WHERE thread_id = ? ORDER BY id', thread).map((m) => ({ id: m.id, trace: m.trace ? (JSON.parse(m.trace) as unknown[]) : null })),
+    saveOutput(sid: string, name: string, content: string) {
+      const id = newId('out')
+      run('INSERT INTO tool_outputs (id, session_id, name, content, created_at) VALUES (?,?,?,?,?)', id, sid, name, content, now())
+      return id
+    },
+    readOutput: (sid: string, id: string) => one<{ content: string }>('SELECT content FROM tool_outputs WHERE id = ? AND session_id = ?', id, sid)?.content,
     // ---------- 附件 ----------
     addAttachment(sid: string, a: { name: string; kind: string; size: number; text: string; truncated: boolean; pages?: number; mediaType?: string; data?: Uint8Array | null }) {
       session(sid)
@@ -507,7 +526,7 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     // ---------- 试玩存档 ----------
     createSave(workId: string, label: string, version: number, sessionId: string | null, doc: WorldDoc, state: unknown) {
       const id = newId('save')
-      run('INSERT INTO saves VALUES (?,?,?,?,?,?,?,?,?)', id, workId, label, version, sessionId, JSON.stringify(doc), JSON.stringify(state), now(), now())
+      run('INSERT INTO saves (id, work_id, label, version, session_id, doc, state, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)', id, workId, label, version, sessionId, JSON.stringify(doc), JSON.stringify(state), now(), now())
       return id
     },
     save(id: string) {
@@ -516,6 +535,13 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
       const doc = loadDoc(r.doc)
       // 旧存档的调查员数值是固定字段：换成规则包的变量
       return { ...r, doc, state: migrateState(doc, JSON.parse(r.state)) }
+    },
+    recap(saveId: string): { text: string; upto: number } | null {
+      const r = one<{ recap: string | null }>('SELECT recap FROM saves WHERE id = ?', saveId)
+      return r?.recap ? JSON.parse(r.recap) : null
+    },
+    setRecap(saveId: string, recap: { text: string; upto: number } | null) {
+      run('UPDATE saves SET recap = ? WHERE id = ?', recap ? JSON.stringify(recap) : null, saveId)
     },
     saves: (workId: string) => all<{ id: string; label: string; version: number; session_id: string | null; created_at: string; updated_at: string }>('SELECT id, label, version, session_id, created_at, updated_at FROM saves WHERE work_id = ? ORDER BY updated_at DESC', workId),
     appendTurn(saveId: string, t: TurnInput, state: unknown) {

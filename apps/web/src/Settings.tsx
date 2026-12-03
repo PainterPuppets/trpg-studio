@@ -9,6 +9,8 @@ export interface Provider {
   name: string
   baseURL?: string
   models: string[]
+  /** 上下文窗口（token），不填按模型名估计 */
+  contextWindow?: number
   source: 'env' | 'stored'
   hasKey: boolean
   keyPreview: string | null
@@ -171,6 +173,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
               <span className="label">手动补充的模型 id（逗号分隔，可选）</span>
               <input value={(editing.models ?? []).join(', ')} onChange={(e) => setEditing({ ...editing, models: e.target.value.split(/[,，]\s*/).filter(Boolean) })} />
               <span className="hint">保存后会自动向服务商查询可用模型；查不到时用这里的列表。</span>
+            </label>
+            <label className="field">
+              <span className="label">上下文窗口（token，可选）</span>
+              <input inputMode="numeric" value={editing.contextWindow ?? ''} placeholder="留空按模型名估计（认不出的按 64000）" onChange={(e) => setEditing({ ...editing, contextWindow: /^\d+$/.test(e.target.value) ? Number(e.target.value) : undefined })} />
+              <span className="hint">对话快占满窗口时，Agent 会把之前的对话压成一份交接摘要。本地小模型建议按实际窗口填。</span>
             </label>
             <div className="row">
               <button className="btn primary" type="button" onClick={saveProvider}>

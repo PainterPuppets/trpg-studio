@@ -6,7 +6,7 @@
 import { KIND_LABEL } from '@trpg/schema'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
-import { type AttachmentInfo, type Changeset, del, get, patch, put, type SessionPayload, type ThreadInfo, type ThreadRow } from './api'
+import { type AttachmentInfo, type Changeset, del, get, patch, post, put, type SessionPayload, type ThreadInfo, type ThreadRow } from './api'
 import { CopyButton, isSendKey, Markdown, ScrollToBottom, useAutosize, useCoarse, useDraft, useElapsed, useStickToBottom } from './chat-ui'
 import { modelsChanged, type Provider, shortModel } from './Settings'
 import { openSettings, useMode } from './shell'
@@ -39,7 +39,7 @@ function parseUser(raw: string): { refs: string[]; mode: Mode | null; text: stri
 /** 引用的显示名：实体引用显示「」里的名字，其余（试玩片段）原样 */
 const refLabel = (r: string) => /^引用实体：.*?「(.+?)」/.exec(r)?.[1] ?? r
 
-type Item = { kind: 'text'; text: string } | { kind: 'tool'; id: string; name: string; input: unknown; done: boolean; isError?: boolean; result?: string }
+type Item = { kind: 'text'; text: string } | { kind: 'compact' } | { kind: 'tool'; id: string; name: string; input: unknown; done: boolean; isError?: boolean; result?: string }
 interface Pending {
   user: string
   atts: AttachmentInfo[]
@@ -55,6 +55,8 @@ type StreamEvent =
   | { type: 'thread'; thread: ThreadInfo }
   | { type: 'text'; delta: string }
   | { type: 'step' }
+  /** 上下文快满了，服务端先压缩之前的对话再开始这一轮 */
+  | { type: 'compact' }
   | { type: 'tool'; phase: 'start' | 'end'; id: string; name: string; input: unknown; isError?: boolean; result?: string }
   | { type: 'done'; payload: SessionPayload }
   | { type: 'error'; message: string; payload?: SessionPayload }
@@ -131,6 +133,7 @@ export function AgentPanel(props: {
   }
   const [menu, setMenu] = useState<Menu>(null)
   const [history, setHistory] = useState(false)
+  const [compacting, setCompacting] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [pending, setPending] = useState<Pending | null>(null)
   const pendingRef = useRef<Pending | null>(null)
@@ -248,6 +251,7 @@ export function AgentPanel(props: {
               const last = items.at(-1)
               return last?.kind === 'text' ? [...items.slice(0, -1), { ...last, text: last.text + ev.delta }] : [...items, { kind: 'text', text: ev.delta }]
             })
+          else if (ev.type === 'compact') patchItems((items) => [...items, { kind: 'compact' }])
           else if (ev.type === 'tool' && ev.phase === 'start') patchItems((items) => [...items, { kind: 'tool', id: ev.id, name: ev.name, input: ev.input, done: false }])
           else if (ev.type === 'tool' && ev.phase === 'end') patchItems((items) => items.map((x) => (x.kind === 'tool' && x.id === ev.id ? { ...x, done: true, isError: ev.isError, result: ev.result } : x)))
           else if (ev.type === 'done') finalPayload = ev.payload
@@ -285,6 +289,18 @@ export function AgentPanel(props: {
     props.onThread(null)
     requestAnimationFrame(() => input.current?.focus())
   }
+  /** /compact：把这段对话之前的部分压成交接摘要（界面上照常显示全部消息） */
+  const compact = async () => {
+    if (!threadId || pending || compacting) return
+    setCompacting(true)
+    try {
+      props.onPayload(await post<SessionPayload>(`/threads/${threadId}/compact`))
+    } catch (e) {
+      props.onError(e)
+    } finally {
+      setCompacting(false)
+    }
+  }
   const cycleMode = () => setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length])
 
   // ---------- 菜单：/ 命令、@ 实体 ----------
@@ -300,6 +316,7 @@ export function AgentPanel(props: {
   const commands: { id: string; label: string; hint: string; run: () => void }[] = [
     { id: 'new', label: '/new', hint: '新对话', run: newThread },
     { id: 'history', label: '/history', hint: '历史对话', run: () => setHistory(true) },
+    { id: 'compact', label: '/compact', hint: '压缩上下文：之前的对话换成一份交接摘要', run: () => void compact() },
     { id: 'rename', label: '/rename', hint: '重命名当前对话', run: () => threadId && setRenaming(true) },
     { id: 'edit', label: '/edit', hint: `模式：直接改 · ${MODE_HINT.edit}`, run: () => setMode('edit') },
     { id: 'plan', label: '/plan', hint: `模式：先出计划 · ${MODE_HINT.plan}`, run: () => setMode('plan') },
@@ -447,7 +464,9 @@ export function AgentPanel(props: {
             const css = payload.changesets.filter((c) => ids.includes(c.id))
             return (
               <div key={m.id} className="turn">
-                {m.role === 'user' ? (
+                {m.role === 'compact' ? (
+                  <CompactMark summary={m.content} />
+                ) : m.role === 'user' ? (
                   <UserBubble raw={m.content} atts={m.attachments ?? []} />
                 ) : (
                   <>
@@ -479,7 +498,11 @@ export function AgentPanel(props: {
             <div className="turn" data-testid="agent-pending">
               <UserBubble raw={pending.user} atts={pending.atts} />
               {pending.items.map((it, i) =>
-                it.kind === 'text' ? (
+                it.kind === 'compact' ? (
+                  <div key={i} className="compact-mark">
+                    <span>上下文快满了，正在把之前的对话压成交接摘要…</span>
+                  </div>
+                ) : it.kind === 'text' ? (
                   it.text.trim() && (
                     <div key={i} className="msg assistant">
                       <Markdown text={it.text} />
@@ -495,6 +518,14 @@ export function AgentPanel(props: {
                 <span className="mute" style={{ fontSize: 11 }}>
                   · Esc 停止
                 </span>
+              </div>
+            </div>
+          )}
+          {compacting && (
+            <div className="turn">
+              <div className="working">
+                <span className="spin" aria-hidden="true" />
+                正在压缩上下文…
               </div>
             </div>
           )}
@@ -885,6 +916,18 @@ function ModelMenu({ current, onClose, onError }: { current: string | null; onCl
         模型与服务商设置…
       </button>
     </PopMenu>
+  )
+}
+
+/** 一次上下文压缩：之后模型看到的是这份摘要，不再是上面的原文 */
+function CompactMark({ summary }: { summary: string }) {
+  return (
+    <details className="compact-mark" data-testid="compact-mark">
+      <summary>上下文已压缩 · 之后 Agent 看到的是这份交接摘要</summary>
+      <div className="msg assistant">
+        <Markdown text={summary} />
+      </div>
+    </details>
   )
 }
 
