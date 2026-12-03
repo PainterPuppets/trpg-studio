@@ -1,25 +1,31 @@
-// 右侧常驻 Agent 面板：会话消息（流式）、本轮读了哪些实体、提案卡（逐条/全部接受；接受后是未保存的修改）。
-// 交互参照成熟的 agent 编辑器：发送即清空并立刻显示自己的消息；回复逐字出现，读了什么、搜了什么实时列出；
-// 可以随时停止；生成时照样能写下一条；输入框草稿存在浏览器里；只在贴底时自动滚动。
+// 右侧常驻 Agent 面板。交互参照 Claude Code / Codex / VS Code 的对话面板：
+// - 顶部：当前对话标题（点开是历史对话：搜索、切换、改名、删除）和「新对话」。同一个剧本可以有多段对话，它们改的是同一份「编辑中」。
+// - 输入框是一个整体：上面是引用（@ 实体、试玩里交过来的片段），下面一排是 ＋引用、/命令、模型、模式，右边是发送 / 停止。
+// - 打 / 弹命令菜单，打 @ 弹实体菜单；Shift+Tab 切换模式；↑ 取回上一条；Esc 停止。
+// - 发送即清空并立刻显示自己的消息；回复逐字出现，读了什么实时列出；生成时照样能写下一条；只在贴底时自动滚动。
 import { KIND_LABEL } from '@trpg/schema'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
-import type { Changeset, SessionPayload } from './api'
+import { type Changeset, del, get, patch, put, type SessionPayload, type ThreadInfo, type ThreadRow } from './api'
 import { CopyButton, isSendKey, Markdown, ScrollToBottom, useAutosize, useCoarse, useDraft, useElapsed, useStickToBottom } from './chat-ui'
-import { NotConnected, useMode } from './shell'
+import { modelsChanged, type Provider, shortModel } from './Settings'
+import { openSettings, useMode } from './shell'
 import { FIELD_LABEL, TextDiff } from './TextDiff'
 
 type Mode = 'ask' | 'plan' | 'edit'
+const MODES: Mode[] = ['edit', 'plan', 'ask']
 const MODE_PREFIX: Record<Mode, string> = { ask: '（只回答问题，不要提出修改）', plan: '（先列出修改计划，等我确认后再提案）', edit: '' }
 const MODE_LABEL: Record<Mode, string> = { ask: '问答', plan: '先出计划', edit: '直接改' }
+const MODE_HINT: Record<Mode, string> = { edit: '读完直接提出修改，你逐条接受', plan: '先列计划，你确认后再提修改', ask: '只回答问题，不提修改' }
+const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators'] as const
 
 /** 存的是带前缀的原文（系统提示靠模式前缀区分问答 / 计划 / 直接改）；显示时拆成「引用 / 模式 / 正文」 */
-function parseUser(raw: string): { context: string | null; mode: Mode | null; text: string } {
+function parseUser(raw: string): { refs: string[]; mode: Mode | null; text: string } {
   let t = raw
-  let context: string | null = null
+  let refs: string[] = []
   const m = /^【([\s\S]*?)】\n\n/.exec(t)
   if (m) {
-    context = m[1]
+    refs = m[1].split('\n').filter(Boolean)
     t = t.slice(m[0].length)
   }
   let mode: Mode | null = null
@@ -28,8 +34,10 @@ function parseUser(raw: string): { context: string | null; mode: Mode | null; te
       mode = k
       t = t.slice(MODE_PREFIX[k].length)
     }
-  return { context, mode, text: t }
+  return { refs, mode, text: t }
 }
+/** 引用的显示名：实体引用显示「」里的名字，其余（试玩片段）原样 */
+const refLabel = (r: string) => /^引用实体：.*?「(.+?)」/.exec(r)?.[1] ?? r
 
 type Item = { kind: 'text'; text: string } | { kind: 'tool'; id: string; name: string; input: unknown; done: boolean; isError?: boolean; result?: string }
 interface Pending {
@@ -39,100 +47,137 @@ interface Pending {
   items: Item[]
   startedAt: number
   ac: AbortController
-  sid: string | null
+  /** 这轮落在哪段对话（新对话要等服务端的 thread 事件才知道） */
+  tid: string | null
 }
 type StreamEvent =
+  | { type: 'thread'; thread: ThreadInfo }
   | { type: 'text'; delta: string }
   | { type: 'step' }
   | { type: 'tool'; phase: 'start' | 'end'; id: string; name: string; input: unknown; isError?: boolean; result?: string }
   | { type: 'done'; payload: SessionPayload }
   | { type: 'error'; message: string; payload?: SessionPayload }
 
+interface Ref {
+  key: string
+  label: string
+  /** 发给 Agent 的那一行 */
+  text: string
+}
+type Menu = { kind: 'slash' | 'mention'; q: string; i: number } | { kind: 'model' } | { kind: 'mode' } | null
+
 export function AgentPanel(props: {
   workId: string
-  payload: SessionPayload | null
+  sid: string
+  payload: SessionPayload
+  /** 当前对话；null = 新对话 */
+  threadId: string | null
+  onThread: (tid: string | null) => void
+  /** 新对话发出第一条消息后，服务端建好了对话 */
+  onThreadCreated: (t: ThreadInfo) => void
+  /** 试玩里「把这里交给 Agent」带来的引用 */
   context: string | null
   onClearContext: () => void
-  /** 没有会话时新开一个（会切换路由），返回会话 id */
-  ensureSession: (title: string) => Promise<string>
+  /** 编辑器里当前选中的实体：@ 菜单把它放第一个 */
+  selected: { kind: string; id: string } | null
   onPayload: (p: SessionPayload) => void
   onError: (e: unknown) => void
   onDecide: (cs: Changeset, accept: number[]) => Promise<void>
   onSelect: (kind: string, id: string) => void
 }) {
-  const { payload } = props
-  const [text, setText, carryDraft] = useDraft(`agent.draft.${props.workId}.${payload?.session.id ?? 'main'}`)
-  const [mode, setMode] = useState<Mode>('edit')
+  const { payload, threadId } = props
+  const [text, setText, carryDraft] = useDraft(`agent.draft.${props.workId}.${threadId ?? 'new'}`)
+  const [mode, setModeRaw] = useState<Mode>(() => (localStorage.getItem('agent.mode') as Mode | null) ?? 'edit')
+  const setMode = (m: Mode) => {
+    setModeRaw(m)
+    localStorage.setItem('agent.mode', m)
+  }
+  const [refs, setRefs] = useState<Ref[]>([])
+  const [menu, setMenu] = useState<Menu>(null)
+  const [history, setHistory] = useState(false)
+  const [renaming, setRenaming] = useState(false)
   const [pending, setPending] = useState<Pending | null>(null)
   const pendingRef = useRef<Pending | null>(null)
   pendingRef.current = pending
   const textRef = useRef(text)
   textRef.current = text
   const coarse = useCoarse()
-  const input = useAutosize(text, 2, 10)
-  const scroll = useStickToBottom<HTMLDivElement>([payload?.messages.length, pending?.items, pending?.user])
+  const input = useAutosize(text, 1, 10)
+  const scroll = useStickToBottom<HTMLDivElement>([payload.messages.length, pending?.items, pending?.user, threadId])
   const elapsed = useElapsed(pending?.startedAt ?? null)
-  const closed = !!payload && payload.session.status !== 'open'
   const meta = useMode()
   const noModel = !!meta && !meta.connected.assistant
   const busy = !!pending
 
-  // 切到别的会话时，正在跑的那一轮留在后台跑完（服务端会入库），这里不再显示
+  // 试玩交过来的片段变成一个引用
+  useEffect(() => {
+    if (props.context) setRefs((r) => [...r.filter((x) => x.key !== 'play'), { key: 'play', label: props.context!, text: props.context! }])
+  }, [props.context])
+  const removeRef = (key: string) => {
+    setRefs((r) => r.filter((x) => x.key !== key))
+    if (key === 'play') props.onClearContext()
+  }
+
+  // 切到别的对话时，正在跑的那一轮留在后台跑完（服务端会入库），这里不再显示
   useEffect(() => {
     const p = pendingRef.current
-    if (p?.sid && payload && payload.session.id !== p.sid) setPending(null)
-  }, [payload?.session.id])
+    if (p && p.tid !== threadId) setPending(null)
+  }, [threadId])
 
-  // 新建剧本对话框留下的起草请求：打开这个会话时自动发出一次。
-  // 等 /meta 回来、且 Agent 已连接再发；没连接就先留着（面板上有「未连接」提示），连上后自动发出
+  // 新建剧本对话框留下的起草请求：等 /meta 回来、且 Agent 已连接再发；没连接就先留着，连上后自动发出
   useEffect(() => {
-    const sid = payload?.session.id
-    if (!sid || busy || !meta || noModel) return
+    if (busy || !meta || noModel) return
     let job: { sid: string; text: string } | null = null
     try {
       job = JSON.parse(sessionStorage.getItem('agentAutoSend') ?? 'null')
     } catch {}
-    if (job?.sid !== sid) return
+    if (job?.sid !== props.sid) return
     sessionStorage.removeItem('agentAutoSend')
-    void send(job.text)
-  }, [payload?.session.id, meta])
+    props.onThread(null)
+    void send(job.text, true)
+  }, [props.sid, meta])
 
   const patchItems = (f: (items: Item[]) => Item[]) => setPending((p) => (p ? { ...p, items: f(p.items) } : p))
-  /** override：程序代发的整条消息（新建作品时「用一句话让 AI 起草」），不加模式前缀 */
-  const send = async (override?: string) => {
+  /** override：程序代发的整条消息（「用一句话让 AI 起草」），不加模式前缀；fresh：发到一段新对话 */
+  const send = async (override?: string, fresh = false) => {
     const body = (override ?? text).trim()
-    if (!body || busy || closed || noModel) return
+    if (!body || busy || noModel) return
     const raw = override ? body : MODE_PREFIX[mode] ? `${MODE_PREFIX[mode]}${body}` : body
-    const context = props.context
+    const sentRefs = override ? [] : refs
+    const context = sentRefs.length ? sentRefs.map((r) => r.text).join('\n') : undefined
     const shown = context ? `【${context}】\n\n${raw}` : raw
+    const tid = fresh ? null : threadId
     const ac = new AbortController()
-    const base = payload?.messages.length ?? 0
+    // 显示用：乐观气泡之前保留几条旧消息（payload 还是上一段对话的话就一条不留）
+    const base = fresh || (payload.thread?.id ?? null) !== tid ? 0 : payload.messages.length
+    /** 服务端收下这条了吗：看对话里有没有这条用户消息（不靠条数，切对话时条数不可靠） */
+    const received = (p: SessionPayload) => p.messages.some((m) => m.role === 'user' && m.content === shown)
     // 发送即清空：输入框和引用都立刻清掉，消息立刻出现在对话里
-    setText('')
-    props.onClearContext()
-    setPending({ user: shown, base, items: [], startedAt: Date.now(), ac, sid: payload?.session.id ?? null })
+    if (!override) {
+      setText('')
+      setRefs([])
+      props.onClearContext()
+    }
+    setMenu(null)
+    setPending({ user: shown, base, items: [], startedAt: Date.now(), ac, tid })
     scroll.pin()
     let given = false
     const giveBack = () => {
       // 服务端没收下这条消息：把文字还回输入框（没在写新内容时）
-      if (given || textRef.current.trim()) return
+      if (given || override || textRef.current.trim()) return
       given = true
       setText(body)
-    }
-    let sid: string
-    try {
-      if (!payload) carryDraft()
-      sid = payload?.session.id ?? (await props.ensureSession(body.slice(0, 14)))
-      setPending((p) => (p ? { ...p, sid } : p))
-    } catch (e) {
-      setPending(null)
-      giveBack()
-      props.onError(e)
-      return
+      setRefs(sentRefs)
     }
     let finalPayload: SessionPayload | null = null
+    let myTid = tid
     try {
-      const r = await fetch(`/api/sessions/${sid}/chat/stream`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: raw, context: context ?? undefined }), signal: ac.signal })
+      const r = await fetch(`/api/sessions/${props.sid}/chat/stream`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: raw, context, thread: tid ?? undefined }),
+        signal: ac.signal,
+      })
       if (!r.ok || !r.body) {
         const j = (await r.json().catch(() => ({}))) as { error?: string }
         throw new Error(j.error ?? `HTTP ${r.status}`)
@@ -149,7 +194,15 @@ export function AgentPanel(props: {
           buf = buf.slice(nl + 1)
           if (!line) continue
           const ev = JSON.parse(line) as StreamEvent
-          if (ev.type === 'text')
+          if (ev.type === 'thread') {
+            myTid = ev.thread.id
+            if (!tid) {
+              // 输入框草稿按对话存：生成中写的下一条要跟着搬到新对话
+              carryDraft()
+              setPending((p) => (p?.ac === ac ? { ...p, tid: ev.thread.id } : p))
+              props.onThreadCreated(ev.thread)
+            }
+          } else if (ev.type === 'text')
             patchItems((items) => {
               const last = items.at(-1)
               return last?.kind === 'text' ? [...items.slice(0, -1), { ...last, text: last.text + ev.delta }] : [...items, { kind: 'text', text: ev.delta }]
@@ -159,7 +212,7 @@ export function AgentPanel(props: {
           else if (ev.type === 'done') finalPayload = ev.payload
           else if (ev.type === 'error') {
             if (ev.payload) finalPayload = ev.payload
-            if (!ev.payload || ev.payload.messages.length <= base) giveBack()
+            if (!ev.payload || !received(ev.payload)) giveBack()
             props.onError(new Error(ev.message))
           }
         }
@@ -168,12 +221,12 @@ export function AgentPanel(props: {
       if (!ac.signal.aborted) props.onError(e)
     }
     try {
-      finalPayload ??= await (await fetch(`/api/sessions/${sid}`)).json()
+      if (myTid) finalPayload ??= await get<SessionPayload>(`/sessions/${props.sid}?thread=${myTid}`)
     } catch {}
     if (finalPayload) {
-      if (finalPayload.messages.length <= base) giveBack()
+      if (!received(finalPayload)) giveBack()
       props.onPayload(finalPayload)
-    }
+    } else giveBack()
     setPending((p) => (p?.ac === ac ? null : p))
   }
   /** 停止：先让服务端中断（它会写一条「已停止」并发 done），继续读流直到结束；服务端没反应才断开连接 */
@@ -181,49 +234,162 @@ export function AgentPanel(props: {
     const p = pendingRef.current
     if (!p) return
     const cut = () => setTimeout(() => p.ac.abort(), 3000)
-    if (p.sid) fetch(`/api/sessions/${p.sid}/stop`, { method: 'POST' }).then(cut, () => p.ac.abort())
+    if (p.tid) fetch(`/api/threads/${p.tid}/stop`, { method: 'POST' }).then(cut, () => p.ac.abort())
     else p.ac.abort()
   }
 
-  const lastUser = [...(payload?.messages ?? [])].reverse().find((m) => m.role === 'user')
-  const msgs = payload ? (pending ? payload.messages.slice(0, pending.base) : payload.messages) : []
+  const newThread = () => {
+    setHistory(false)
+    setRenaming(false)
+    props.onThread(null)
+    requestAnimationFrame(() => input.current?.focus())
+  }
+  const cycleMode = () => setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length])
+
+  // ---------- 菜单：/ 命令、@ 实体 ----------
+  const entities = useMemo(() => {
+    const d = payload.doc
+    const out: { kind: string; id: string; name: string }[] = [{ kind: 'meta', id: 'meta', name: '模组总览' }]
+    for (const k of KINDS) for (const e of d[k] as { id: string; name?: string; title?: string }[]) out.push({ kind: k, id: e.id, name: e.name ?? e.title ?? e.id })
+    // 当前选中的放第一个
+    const sel = props.selected
+    if (sel) out.sort((a, b) => Number(b.id === sel.id && b.kind === sel.kind) - Number(a.id === sel.id && a.kind === sel.kind))
+    return out
+  }, [payload.doc, props.selected])
+  const commands: { id: string; label: string; hint: string; run: () => void }[] = [
+    { id: 'new', label: '/new', hint: '新对话', run: newThread },
+    { id: 'history', label: '/history', hint: '历史对话', run: () => setHistory(true) },
+    { id: 'rename', label: '/rename', hint: '重命名当前对话', run: () => threadId && setRenaming(true) },
+    { id: 'edit', label: '/edit', hint: `模式：直接改 · ${MODE_HINT.edit}`, run: () => setMode('edit') },
+    { id: 'plan', label: '/plan', hint: `模式：先出计划 · ${MODE_HINT.plan}`, run: () => setMode('plan') },
+    { id: 'ask', label: '/ask', hint: `模式：问答 · ${MODE_HINT.ask}`, run: () => setMode('ask') },
+    { id: 'model', label: '/model', hint: '切换 Agent 的模型', run: () => setMenu({ kind: 'model' }) },
+    { id: 'settings', label: '/settings', hint: '模型与服务商设置', run: openSettings },
+  ]
+  const slashItems = menu?.kind === 'slash' ? commands.filter((c) => c.id.startsWith(menu.q.toLowerCase()) || c.hint.includes(menu.q)) : []
+  const mentionItems = menu?.kind === 'mention' ? entities.filter((e) => !menu.q || e.name.includes(menu.q) || e.id.includes(menu.q.toLowerCase())).slice(0, 8) : []
+  const addEntityRef = (e: { kind: string; id: string; name: string }) => {
+    const label = e.name
+    const kindName = e.kind === 'meta' ? '模组总览' : KIND_LABEL[e.kind as keyof typeof KIND_LABEL]
+    setRefs((r) => (r.some((x) => x.key === `${e.kind}/${e.id}`) ? r : [...r, { key: `${e.kind}/${e.id}`, label, text: `引用实体：${kindName}「${label}」（id: ${e.id}）` }]))
+  }
+  /** 根据光标前的文字决定要不要弹 / 或 @ 菜单 */
+  const sniff = (v: string, caret: number) => {
+    const before = v.slice(0, caret)
+    const slash = /^\/(\S*)$/.exec(before)
+    if (slash) return setMenu({ kind: 'slash', q: slash[1], i: 0 })
+    const at = /(^|\s)@(\S*)$/.exec(before)
+    if (at) return setMenu({ kind: 'mention', q: at[2], i: 0 })
+    if (menu?.kind === 'slash' || menu?.kind === 'mention') setMenu(null)
+  }
+  const pick = (i: number) => {
+    if (menu?.kind === 'slash') {
+      const c = slashItems[i]
+      if (!c) return
+      setText('')
+      setMenu(null)
+      c.run()
+    } else if (menu?.kind === 'mention') {
+      const e = mentionItems[i]
+      if (!e) return
+      const el = input.current
+      const caret = el?.selectionStart ?? text.length
+      const before = text.slice(0, caret).replace(/(^|\s)@\S*$/, '$1')
+      setText(before + text.slice(caret))
+      setMenu(null)
+      addEntityRef(e)
+      requestAnimationFrame(() => {
+        el?.focus()
+        el?.setSelectionRange(before.length, before.length)
+      })
+    }
+  }
+  const listLen = menu?.kind === 'slash' ? slashItems.length : menu?.kind === 'mention' ? mentionItems.length : 0
+
+  const lastUser = [...payload.messages].reverse().find((m) => m.role === 'user')
+  const msgs = pending ? payload.messages.slice(0, pending.base) : payload.messages
+  const title = payload.thread?.title ?? '新对话'
 
   return (
     <div
       className="agent"
       onKeyDown={(e) => {
-        // Esc 停止：只在 Agent 面板里生效，输入法组字时的 Esc 不算
-        if (e.key === 'Escape' && busy && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+        // Esc：先关菜单，再停止。输入法组字时的 Esc 不算
+        if (e.key !== 'Escape' || e.nativeEvent.isComposing || e.keyCode === 229) return
+        if (menu || history) {
+          e.preventDefault()
+          setMenu(null)
+          setHistory(false)
+        } else if (busy) {
           e.preventDefault()
           stop()
         }
       }}
     >
       <div className="agent-h">
-        <div className="row" style={{ flexWrap: 'nowrap' }}>
-          <span className="label" style={{ color: 'var(--teal)' }}>
-            Agent
-          </span>
-          <span className="dim" style={{ fontSize: 12, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            提案由你接受后进入编辑中的内容，点「保存」才写进剧本
-          </span>
-        </div>
+        {renaming && payload.thread ? (
+          <RenameBox
+            initial={payload.thread.title}
+            onDone={async (t) => {
+              setRenaming(false)
+              if (!t || t === payload.thread?.title) return
+              try {
+                await patch(`/threads/${payload.thread!.id}`, { title: t })
+                props.onPayload({ ...payload, thread: { ...payload.thread!, title: t } })
+              } catch (e) {
+                props.onError(e)
+              }
+            }}
+          />
+        ) : (
+          <button className="thread-btn" type="button" aria-label="历史对话" aria-expanded={history} onClick={() => setHistory(!history)} onDoubleClick={() => payload.thread && setRenaming(true)} title="历史对话（双击改名）">
+            <span className="t">{title}</span>
+            <Icon name="chevron" />
+          </button>
+        )}
+        <span className="spacer" />
+        <button className="ibtn" type="button" onClick={newThread} aria-label="新对话" title="新对话（/new）">
+          <Icon name="plus" />
+        </button>
+        {history && (
+          <ThreadList
+            sid={props.sid}
+            current={threadId}
+            running={pending?.tid ?? null}
+            onPick={(t) => {
+              setHistory(false)
+              props.onThread(t)
+            }}
+            onNew={newThread}
+            onRenamed={(id, t) => id === threadId && payload.thread && props.onPayload({ ...payload, thread: { ...payload.thread, title: t } })}
+            onDeleted={(id) => id === threadId && props.onThread(null)}
+            onError={props.onError}
+            onClose={() => setHistory(false)}
+          />
+        )}
       </div>
+
       <div className="msgs-wrap">
         <div className="msgs" ref={scroll.ref} aria-live="polite">
           {!msgs.length && !pending && (
-            <div className="empty">
-              <span className="dim">Agent 会先读剧本，再提出修改；每条修改你都可以逐条接受或拒绝。试试：</span>
+            <div className="empty agent-empty">
+              <div className="agent-empty-h">
+                <h3>和 Agent 一起改剧本</h3>
+                <span className="dim">它会先读剧本，再提出修改；每一条你都可以接受或拒绝，点「保存」才写进剧本。</span>
+              </div>
               {['让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影', '加一个 NPC：药铺的孙婆婆，在青石老街', '模组的结局有哪几种？'].map((x) => (
                 <button key={x} className="sugg-chip" type="button" onClick={() => { setText(x); input.current?.focus() }}>
                   {x}
                 </button>
               ))}
+              <span className="mute" style={{ fontSize: 12 }}>
+                输入 <kbd>/</kbd> 查看命令，<kbd>@</kbd> 引用实体，<kbd>Shift</kbd>+<kbd>Tab</kbd> 切换模式
+              </span>
             </div>
           )}
           {msgs.map((m) => {
             const ids = m.changeset_id ? m.changeset_id.split(',') : []
-            const css = payload!.changesets.filter((c) => ids.includes(c.id))
+            const css = payload.changesets.filter((c) => ids.includes(c.id))
             return (
               <div key={m.id} className="turn">
                 {m.role === 'user' ? (
@@ -232,10 +398,10 @@ export function AgentPanel(props: {
                   <>
                     {m.reads.length > 0 && (
                       <div className="reads">
-                        读了
+                        <span>读了</span>
                         {m.reads.map((r) => (
-                          <button key={r} className="chip" type="button" onClick={() => locateAndSelect(payload!, r, props.onSelect)}>
-                            {nameOf(payload!, r)}
+                          <button key={r} className="ref-chip" type="button" onClick={() => locateAndSelect(payload, r, props.onSelect)}>
+                            {nameOf(payload, r)}
                           </button>
                         ))}
                       </div>
@@ -244,7 +410,7 @@ export function AgentPanel(props: {
                       <Markdown text={m.content} />
                     </div>
                     {css.map((c) => (
-                      <ChangesetCard key={c.id} cs={c} onDecide={props.onDecide} disabled={closed} />
+                      <ChangesetCard key={c.id} cs={c} onDecide={props.onDecide} />
                     ))}
                     <div className="msg-acts">
                       <CopyButton text={m.content} />
@@ -270,7 +436,7 @@ export function AgentPanel(props: {
               )}
               <div className="working">
                 <span className="spin" aria-hidden="true" />
-                {pending.items.some((x) => x.kind === 'tool' && !x.done) ? '在读作品' : pending.items.length ? '在写' : '在想'}… <span className="mono mute">{elapsed}</span>
+                {pending.items.some((x) => x.kind === 'tool' && !x.done) ? '在读剧本' : pending.items.length ? '在写' : '在想'}… <span className="mono mute">{elapsed}</span>
                 <span className="mute" style={{ fontSize: 11 }}>
                   · Esc 停止
                 </span>
@@ -280,72 +446,383 @@ export function AgentPanel(props: {
         </div>
         <ScrollToBottom show={!scroll.atBottom} onClick={() => scroll.toBottom(true)} />
       </div>
-      <div className="agent-composer">
-        {props.context && (
-          <div className="row" style={{ fontSize: 12, flexWrap: 'nowrap' }}>
-            <span className="chip teal ctx" title={props.context}>
-              @ {props.context}
-            </span>
-            <button className="btn sm ghost" type="button" onClick={props.onClearContext} aria-label="移除引用">
-              ✕
-            </button>
-          </div>
-        )}
-        {noModel && <NotConnected role="assistant" />}
-        <textarea
-          ref={input}
-          rows={2}
-          value={text}
-          disabled={closed}
-          placeholder={noModel ? '未连接模型' : closed ? '会话已关闭' : busy ? 'Agent 在处理，可以先写下一条…' : coarse ? '告诉 Agent 要改什么…' : '告诉 Agent 要改什么…（Enter 发送 · Shift+Enter 换行 · ↑ 取回上一条）'}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (isSendKey(e, coarse) || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
-              e.preventDefault()
-              send()
-            } else if (e.key === 'ArrowUp' && !text && lastUser) {
-              e.preventDefault()
-              setText(parseUser(lastUser.content).text)
-            }
-          }}
-          aria-label="给 Agent 的消息"
-        />
-        <div className="row" style={{ flexWrap: 'nowrap' }}>
-          <div className="modes" role="group" aria-label="模式">
-            {(['ask', 'plan', 'edit'] as const).map((k) => (
-              <button key={k} className="btn sm ghost" type="button" aria-pressed={mode === k} onClick={() => setMode(k)}>
-                {MODE_LABEL[k]}
+
+      <div className="agent-foot">
+        <div className={`cbox${noModel ? ' off' : ''}`}>
+          {noModel && (
+            <div className="cbox-banner" role="status" data-testid="not-connected-assistant">
+              <span>未连接模型 · Agent 需要一个模型</span>
+              <button className="linkbtn" type="button" onClick={openSettings}>
+                去设置
               </button>
-            ))}
-          </div>
-          <span className="spacer" />
-          {busy ? (
-            <button className="btn stopbtn" type="button" onClick={stop} aria-label="停止">
-              ■ 停止
-            </button>
-          ) : (
-            <button className="btn primary" type="button" disabled={!text.trim() || closed || noModel} onClick={() => send()}>
-              发送
-            </button>
+            </div>
           )}
+          {menu?.kind === 'slash' && slashItems.length > 0 && (
+            <PopMenu label="命令">
+              {slashItems.map((c, i) => (
+                <MenuRow key={c.id} active={i === menu.i} onPick={() => pick(i)} onHover={() => setMenu({ ...menu, i })}>
+                  <span className="mono" style={{ color: 'var(--gold)', minWidth: 72 }}>{c.label}</span>
+                  <span className="dim">{c.hint}</span>
+                </MenuRow>
+              ))}
+            </PopMenu>
+          )}
+          {menu?.kind === 'mention' && (
+            <PopMenu label="引用实体">
+              {mentionItems.length === 0 && <div className="menu-empty">没有匹配的实体</div>}
+              {mentionItems.map((e, i) => (
+                <MenuRow key={`${e.kind}/${e.id}`} active={i === menu.i} onPick={() => pick(i)} onHover={() => setMenu({ ...menu, i })}>
+                  <span>{e.name}</span>
+                  <span className="mute" style={{ fontSize: 12 }}>
+                    {e.kind === 'meta' ? '' : KIND_LABEL[e.kind as keyof typeof KIND_LABEL]}
+                    {props.selected?.id === e.id && props.selected.kind === e.kind ? ' · 当前选中' : ''}
+                  </span>
+                </MenuRow>
+              ))}
+            </PopMenu>
+          )}
+          {menu?.kind === 'model' && <ModelMenu current={meta?.roles.assistant ?? null} onClose={() => setMenu(null)} onError={props.onError} />}
+          {menu?.kind === 'mode' && (
+            <PopMenu label="模式" right>
+              {MODES.map((k) => (
+                <MenuRow key={k} active={k === mode} onPick={() => { setMode(k); setMenu(null) }}>
+                  <span style={{ minWidth: 64 }}>{MODE_LABEL[k]}</span>
+                  <span className="dim" style={{ fontSize: 12 }}>{MODE_HINT[k]}</span>
+                </MenuRow>
+              ))}
+            </PopMenu>
+          )}
+          {refs.length > 0 && (
+            <div className="cbox-refs">
+              {refs.map((r) => (
+                <span key={r.key} className="ref-chip on" title={r.text}>
+                  <span className="at">@</span>
+                  <span className="ref-t">{r.label}</span>
+                  <button type="button" onClick={() => removeRef(r.key)} aria-label={`移除引用 ${r.label}`}>
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <textarea
+            ref={input}
+            rows={1}
+            value={text}
+            placeholder={noModel ? '未连接模型' : busy ? 'Agent 在处理，可以先写下一条…' : '告诉 Agent 要改什么，/ 命令，@ 引用'}
+            onChange={(e) => {
+              setText(e.target.value)
+              sniff(e.target.value, e.target.selectionStart)
+            }}
+            onKeyDown={(e) => {
+              if ((menu?.kind === 'slash' || menu?.kind === 'mention') && listLen > 0) {
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  const d = e.key === 'ArrowDown' ? 1 : -1
+                  setMenu({ ...menu, i: (menu.i + d + listLen) % listLen })
+                  return
+                }
+                if ((e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault()
+                  pick(menu.i)
+                  return
+                }
+              }
+              if (e.key === 'Tab' && e.shiftKey) {
+                e.preventDefault()
+                cycleMode()
+              } else if (isSendKey(e, coarse) || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
+                e.preventDefault()
+                send()
+              } else if (e.key === 'ArrowUp' && !text && lastUser) {
+                e.preventDefault()
+                setText(parseUser(lastUser.content).text)
+              } else if (e.key === 'Backspace' && !text && refs.length && (e.currentTarget.selectionStart ?? 0) === 0) {
+                removeRef(refs[refs.length - 1].key)
+              }
+            }}
+            onBlur={() => setTimeout(() => setMenu((m) => (m?.kind === 'slash' || m?.kind === 'mention' ? null : m)), 150)}
+            aria-label="给 Agent 的消息"
+          />
+          <div className="cbox-bar">
+            <button className="ibtn" type="button" aria-label="引用实体" title="引用实体（@）" onClick={() => setMenu(menu?.kind === 'mention' ? null : { kind: 'mention', q: '', i: 0 })}>
+              <Icon name="plus" />
+            </button>
+            <button className="ibtn" type="button" aria-label="命令" title="命令（/）" onClick={() => setMenu(menu?.kind === 'slash' ? null : { kind: 'slash', q: '', i: 0 })}>
+              <Icon name="slash" />
+            </button>
+            <button className={`pill${noModel ? ' bad' : ''}`} type="button" aria-label="Agent 模型" title="切换 Agent 的模型" onClick={() => (noModel ? openSettings() : setMenu(menu?.kind === 'model' ? null : { kind: 'model' }))}>
+              {noModel ? '未连接' : shortModel(meta?.roles.assistant ?? null)}
+              <Icon name="chevron" />
+            </button>
+            <span className="bar-sep" />
+            <button className="pill ghost" type="button" aria-label={`模式：${MODE_LABEL[mode]}`} title={`${MODE_HINT[mode]}（Shift+Tab 切换）`} onClick={() => setMenu(menu?.kind === 'mode' ? null : { kind: 'mode' })}>
+              <Icon name={mode === 'edit' ? 'bolt' : mode === 'plan' ? 'list' : 'chat'} />
+              {MODE_LABEL[mode]}
+            </button>
+            <span className="spacer" />
+            {busy ? (
+              <button className="sendbtn stop" type="button" onClick={stop} aria-label="停止" title="停止（Esc）">
+                <Icon name="stop" />
+              </button>
+            ) : (
+              <button className="sendbtn" type="button" disabled={!text.trim() || noModel} onClick={() => send()} aria-label="发送" title="发送（Enter）">
+                <Icon name="up" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
   )
 }
 
+// ---------- 历史对话 ----------
+function ThreadList(props: {
+  sid: string
+  current: string | null
+  running: string | null
+  onPick: (tid: string) => void
+  onNew: () => void
+  onRenamed: (id: string, title: string) => void
+  onDeleted: (id: string) => void
+  onError: (e: unknown) => void
+  onClose: () => void
+}) {
+  const [list, setList] = useState<ThreadRow[] | null>(null)
+  const [q, setQ] = useState('')
+  const [editing, setEditing] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<string | null>(null)
+  const ref = useRef<HTMLDivElement>(null)
+  const load = () => get<ThreadRow[]>(`/sessions/${props.sid}/threads`).then(setList, props.onError)
+  useEffect(() => {
+    load()
+  }, [])
+  // 点外面关掉
+  useEffect(() => {
+    const f = (e: MouseEvent) => {
+      const el = ref.current
+      if (el && !el.contains(e.target as Node) && !(e.target as HTMLElement).closest('.thread-btn')) props.onClose()
+    }
+    document.addEventListener('mousedown', f)
+    return () => document.removeEventListener('mousedown', f)
+  }, [])
+  const shown = (list ?? []).filter((t) => !q || t.title.includes(q) || t.preview.includes(q))
+  return (
+    <div className="threads" ref={ref} role="dialog" aria-label="历史对话">
+      <div className="threads-h">
+        <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索对话" aria-label="搜索对话" />
+        <button className="btn sm" type="button" onClick={props.onNew}>
+          新对话
+        </button>
+      </div>
+      <div className="threads-list">
+        {list && shown.length === 0 && <div className="menu-empty">{q ? '没有匹配的对话' : '还没有对话'}</div>}
+        {shown.map((t) => (
+          <div key={t.id} className={`thread-row${t.id === props.current ? ' on' : ''}`}>
+            {editing === t.id ? (
+              <RenameBox
+                initial={t.title}
+                onDone={async (title) => {
+                  setEditing(null)
+                  if (!title || title === t.title) return
+                  try {
+                    await patch(`/threads/${t.id}`, { title })
+                    props.onRenamed(t.id, title)
+                    load()
+                  } catch (e) {
+                    props.onError(e)
+                  }
+                }}
+              />
+            ) : (
+              <button className="thread-main" type="button" onClick={() => props.onPick(t.id)}>
+                <span className="thread-t">
+                  {t.id === props.running && <span className="spin" aria-label="进行中" />}
+                  {t.title}
+                </span>
+                <span className="thread-sub">
+                  {ago(t.updated_at)} · {t.count} 条{t.preview ? ` · ${t.preview}` : ''}
+                </span>
+              </button>
+            )}
+            {editing !== t.id && (
+              <span className="thread-acts">
+                <button className="ibtn sm" type="button" aria-label={`重命名 ${t.title}`} title="重命名" onClick={() => setEditing(t.id)}>
+                  <Icon name="pen" />
+                </button>
+                {confirm === t.id ? (
+                  <button
+                    className="btn sm danger"
+                    type="button"
+                    autoFocus
+                    onBlur={() => setConfirm(null)}
+                    onClick={async () => {
+                      try {
+                        await del(`/threads/${t.id}`)
+                        props.onDeleted(t.id)
+                        setConfirm(null)
+                        load()
+                      } catch (e) {
+                        props.onError(e)
+                      }
+                    }}
+                  >
+                    删除
+                  </button>
+                ) : (
+                  <button className="ibtn sm" type="button" aria-label={`删除 ${t.title}`} title="删除（已接受的修改不受影响）" onClick={() => setConfirm(t.id)}>
+                    <Icon name="trash" />
+                  </button>
+                )}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function RenameBox({ initial, onDone }: { initial: string; onDone: (t: string) => void }) {
+  const [v, setV] = useState(initial)
+  const done = useRef(false)
+  const finish = (t: string) => {
+    if (done.current) return
+    done.current = true
+    onDone(t.trim())
+  }
+  return (
+    <input
+      className="rename"
+      autoFocus
+      value={v}
+      maxLength={60}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setV(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) finish(v)
+        if (e.key === 'Escape') {
+          e.stopPropagation()
+          finish(initial)
+        }
+      }}
+      onBlur={() => finish(v)}
+      aria-label="对话标题"
+    />
+  )
+}
+
+const ago = (iso: string) => {
+  const s = (Date.now() - new Date(iso).getTime()) / 1000
+  if (s < 60) return '刚刚'
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`
+  if (s < 86400 * 7) return `${Math.floor(s / 86400)} 天前`
+  return iso.slice(0, 10)
+}
+
+// ---------- 输入框上方的弹出菜单 ----------
+function PopMenu({ label, right, children }: { label: string; right?: boolean; children: ReactNode }) {
+  return (
+    <div className={`popmenu${right ? ' right' : ''}`} role="listbox" aria-label={label} onMouseDown={(e) => e.preventDefault()}>
+      <div className="popmenu-h">{label}</div>
+      {children}
+    </div>
+  )
+}
+function MenuRow({ active, onPick, onHover, children }: { active: boolean; onPick: () => void; onHover?: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (active) ref.current?.scrollIntoView({ block: 'nearest' })
+  }, [active])
+  return (
+    <button ref={ref} className={`menu-row${active ? ' on' : ''}`} type="button" role="option" aria-selected={active} onClick={onPick} onMouseEnter={onHover}>
+      {children}
+    </button>
+  )
+}
+
+/** 模型菜单：列出各服务商已知的模型，点一下就设成 Agent 的模型 */
+function ModelMenu({ current, onClose, onError }: { current: string | null; onClose: () => void; onError: (e: unknown) => void }) {
+  const [providers, setProviders] = useState<Provider[] | null>(null)
+  useEffect(() => {
+    get<{ providers: Provider[] }>('/settings').then((s) => setProviders(s.providers), onError)
+  }, [])
+  const choose = async (ref: string) => {
+    try {
+      await put('/settings/roles', { assistant: ref })
+      modelsChanged()
+      onClose()
+    } catch (e) {
+      onError(e)
+    }
+  }
+  return (
+    <PopMenu label="Agent 的模型">
+      {!providers && <div className="menu-empty">加载中…</div>}
+      {providers?.length === 0 && <div className="menu-empty">还没有服务商</div>}
+      {providers?.map((p) => (
+        <div key={p.id}>
+          <div className="menu-group">{p.name}</div>
+          {p.models.length === 0 && <div className="menu-empty">没有已知模型，在设置里填写</div>}
+          {p.models.map((m) => {
+            const ref = `${p.id}:${m}`
+            return (
+              <MenuRow key={ref} active={ref === current} onPick={() => choose(ref)}>
+                <span>{m}</span>
+                {ref === current && <span style={{ color: 'var(--teal)' }}>✓</span>}
+              </MenuRow>
+            )
+          })}
+        </div>
+      ))}
+      <button className="menu-row foot" type="button" onClick={() => { onClose(); openSettings() }}>
+        模型与服务商设置…
+      </button>
+    </PopMenu>
+  )
+}
+
+function Icon({ name }: { name: 'plus' | 'slash' | 'chevron' | 'up' | 'stop' | 'bolt' | 'list' | 'chat' | 'pen' | 'trash' }) {
+  const p = { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true }
+  switch (name) {
+    case 'plus':
+      return <svg {...p}><path d="M12 5v14M5 12h14" /></svg>
+    case 'slash':
+      return <svg {...p}><rect x="3" y="3" width="18" height="18" rx="4" /><path d="M15 7l-6 10" /></svg>
+    case 'chevron':
+      return <svg {...p} width={12} height={12}><path d="M6 9l6 6 6-6" /></svg>
+    case 'up':
+      return <svg {...p}><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+    case 'stop':
+      return <svg {...p}><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" /></svg>
+    case 'bolt':
+      return <svg {...p} width={14} height={14}><path d="M13 2L4 14h7l-1 8 9-12h-7z" /></svg>
+    case 'list':
+      return <svg {...p} width={14} height={14}><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" /></svg>
+    case 'chat':
+      return <svg {...p} width={14} height={14}><path d="M21 12a8 8 0 01-11.6 7.1L4 20l1-4.6A8 8 0 1121 12z" /></svg>
+    case 'pen':
+      return <svg {...p} width={14} height={14}><path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z" /></svg>
+    case 'trash':
+      return <svg {...p} width={14} height={14}><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" /></svg>
+  }
+}
+
 function UserBubble({ raw }: { raw: string }) {
   const u = parseUser(raw)
   return (
     <div className="msg user" data-testid="agent-user">
-      {(u.context || u.mode) && (
-        <div className="row" style={{ gap: 6, marginBottom: 4 }}>
-          {u.mode && <span className="chip">{MODE_LABEL[u.mode]}</span>}
-          {u.context && (
-            <span className="chip teal ctx" title={u.context}>
-              @ {u.context}
+      {(u.refs.length > 0 || u.mode) && (
+        <div className="row" style={{ gap: 6, marginBottom: 6 }}>
+          {u.mode && <span className="ref-chip">{MODE_LABEL[u.mode]}</span>}
+          {u.refs.map((r) => (
+            <span key={r} className="ref-chip on" title={r}>
+              <span className="at">@</span>
+              <span className="ref-t">{refLabel(r)}</span>
             </span>
-          )}
+          ))}
         </div>
       )}
       {u.text}
@@ -354,13 +831,11 @@ function UserBubble({ raw }: { raw: string }) {
 }
 
 const TOOL_LABEL: Record<string, string> = { read_entity: '读取', list_entities: '列出', search: '搜索', propose_changes: '提出修改' }
-function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPayload | null }) {
+function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPayload }) {
   const inp = (it.input ?? {}) as Record<string, unknown>
   const what =
     it.name === 'read_entity'
-      ? p
-        ? nameOf(p, String(inp.id))
-        : String(inp.id)
+      ? nameOf(p, String(inp.id))
       : it.name === 'list_entities'
         ? inp.kind
           ? KIND_LABEL[inp.kind as keyof typeof KIND_LABEL]
@@ -381,7 +856,7 @@ function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPa
 
 function nameOf(p: SessionPayload, id: string) {
   if (id === 'meta') return '模组总览'
-  for (const k of ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators'] as const) {
+  for (const k of KINDS) {
     const e = (p.doc[k] as { id: string; name?: string; title?: string }[]).find((x) => x.id === id)
     if (e) return e.name ?? e.title ?? id
   }
@@ -389,10 +864,10 @@ function nameOf(p: SessionPayload, id: string) {
 }
 function locateAndSelect(p: SessionPayload, id: string, onSelect: (k: string, id: string) => void) {
   if (id === 'meta') return onSelect('meta', 'meta')
-  for (const k of ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators'] as const) if ((p.doc[k] as { id: string }[]).some((x) => x.id === id)) return onSelect(k, id)
+  for (const k of KINDS) if ((p.doc[k] as { id: string }[]).some((x) => x.id === id)) return onSelect(k, id)
 }
 
-function ChangesetCard({ cs, onDecide, disabled }: { cs: Changeset; onDecide: (cs: Changeset, accept: number[]) => Promise<void>; disabled: boolean }) {
+function ChangesetCard({ cs, onDecide }: { cs: Changeset; onDecide: (cs: Changeset, accept: number[]) => Promise<void> }) {
   const [picked, setPicked] = useState<number[]>(() => cs.changes.map((_, i) => i))
   const [busy, setBusy] = useState(false)
   const pending = cs.status === 'pending'
@@ -436,7 +911,6 @@ function ChangesetCard({ cs, onDecide, disabled }: { cs: Changeset; onDecide: (c
                   type="checkbox"
                   style={{ width: 'auto' }}
                   checked={picked.includes(i)}
-                  disabled={disabled}
                   onChange={(e) => setPicked(e.target.checked ? [...picked, i] : picked.filter((x) => x !== i))}
                   aria-label={`选择第 ${i + 1} 项`}
                 />
@@ -457,7 +931,7 @@ function ChangesetCard({ cs, onDecide, disabled }: { cs: Changeset; onDecide: (c
           </div>
         )
       })}
-      {pending && !disabled && (
+      {pending && (
         <div className="cs-item">
           <div className="row">
             <button className="btn primary sm" type="button" onClick={() => decide(cs.changes.map((_, i) => i))}>

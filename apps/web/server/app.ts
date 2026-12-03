@@ -8,7 +8,7 @@ import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
 import { Hono } from 'hono'
 import { z } from 'zod'
 
-import { Conflict, type Db, ImportError, NotFound } from './db'
+import { Conflict, type Db, ImportError, NotFound, threadTitle } from './db'
 import { eventParts, legacyParts, type Part, type PlayMessage, replaceText, timelineParts } from './parts'
 
 type KpFactory = (get: () => GameState, player: string | null) => ChatModel
@@ -193,7 +193,11 @@ export function createApp(opts: AppOptions) {
   api.get('/works/:id/references/:eid', (c) => c.json(references(db.versionDoc(c.req.param('id'), db.work(c.req.param('id')).head), c.req.param('eid'))))
 
   // ---------- 会话 ----------
-  const sessionPayload = (sid: string) => {
+  /**
+   * thread：只带这段对话的消息。undefined = 全部消息（脚本、测试用）；null = 新对话（空）。
+   * 编辑器的所有写接口都带 ?thread=，返回的 payload 才不会把别的对话的消息混进来。
+   */
+  const sessionPayload = (sid: string, thread?: string | null) => {
     const s = db.session(sid)
     const w = db.work(s.work_id)
     const doc = db.sessionDoc(s)
@@ -203,48 +207,84 @@ export function createApp(opts: AppOptions) {
       doc,
       issues: validate(doc),
       draftDiff: diffDocs(db.versionDoc(s.work_id, s.base_version), doc),
-      messages: db.messages(sid),
+      messages: db.messages(sid, thread),
       changesets: db.changesets(sid),
+      thread: thread ? db.thread(thread) : null,
     }
+  }
+  const threadQ = (c: { req: { query: (k: string) => string | undefined } }) => {
+    const t = c.req.query('thread')
+    return t === undefined ? undefined : t === '' || t === 'new' ? null : t
   }
   api.post('/works/:id/sessions', async (c) => {
     const body = z.object({ title: z.string().min(1).default('新会话') }).parse(await c.req.json().catch(() => ({})))
     return c.json({ id: db.createSession(c.req.param('id'), body.title) })
   })
-  api.get('/sessions/:sid', (c) => c.json(sessionPayload(c.req.param('sid'))))
+  api.get('/sessions/:sid', (c) => c.json(sessionPayload(c.req.param('sid'), threadQ(c))))
   api.post('/sessions/:sid/edit', async (c) => {
     const body = z.object({ changes: z.array(Change).min(1) }).parse(await c.req.json())
     db.editDraft(c.req.param('sid'), body.changes)
-    return c.json(sessionPayload(c.req.param('sid')))
+    return c.json(sessionPayload(c.req.param('sid'), threadQ(c)))
   })
-  /** 同一会话同一时间只跑一轮助手；停止接口用它中断 */
+  // ---------- 对话（同一个草稿里的多段 Agent 对话） ----------
+  api.get('/sessions/:sid/threads', (c) => c.json(db.threads(c.req.param('sid'))))
+  api.patch('/threads/:tid', async (c) => {
+    const body = z.object({ title: z.string().trim().min(1).max(60) }).parse(await c.req.json())
+    db.thread(c.req.param('tid'))
+    db.renameThread(c.req.param('tid'), body.title)
+    return c.json({ ok: true })
+  })
+  api.delete('/threads/:tid', (c) => {
+    const tid = c.req.param('tid')
+    if (agentRuns.has(tid)) throw new Conflict('这段对话里 Agent 还在处理，先停止')
+    db.deleteThread(tid)
+    return c.json({ ok: true })
+  })
+  api.post('/threads/:tid/stop', (c) => {
+    agentRuns.get(c.req.param('tid'))?.abort()
+    return c.json({ ok: true })
+  })
+
+  /** 同一段对话同一时间只跑一轮助手（key = 对话 id）；停止接口用它中断 */
   const agentRuns = new Map<string, AbortController>()
-  const ChatBody = z.object({ text: z.string().min(1), context: z.string().optional() })
+  /** Agent 用哪个模型：测试注入的，或设置里选的；没选就抛 NoModel（503） */
+  const resolveAssistantOrThrow = (doc: () => WorldDoc = () => { throw new Error('no doc') }): { ref: string; model: ChatModel } => {
+    const inj = opts.assistantModel
+    if (inj) return typeof inj === 'function' ? { ref: 'test:assistant', model: inj(doc) } : { ref: inj.name, model: inj }
+    try {
+      return resolve('assistant')
+    } catch (e) {
+      if (e instanceof NoModel) throw e
+      throw new ModelError(modelFailure(roles().assistant ?? '?', e))
+    }
+  }
+  /** thread 不传：新开一段对话，标题取这条消息 */
+  const ChatBody = z.object({ text: z.string().min(1), context: z.string().optional(), thread: z.string().optional() })
+  /** 这轮用哪段对话：给了就校验归属；没给就新建 */
+  const threadFor = (sid: string, body: z.infer<typeof ChatBody>) => {
+    if (body.thread) {
+      const t = db.thread(body.thread)
+      if (t.session_id !== sid) throw new Conflict('这段对话不属于这个剧本')
+      return t.id
+    }
+    return db.createThread(sid, threadTitle(body.text))
+  }
   /**
    * 跑一轮创作助手。用户消息先入库；无论成功、失败还是被停止，都写一条助手消息，保持「用户 → 助手」交替。
    * on：流式回调（文字片段、工具开始/结束）
    */
-  async function assistantTurn(sid: string, body: z.infer<typeof ChatBody>, on: AgentHandlers = {}, signal?: AbortSignal) {
+  async function assistantTurn(sid: string, tid: string, body: z.infer<typeof ChatBody>, on: AgentHandlers = {}, signal?: AbortSignal) {
     const s = db.session(sid)
     if (s.status !== 'open') throw new Conflict('会话已关闭')
-    if (agentRuns.has(sid)) throw new Conflict('Agent 还在处理上一条消息')
-    let assistant: { ref: string; model: ChatModel }
-    const inj = opts.assistantModel
-    if (inj) assistant = typeof inj === 'function' ? { ref: 'test:assistant', model: inj(() => db.sessionDoc(db.session(sid))) } : { ref: inj.name, model: inj }
-    else
-      try {
-        assistant = resolve('assistant')
-      } catch (e) {
-        if (e instanceof NoModel) throw e
-        throw new ModelError(modelFailure(roles().assistant ?? '?', e))
-      }
+    if (agentRuns.has(tid)) throw new Conflict('Agent 还在处理上一条消息')
+    const assistant = resolveAssistantOrThrow(() => db.sessionDoc(db.session(sid)))
     const ac = new AbortController()
-    agentRuns.set(sid, ac)
+    agentRuns.set(tid, ac)
     const sig = signal ? AbortSignal.any([ac.signal, signal]) : ac.signal
     try {
       const userText = body.context ? `【${body.context}】\n\n${body.text}` : body.text
-      db.addMessage(sid, 'user', userText)
-      const recent = db.messages(sid).slice(-12)
+      db.addMessage(sid, 'user', userText, [], null, tid)
+      const recent = db.messages(sid, tid).slice(-12)
       // 历史必须从用户消息开始
       while (recent.length && recent[0].role !== 'user') recent.shift()
       const history = recent.map((m) => (m.role === 'user' ? { role: 'user' as const, text: m.content } : { role: 'assistant' as const, text: m.content, toolCalls: [] }))
@@ -281,18 +321,22 @@ export function createApp(opts: AppOptions) {
       }).catch((e: unknown) => (sig.aborted ? ({ stopped: true } as const) : ({ failed: modelFailure(assistant.ref, e) } as const)))
       const cs = proposed.length ? proposed.join(',') : null
       // 失败、被停止也记成一条助手消息：用户能在对话里看到原因
-      if ('stopped' in trace) db.addMessage(sid, 'assistant', `${partial.trim() ? `${partial.trim()}\n\n` : ''}（已停止）`, [...reads], cs)
-      else if ('failed' in trace) db.addMessage(sid, 'assistant', trace.failed, [...reads], cs)
-      else db.addMessage(sid, 'assistant', trace.finalText || '（没有回复）', [...reads], cs)
+      if ('stopped' in trace) db.addMessage(sid, 'assistant', `${partial.trim() ? `${partial.trim()}\n\n` : ''}（已停止）`, [...reads], cs, tid)
+      else if ('failed' in trace) db.addMessage(sid, 'assistant', trace.failed, [...reads], cs, tid)
+      else db.addMessage(sid, 'assistant', trace.finalText || '（没有回复）', [...reads], cs, tid)
     } finally {
-      if (agentRuns.get(sid) === ac) agentRuns.delete(sid)
+      if (agentRuns.get(tid) === ac) agentRuns.delete(tid)
     }
   }
   /** 不流式（脚本和测试用） */
   api.post('/sessions/:sid/chat', async (c) => {
     const sid = c.req.param('sid')
-    await assistantTurn(sid, ChatBody.parse(await c.req.json()))
-    return c.json(sessionPayload(sid))
+    const body = ChatBody.parse(await c.req.json())
+    // 先确认模型可用，免得没连接时白建一段空对话
+    resolveAssistantOrThrow()
+    const tid = threadFor(sid, body)
+    await assistantTurn(sid, tid, body)
+    return c.json(sessionPayload(sid, threadQ(c) === undefined && !body.thread ? undefined : tid))
   })
   /**
    * 流式：每行一个 JSON 事件（NDJSON）。
@@ -303,7 +347,9 @@ export function createApp(opts: AppOptions) {
     const body = ChatBody.parse(await c.req.json())
     const s = db.session(sid)
     if (s.status !== 'open') throw new Conflict('会话已关闭')
-    if (agentRuns.has(sid)) throw new Conflict('Agent 还在处理上一条消息')
+    if (body.thread && agentRuns.has(body.thread)) throw new Conflict('Agent 还在处理上一条消息')
+    resolveAssistantOrThrow()
+    const tid = threadFor(sid, body)
     const enc = new TextEncoder()
     const stream = new ReadableStream<Uint8Array>({
       start: async (ctl) => {
@@ -316,9 +362,11 @@ export function createApp(opts: AppOptions) {
             open = false
           }
         }
+        send({ type: 'thread', thread: db.thread(tid) })
         try {
           await assistantTurn(
             sid,
+            tid,
             body,
             {
               step: () => send({ type: 'step' }),
@@ -328,9 +376,9 @@ export function createApp(opts: AppOptions) {
             },
             c.req.raw.signal,
           )
-          send({ type: 'done', payload: sessionPayload(sid) })
+          send({ type: 'done', payload: sessionPayload(sid, tid) })
         } catch (e) {
-          send({ type: 'error', message: e instanceof Error ? e.message : String(e), payload: sessionPayload(sid) })
+          send({ type: 'error', message: e instanceof Error ? e.message : String(e), payload: sessionPayload(sid, tid) })
         } finally {
           open = false
           try {
@@ -341,14 +389,15 @@ export function createApp(opts: AppOptions) {
     })
     return new Response(stream, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' } })
   })
+  /** 停止这个剧本里所有在跑的对话 */
   api.post('/sessions/:sid/stop', (c) => {
-    agentRuns.get(c.req.param('sid'))?.abort()
+    for (const t of db.threads(c.req.param('sid'))) agentRuns.get(t.id)?.abort()
     return c.json({ ok: true })
   })
   api.post('/changesets/:cid/decide', async (c) => {
     const body = z.object({ accept: z.array(z.number().int()), session: z.string() }).parse(await c.req.json())
     db.decide(c.req.param('cid'), body.accept)
-    return c.json(sessionPayload(body.session))
+    return c.json(sessionPayload(body.session, threadQ(c)))
   })
   api.post('/sessions/:sid/merge-preview', async (c) => {
     const body = z.object({ resolutions: z.record(z.string(), z.enum(['ours', 'theirs'])).default({}), mode: z.enum(['merge', 'rebase']).default('merge') }).parse(await c.req.json().catch(() => ({})))
@@ -363,7 +412,7 @@ export function createApp(opts: AppOptions) {
   api.post('/sessions/:sid/rebase', async (c) => {
     const body = z.object({ resolutions: z.record(z.string(), z.enum(['ours', 'theirs'])).default({}) }).parse(await c.req.json().catch(() => ({})))
     db.rebase(c.req.param('sid'), body.resolutions)
-    return c.json(sessionPayload(c.req.param('sid')))
+    return c.json(sessionPayload(c.req.param('sid'), threadQ(c)))
   })
   // 编辑器：每个剧本一个工作区（常开的草稿会话）；保存 = 生成新版本，工作区接着用
   api.get('/works/:id/workspace', (c) => c.json({ id: db.workspace(c.req.param('id')) }))
@@ -371,11 +420,11 @@ export function createApp(opts: AppOptions) {
     const body = z.object({ resolutions: z.record(z.string(), z.enum(['ours', 'theirs'])).default({}), message: z.string().max(200).optional() }).parse(await c.req.json().catch(() => ({})))
     const sid = c.req.param('sid')
     const version = db.saveDraft(sid, body.resolutions, body.message?.trim() || '保存')
-    return c.json({ version, payload: sessionPayload(sid) })
+    return c.json({ version, payload: sessionPayload(sid, threadQ(c)) })
   })
   api.post('/sessions/:sid/revert', (c) => {
     db.revert(c.req.param('sid'))
-    return c.json(sessionPayload(c.req.param('sid')))
+    return c.json(sessionPayload(c.req.param('sid'), threadQ(c)))
   })
   api.post('/sessions/:sid/discard', (c) => {
     db.discard(c.req.param('sid'))

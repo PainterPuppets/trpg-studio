@@ -56,6 +56,22 @@ export class ImportError extends Error {
 }
 
 const now = () => new Date().toISOString()
+/** 对话标题：取第一条消息，去掉引用和模式前缀 */
+export function threadTitle(raw: string) {
+  const t = raw
+    .replace(/^【[\s\S]*?】\n\n/, '')
+    .replace(/^（[^）]{0,30}）/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return (t.length > 24 ? `${t.slice(0, 24)}…` : t) || '新对话'
+}
+export interface ThreadRow {
+  id: string
+  session_id: string
+  title: string
+  created_at: string
+  updated_at: string
+}
 const newId = (prefix: string) => `${prefix}_${crypto.randomUUID().slice(0, 8)}`
 
 export type Db = ReturnType<typeof openDb>
@@ -107,6 +123,20 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
   // 版本的存盘形式是文件夹（路径 → 文本）；doc 是从它解析出来的缓存。旧版本没有 files，用时现生成
   const vcols = new Set((db.prepare('PRAGMA table_info(versions)').all() as { name: string }[]).map((c) => c.name))
   if (!vcols.has('files')) db.exec('ALTER TABLE versions ADD COLUMN files TEXT')
+  // 对话：同一个工作区（草稿）里可以有多段和 Agent 的对话，像 Claude Code 里同一个仓库开多个会话
+  db.exec(`CREATE TABLE IF NOT EXISTS threads (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), title TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0
+  )`)
+  const mcols = new Set((db.prepare('PRAGMA table_info(messages)').all() as { name: string }[]).map((c) => c.name))
+  if (!mcols.has('thread_id')) db.exec('ALTER TABLE messages ADD COLUMN thread_id TEXT')
+  // 旧数据：每个会话已有的消息归成一段对话
+  for (const r of db.prepare('SELECT session_id, MIN(created_at) AS first, MAX(created_at) AS last FROM messages WHERE thread_id IS NULL GROUP BY session_id').all() as { session_id: string; first: string; last: string }[]) {
+    const tid = newId('t')
+    const firstUser = db.prepare("SELECT content FROM messages WHERE session_id = ? AND thread_id IS NULL AND role = 'user' ORDER BY id LIMIT 1").get(r.session_id) as { content: string } | undefined
+    db.prepare('INSERT INTO threads (id, session_id, title, created_at, updated_at) VALUES (?,?,?,?,?)').run(tid, r.session_id, threadTitle(firstUser?.content ?? '之前的对话'), r.first, r.last)
+    db.prepare('UPDATE messages SET thread_id = ? WHERE session_id = ? AND thread_id IS NULL').run(tid, r.session_id)
+  }
   // 被重新生成或回退掉的回合不删，挪到这里
   db.exec(`CREATE TABLE IF NOT EXISTS turns_archive (
     save_id TEXT NOT NULL, idx INTEGER NOT NULL, player TEXT, input TEXT NOT NULL, narration TEXT NOT NULL,
@@ -266,13 +296,47 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
         run('UPDATE sessions SET draft = ?, edits = edits + 1, updated_at = ? WHERE id = ?', JSON.stringify(next), now(), sid)
       })
     },
-    messages: (sid: string) =>
-      all<{ id: number; role: string; content: string; reads: string | null; changeset_id: string | null; created_at: string }>('SELECT * FROM messages WHERE session_id = ? ORDER BY id', sid).map((m) => ({
+    /** thread 不传 = 这个会话的全部消息；传 null = 新对话（还没有消息） */
+    messages: (sid: string, thread?: string | null) =>
+      (thread === null
+        ? []
+        : thread === undefined
+          ? all<{ id: number; role: string; content: string; reads: string | null; changeset_id: string | null; thread_id: string | null; created_at: string }>('SELECT * FROM messages WHERE session_id = ? ORDER BY id', sid)
+          : all<{ id: number; role: string; content: string; reads: string | null; changeset_id: string | null; thread_id: string | null; created_at: string }>('SELECT * FROM messages WHERE session_id = ? AND thread_id = ? ORDER BY id', sid, thread)
+      ).map((m) => ({
         ...m,
         reads: m.reads ? (JSON.parse(m.reads) as string[]) : [],
       })),
-    addMessage(sid: string, role: 'user' | 'assistant', content: string, reads: string[] = [], changesetId: string | null = null) {
-      run('INSERT INTO messages (session_id, role, content, reads, changeset_id, created_at) VALUES (?,?,?,?,?,?)', sid, role, content, JSON.stringify(reads), changesetId, now())
+    addMessage(sid: string, role: 'user' | 'assistant', content: string, reads: string[] = [], changesetId: string | null = null, thread: string | null = null) {
+      run('INSERT INTO messages (session_id, role, content, reads, changeset_id, thread_id, created_at) VALUES (?,?,?,?,?,?,?)', sid, role, content, JSON.stringify(reads), changesetId, thread, now())
+      if (thread) run('UPDATE threads SET updated_at = ? WHERE id = ?', now(), thread)
+    },
+    // ---------- 对话 ----------
+    createThread(sid: string, title: string) {
+      session(sid)
+      const id = newId('t')
+      run('INSERT INTO threads (id, session_id, title, created_at, updated_at) VALUES (?,?,?,?,?)', id, sid, title, now(), now())
+      return id
+    },
+    thread(tid: string) {
+      const t = one<ThreadRow & { deleted: number }>('SELECT * FROM threads WHERE id = ?', tid)
+      if (!t || t.deleted) throw new NotFound(`对话 ${tid} 不存在`)
+      return t
+    },
+    /** 对话列表：最近用过的在前；带消息数和最后一条的预览 */
+    threads: (sid: string) =>
+      all<ThreadRow & { count: number; last: string | null }>(
+        `SELECT t.*, (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id) AS count,
+           (SELECT content FROM messages m WHERE m.thread_id = t.id ORDER BY id DESC LIMIT 1) AS last
+         FROM threads t WHERE t.session_id = ? AND t.deleted = 0 ORDER BY t.updated_at DESC`,
+        sid,
+      ).map(({ last, ...t }) => ({ ...t, preview: last ? last.replace(/^【[\s\S]*?】\n\n/, '').replace(/\s+/g, ' ').slice(0, 60) : '' })),
+    renameThread(tid: string, title: string) {
+      run('UPDATE threads SET title = ? WHERE id = ? AND deleted = 0', title, tid)
+    },
+    /** 删除对话：只是隐藏；它提过的修改如果已经接受，照样留在草稿里 */
+    deleteThread(tid: string) {
+      run('UPDATE threads SET deleted = 1 WHERE id = ?', tid)
     },
     addChangeset(sid: string, summary: string, changes: Change[], diff: EntityDiff[]) {
       const id = newId('cs')

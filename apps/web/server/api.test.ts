@@ -29,6 +29,34 @@ beforeAll(async () => {
   work = (await req('GET', '/works')).json[0].id
 })
 
+describe('对话：同一个草稿里的多段 Agent 对话', () => {
+  it('不带 thread 发消息会新开对话；带 thread 接着聊；列表、只看一段、改名、删除', async () => {
+    const w = (await req('POST', '/works', { starter: 'demo' })).json.id
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    const a = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '（只回答问题，不要提出修改）葛老四是谁？' })).json
+    expect(a.thread.title).toBe('葛老四是谁？')
+    expect(a.messages).toHaveLength(2)
+    const b = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '加一个 NPC：药铺的孙婆婆，在青石老街' })).json
+    expect(b.thread.id).not.toBe(a.thread.id)
+    // 接着第一段聊：历史只有第一段的
+    const a2 = (await req('POST', `/sessions/${sid}/chat`, { text: '（只回答问题，不要提出修改）他住哪？', thread: a.thread.id })).json
+    expect(a2.messages).toHaveLength(4)
+    expect(a2.messages.every((m: any) => m.thread_id === a.thread.id)).toBe(true)
+    // 列表：最近用过的在前
+    const list = (await req('GET', `/sessions/${sid}/threads`)).json
+    expect(list.map((t: any) => t.id)).toEqual([a.thread.id, b.thread.id])
+    expect(list[0]).toMatchObject({ count: 4 })
+    // 别的接口带 ?thread= 也只返回这一段
+    expect((await req('GET', `/sessions/${sid}?thread=${b.thread.id}`)).json.messages).toHaveLength(2)
+    expect((await req('GET', `/sessions/${sid}?thread=new`)).json.messages).toEqual([])
+    await req('PATCH', `/threads/${a.thread.id}`, { title: '问葛老四' })
+    expect((await req('GET', `/sessions/${sid}/threads`)).json[0].title).toBe('问葛老四')
+    await req('DELETE', `/threads/${b.thread.id}`)
+    expect((await req('GET', `/sessions/${sid}/threads`)).json).toHaveLength(1)
+    expect((await req('GET', `/sessions/${sid}?thread=${b.thread.id}`)).status).toBe(404)
+  })
+})
+
 describe('编辑器的保存流程：工作区 → 保存 → 新版本', () => {
   it('工作区复用同一个会话；保存生成新版本，会话保持打开、对话保留；放弃修改回到已保存版本', async () => {
     const w = (await req('POST', '/works', { starter: 'demo' })).json.id
@@ -283,8 +311,10 @@ describe('创作助手流式', () => {
     }
     expect(events.some((e) => e.type === 'text' && e.delta === '先看看船工。')).toBe(true)
     expect(events.find((e) => e.type === 'tool' && e.phase === 'start')).toMatchObject({ name: 'read_entity' })
-    // 进行中再发会被拒绝
-    expect((await call('POST', `/sessions/${sid}/chat`, { text: '再来' })).status).toBe(409)
+    // 第一个事件告诉前端这轮落在哪段对话（没传 thread = 新开一段，标题取消息）
+    expect(events[0]).toMatchObject({ type: 'thread', thread: { title: '改一下船工' } })
+    // 同一段对话进行中再发会被拒绝
+    expect((await call('POST', `/sessions/${sid}/chat`, { text: '再来', thread: events[0].thread.id })).status).toBe(409)
     await call('POST', `/sessions/${sid}/stop`)
     for (;;) {
       const { value, done } = await reader.read()

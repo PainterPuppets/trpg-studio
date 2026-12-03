@@ -14,6 +14,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const get = <T>(p: string) => call<T>('GET', p)
 export const post = <T>(p: string, b: unknown = {}) => call<T>('POST', p, b)
 export const patch = <T>(p: string, b: unknown = {}) => call<T>('PATCH', p, b)
+export const put = <T>(p: string, b: unknown = {}) => call<T>('PUT', p, b)
+export const del = <T>(p: string) => call<T>('DELETE', p)
 
 export interface SessionInfo {
   id: string
@@ -45,8 +47,20 @@ export interface SessionPayload {
   doc: WorldDoc
   issues: Issue[]
   draftDiff: EntityDiff[]
-  messages: { id: number; role: 'user' | 'assistant'; content: string; reads: string[]; changeset_id: string | null }[]
+  messages: { id: number; role: 'user' | 'assistant'; content: string; reads: string[]; changeset_id: string | null; thread_id?: string | null }[]
   changesets: Changeset[]
+  /** 当前这段对话；null = 新对话（还没发消息） */
+  thread: ThreadInfo | null
+}
+export interface ThreadInfo {
+  id: string
+  title: string
+  created_at: string
+  updated_at: string
+}
+export interface ThreadRow extends ThreadInfo {
+  count: number
+  preview: string
 }
 export interface PlayTurn {
   idx: number

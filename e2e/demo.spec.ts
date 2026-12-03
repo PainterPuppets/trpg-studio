@@ -285,6 +285,80 @@ test('Agent 面板：停止时没送达的消息还回输入框', async ({ page 
   release()
 })
 
+test('Agent 对话管理：新对话、历史切换、改名、删除；/ 命令和 @ 引用；Shift+Tab 切模式', async ({ page }) => {
+  await openDemo(page)
+  const box = page.getByLabel('给 Agent 的消息')
+  // 新对话
+  await page.getByRole('button', { name: '新对话' }).first().click()
+  await expect(page.getByRole('button', { name: '历史对话' })).toContainText('新对话')
+  await expect(page.getByText('和 Agent 一起改剧本')).toBeVisible()
+  await page.screenshot({ path: 'test-results/agent-empty.png' })
+
+  // / 命令菜单：/ask 切到问答模式
+  await box.fill('/as')
+  await expect(page.getByRole('listbox', { name: '命令' })).toBeVisible()
+  await page.screenshot({ path: 'test-results/agent-slash.png' })
+  await box.press('Enter')
+  await expect(box).toHaveValue('')
+  await expect(page.getByRole('button', { name: '模式：问答' })).toBeVisible()
+  // Shift+Tab 循环：问答 → 直接改
+  await box.press('Shift+Tab')
+  await expect(page.getByRole('button', { name: '模式：直接改' })).toBeVisible()
+
+  // @ 引用：选中葛老四后，@ 菜单第一个就是它
+  await page.getByRole('button', { name: '葛老四', exact: true }).click()
+  await box.fill('@')
+  const mention = page.getByRole('listbox', { name: '引用实体' })
+  await expect(mention.getByRole('option').first()).toContainText('当前选中')
+  await page.screenshot({ path: 'test-results/agent-mention.png' })
+  await box.press('Enter')
+  await expect(page.getByRole('button', { name: '移除引用 葛老四' })).toBeVisible()
+  await box.fill('让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影')
+  await page.screenshot({ path: 'test-results/agent-composer.png' })
+  await box.press('Enter')
+  await expect(page.getByTestId('changeset').last()).toContainText('葛老四')
+  // 用户气泡里带着引用；对话标题取第一条消息
+  await expect(page.getByTestId('agent-user').last()).toContainText('@葛老四')
+  await expect(page.getByRole('button', { name: '历史对话' })).toContainText('让葛老四更难开口')
+  await page.screenshot({ path: 'test-results/agent-thread.png' })
+
+  // 再开一段对话
+  await page.getByRole('button', { name: '新对话' }).first().click()
+  await box.fill('加一个 NPC：药铺的孙婆婆，在青石老街')
+  await box.press('Enter')
+  await expect(page.getByTestId('changeset').last()).toContainText('孙婆婆')
+  await expect(page.getByTestId('agent-user')).toHaveCount(1)
+  // 发出去的文字不会回到输入框
+  await expect(box).toHaveValue('')
+
+  // 历史：切回第一段
+  await page.getByRole('button', { name: '历史对话' }).click()
+  const list = page.getByRole('dialog', { name: '历史对话' })
+  await expect(list.getByRole('button', { name: /^加一个 NPC/ })).toBeVisible()
+  await expect(box).toHaveValue('')
+  await page.screenshot({ path: 'test-results/agent-history.png' })
+  await list.getByRole('button', { name: /^让葛老四更难开口/ }).first().click()
+  await expect(page.getByTestId('agent-user').last()).toContainText('让葛老四更难开口')
+  await expect(page.getByTestId('changeset').last()).toContainText('葛老四')
+
+  // 改名
+  await page.getByRole('button', { name: '历史对话' }).click()
+  await list.getByRole('button', { name: /^重命名 让葛老四/ }).first().click()
+  await list.getByLabel('对话标题').fill('葛老四的开口条件')
+  await list.getByLabel('对话标题').press('Enter')
+  await expect(list.getByRole('button', { name: /^葛老四的开口条件/ })).toBeVisible()
+  // 删除另一段
+  await list.getByRole('button', { name: /^删除 加一个 NPC/ }).click()
+  await list.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(list.getByRole('button', { name: /^加一个 NPC/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: '历史对话' })).toContainText('葛老四的开口条件')
+
+  // 刷新后还在这段对话
+  await page.reload()
+  await expect(page.getByRole('button', { name: '历史对话' })).toContainText('葛老四的开口条件')
+})
+
 test.describe('手机试玩', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
   test('贴底输入、出口一键、抽屉、KP 面板、无横向滚动', async ({ page, request }) => {

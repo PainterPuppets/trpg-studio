@@ -38,6 +38,20 @@ export function Editor({ workId }: { workId: string }) {
   const toast = useToast()
   /** Agent 流式回来的数据比并发中的 load() 新：用序号丢掉过时的 load 结果 */
   const seq = useRef(0)
+  /**
+   * 右侧正在看的那段 Agent 对话；null = 新对话。记在浏览器里，下次打开接着看。
+   * 所有返回 payload 的请求都带 ?thread=，免得别的对话的消息混进来。
+   */
+  const threadKey = `agent.thread.${workId}`
+  const [tid, setTidRaw] = useState<string | null>(null)
+  const tidRef = useRef<string | null>(null)
+  const setTid = (t: string | null) => {
+    tidRef.current = t
+    setTidRaw(t)
+    if (t) localStorage.setItem(threadKey, t)
+    else localStorage.removeItem(threadKey)
+  }
+  const tq = () => `?thread=${tidRef.current ?? 'new'}`
 
   const load = useCallback(async () => {
     const my = ++seq.current
@@ -46,9 +60,36 @@ export function Editor({ workId }: { workId: string }) {
     // 每次都问一遍：没有未保存修改时，工作区会跟上别处（还原、导入）生成的新版本
     const id = (await get<{ id: string }>(`/works/${workId}/workspace`)).id
     if (id !== sid) setSid(id)
-    const p = await get<SessionPayload>(`/sessions/${id}`)
+    // 第一次打开：接着上次那段对话；没有记录就用最近的一段
+    if (my === 1) {
+      const last = localStorage.getItem(threadKey) ?? (await get<{ id: string }[]>(`/sessions/${id}/threads`))[0]?.id ?? null
+      tidRef.current = last
+      setTidRaw(last)
+    }
+    let p: SessionPayload
+    try {
+      p = await get<SessionPayload>(`/sessions/${id}${tq()}`)
+    } catch {
+      // 记着的对话被删了：回到新对话
+      setTid(null)
+      p = await get<SessionPayload>(`/sessions/${id}${tq()}`)
+    }
     if (my === seq.current) setSp(p)
   }, [workId, sid])
+  /** 切换对话：只换消息，草稿和表单不动 */
+  const switchThread = async (t: string | null) => {
+    if (!sid) return
+    setTid(t)
+    // 新对话立刻清空，不等请求
+    if (t === null) setSp((p) => (p ? { ...p, messages: [], thread: null } : p))
+    const my = ++seq.current
+    try {
+      const p = await get<SessionPayload>(`/sessions/${sid}${tq()}`)
+      if (my === seq.current) setSp(p)
+    } catch (e) {
+      toast.show(e)
+    }
+  }
   useEffect(() => {
     load().catch(toast.show)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -70,7 +111,7 @@ export function Editor({ workId }: { workId: string }) {
 
   const save = async (changes: Change[], _message: string) => {
     try {
-      setSp(await post<SessionPayload>(`/sessions/${sid}/edit`, { changes }))
+      setSp(await post<SessionPayload>(`/sessions/${sid}/edit${tq()}`, { changes }))
       if (changes[0].op === 'delete') setSel({ kind: 'meta', id: 'meta' })
       return true
     } catch (e) {
@@ -85,7 +126,7 @@ export function Editor({ workId }: { workId: string }) {
     setSaving(true)
     try {
       if (!(await flush())) return
-      const r = await fetch(`/api/sessions/${sid}/save`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ resolutions }) })
+      const r = await fetch(`/api/sessions/${sid}/save${tq()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ resolutions }) })
       const j = await r.json()
       if (r.status === 409 && j.detail?.conflicts) return setConflicts(j.detail.conflicts)
       if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`)
@@ -103,7 +144,7 @@ export function Editor({ workId }: { workId: string }) {
   const revert = async () => {
     setAskRevert(false)
     try {
-      setSp(await post<SessionPayload>(`/sessions/${sid}/revert`))
+      setSp(await post<SessionPayload>(`/sessions/${sid}/revert${tq()}`))
     } catch (e) {
       toast.show(e)
     }
@@ -120,13 +161,14 @@ export function Editor({ workId }: { workId: string }) {
     setSel({ kind, id })
   }
   const onPayload = (p: SessionPayload) => {
-    if (p.session.id !== sid) return
+    // 后台跑完的另一段对话的结果：不覆盖正在看的这段
+    if (p.session.id !== sid || (p.thread?.id ?? null) !== tidRef.current) return
     seq.current++
     setSp(p)
   }
   const decide = async (cs: Changeset, accept: number[]) => {
     try {
-      setSp(await post<SessionPayload>(`/changesets/${cs.id}/decide`, { accept, session: sid }))
+      setSp(await post<SessionPayload>(`/changesets/${cs.id}/decide${tq()}`, { accept, session: sid }))
     } catch (e) {
       toast.show(e)
     }
@@ -235,10 +277,17 @@ export function Editor({ workId }: { workId: string }) {
         <aside className="side">
           <AgentPanel
             workId={workId}
+            sid={sid}
             payload={sp}
+            threadId={tid}
+            onThread={switchThread}
+            onThreadCreated={(t) => {
+              setTid(t.id)
+              setSp((p) => (p ? { ...p, thread: t } : p))
+            }}
+            selected={sel.kind === 'meta' ? { kind: 'meta', id: 'meta' } : sel}
             context={ctx}
             onClearContext={() => setCtx(null)}
-            ensureSession={async () => sid}
             onPayload={onPayload}
             onError={toast.show}
             onDecide={decide}
