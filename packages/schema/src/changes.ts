@@ -37,7 +37,10 @@ export function applyChanges(doc: WorldDoc, changes: Change[]): WorldDoc {
 
 function applyOne(doc: WorldDoc, c: Change): WorldDoc {
   if (c.op === 'meta') {
-    const parsed = Meta.safeParse({ ...doc.meta, ...c.fields })
+    // null = 去掉这个字段（撤回时恢复「原来没有」，例如没有叫法、没有规则包名）
+    const merged: Record<string, unknown> = { ...doc.meta, ...c.fields }
+    for (const [k, v] of Object.entries(c.fields)) if (v === null) delete merged[k]
+    const parsed = Meta.safeParse(merged)
     if (!parsed.success) throw new ChangeError(`模组总览：${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
     return { ...doc, meta: parsed.data }
   }
@@ -178,7 +181,7 @@ export function inverseChanges(before: WorldDoc, after: WorldDoc): Change[] {
   const drop: Change[] = []
   for (const d of diff) {
     if (d.kind === 'meta') {
-      revert.push({ op: 'meta', fields: Object.fromEntries(d.fields.map((f) => [f.field, f.before])) })
+      revert.push({ op: 'meta', fields: Object.fromEntries(d.fields.map((f) => [f.field, f.before === undefined ? null : f.before])) })
       continue
     }
     if (d.type === 'removed') restore.push({ op: 'upsert', kind: d.kind, entity: entity(d.kind, d.id) })

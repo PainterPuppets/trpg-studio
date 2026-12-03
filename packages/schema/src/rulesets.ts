@@ -28,7 +28,7 @@ function load(id: string, label: string, blurb: string): Ruleset {
 
 export const RULESETS: Ruleset[] = [
   load('coc7', '克苏鲁的呼唤 7 版', '百分骰检定、理智、HP、技能；调查员角色卡。'),
-  load('narrative', '纯叙事', '没有骰子和数值，KP 只按故事和常识裁定。'),
+  load('narrative', '纯叙事', '没有骰子和数值，主持人只按故事和常识裁定。'),
 ]
 export const DEFAULT_RULESET = RULESETS[0]
 
@@ -37,9 +37,18 @@ export function withRuleset(doc: WorldDoc, rs: Ruleset = DEFAULT_RULESET): World
   return { ...doc, meta: { ...doc.meta, ruleset: rs.part.ruleset, rules: rs.part.rules, terms: rs.part.terms }, vars: structuredClone(rs.part.vars), scripts: structuredClone(rs.part.scripts) }
 }
 
-/** 旧作品没有规则包：按 CoC 7 版补上（那时规则写死在引擎里，就是 CoC） */
+/**
+ * 读取时补全旧作品：没有规则包的按 CoC 7 版补上（那时规则写死在引擎里，就是 CoC）；
+ * 用的是平台规则包、但还没有叫法（terms 出现之前存的）的，补上那个规则包的叫法（CoC：调查员 / KP）
+ */
 export function ensureRules(doc: WorldDoc): WorldDoc {
-  if (doc.meta.ruleset !== undefined) return doc
-  if (doc.vars.length || doc.scripts.length) return { ...doc, meta: { ...doc.meta, ruleset: '' } }
-  return withRuleset(doc)
+  if (doc.meta.ruleset === undefined) {
+    if (doc.vars.length || doc.scripts.length) return { ...doc, meta: { ...doc.meta, ruleset: '' } }
+    return withRuleset(doc)
+  }
+  if (doc.meta.terms === undefined) {
+    const rs = RULESETS.find((r) => r.part.terms && r.part.ruleset === doc.meta.ruleset)
+    if (rs) return { ...doc, meta: { ...doc.meta, terms: structuredClone(rs.part.terms) } }
+  }
+  return doc
 }

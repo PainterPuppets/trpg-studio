@@ -120,12 +120,14 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
     }
   })()
   const [picked, setPicked] = useState<string[]>(guide || !doc.investigators[0] ? ['custom'] : [doc.investigators[0].id])
-  const [draft, setDraft] = useState<Draft>(() => last ?? emptyDraft())
+  /** 自建角色要填的：玩家看得到的角色变量，跟着别的变量走的（HP 上限这类）不用填 */
+  const sheet = doc.vars.filter((v) => v.scope === 'character' && v.visibility === 'player' && !v.copy)
+  /** 只留现在的规则还认的数值（上次之后剧本的变量可能改过） */
+  const onSheet = (values: Record<string, unknown>) => Object.fromEntries(Object.entries(values ?? {}).filter(([k]) => sheet.some((d) => d.id === k)))
+  const [draft, setDraft] = useState<Draft>(() => (last ? { ...emptyDraft(), ...last, values: onSheet(last.values) } : emptyDraft()))
   // 默认车卡是 CoC 的角色卡：规则包有这些变量时才提供
   const templatesFit = ['hp', 'san', 'skills'].every((id) => doc.vars.some((x) => x.id === id && x.scope === 'character'))
   const templates = templatesFit ? INVESTIGATOR_TEMPLATES : []
-  /** 自建角色要填的：玩家看得到的角色变量，跟着别的变量走的（HP 上限这类）不用填 */
-  const sheet = doc.vars.filter((v) => v.scope === 'character' && v.visibility === 'player' && !v.copy)
   const [seed, setSeed] = useState('')
   const [names, setNames] = useState<Record<string, string>>({})
   const toggle = (id: string, on: boolean) => setPicked(on ? [...picked, id].slice(-2) : picked.filter((x) => x !== id))
@@ -135,7 +137,7 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
   const startFrom = (id: string) => {
     const v = doc.investigators.find((x) => x.id === id) ?? templates.find((t) => t.id === id)?.make()
     if (!v) return setDraft(emptyDraft())
-    const keep = Object.fromEntries(Object.entries(v.values).filter(([k]) => sheet.some((d) => d.id === k)))
+    const keep = onSheet(v.values)
     setDraft({ name: draft.name, occupation: draft.occupation.trim() || v.occupation, public: draft.public.trim() || v.public, values: structuredClone(keep) })
   }
   const customOn = picked.includes('custom')
@@ -143,7 +145,7 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
   const start = async () => {
     setBusy(true)
     try {
-      const custom = customOn ? [{ ...draft, name: draft.name.trim() }] : []
+      const custom = customOn ? [{ ...draft, name: draft.name.trim(), values: onSheet(draft.values) }] : []
       const { id } = await post<{ id: string }>(`/works/${workId}/saves`, { ...source, investigators: picked.map((x) => (x === 'custom' ? 'custom-1' : x)), seed: seed || undefined, names, custom })
       if (customOn) localStorage.setItem(lastKey, JSON.stringify(custom[0]))
       navigate(`/play/${id}`)

@@ -1,9 +1,9 @@
 // 编辑 Agent 的查资料、跑脚本工具
-import { applyChanges } from '@trpg/schema'
+import { applyChanges, inverseChanges } from '@trpg/schema'
 import { blankDoc, DEMO_SEED as doc, NO_RULESET, RULESETS } from '@trpg/schema/seed'
 import { describe, expect, it } from 'vitest'
 
-import { assistantTools, dispatch, htmlToText, type Proposal, runScript, webFetch } from '../src'
+import { assistantTools, dispatch, htmlToText, type Proposal, rulePackChanges, runScript, webFetch } from '../src'
 
 const caps = { images: true, pdf: true, mediaInToolResults: true }
 
@@ -59,6 +59,17 @@ describe('规则包：list_rulesets / apply_ruleset', () => {
     expect(cur.vars).toEqual([])
     expect(cur.scripts).toEqual([])
     expect((await dispatch(tools, { id: 'c', name: 'apply_ruleset', input: { id: 'dnd' } })).content).toContain('没有 id 为「dnd」的规则包')
+  })
+  it('撤回套用的规则包：原来没有的叫法也能去掉（经过 JSON 存取）', () => {
+    const before = blankDoc('综艺', NO_RULESET)
+    const after = applyChanges(before, rulePackChanges(before, RULESETS.find((r) => r.id === 'coc7')!))
+    expect(after.meta.terms).toEqual({ character: '调查员', host: 'KP' })
+    const undo = JSON.parse(JSON.stringify(inverseChanges(before, after)))
+    const back = applyChanges(after, undo)
+    expect(back.meta.terms).toBeUndefined()
+    expect(back.meta.ruleset).toBe('')
+    expect(back.vars).toEqual([])
+    expect(back.scripts).toEqual([])
   })
 })
 

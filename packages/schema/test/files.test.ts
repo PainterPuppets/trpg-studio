@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { applyChanges, type FileTree, normalizeDoc, parseModule, serializeModule, sp, termsOf, WorldDoc } from '../src'
-import { blankDoc, DEMO_SEED as seed, NO_RULESET } from '../src/seed'
+import { blankDoc, DEMO_SEED as seed, ensureRules, NO_RULESET } from '../src/seed'
 
 const parseOk = (files: FileTree) => {
   const r = parseModule(files)
@@ -95,5 +95,9 @@ describe('叫法（terms）', () => {
     const changed = Object.keys(out).filter((k) => out[k] !== files[k])
     expect(changed).toEqual(['rules/rules.md'])
     expect(termsOf(parseModule(out).doc!.meta)).toEqual({ character: '嘉宾', host: '导演' })
+    // terms 出现之前存的 CoC 作品：读取时补上 CoC 的叫法
+    const old = { ...seed, meta: { ...seed.meta, terms: undefined } }
+    expect(ensureRules(old).meta.terms).toEqual({ character: '调查员', host: 'KP' })
+    expect(ensureRules(blankDoc('x', NO_RULESET)).meta.terms).toBeUndefined()
   })
 })
