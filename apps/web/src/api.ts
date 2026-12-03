@@ -1,28 +1,72 @@
-// 前端只通过 HTTP 与服务端交互；作品类型直接来自共享的 schema 包。
-import type { DiffEntry, Diagnostic, ScenarioDoc } from '@trpg/schema'
-import type { GameEvent, PlayerView } from '@trpg/runtime'
+import type { PlayerView } from '@trpg/runtime'
+import type { Change, Conflict, EntityDiff, Issue, Resolution, WorldDoc } from '@trpg/schema'
 
-export type { DiffEntry, Diagnostic, ScenarioDoc, GameEvent, PlayerView }
+import type { Part, PlayMessage, PubEvent } from './play-types'
 
-export class ApiError extends Error {
-  constructor(public status: number, public body: any) {
-    super(body?.error ?? `HTTP ${status}`)
-  }
-}
+export type { Change, Conflict, EntityDiff, Issue, PlayerView, Resolution, WorldDoc }
 
-export async function api<T = any>(method: string, url: string, body?: unknown): Promise<T> {
-  const res = await fetch(url, { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
-  const json = await res.json().catch(() => ({}))
-  if (!res.ok) throw new ApiError(res.status, json)
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const r = await fetch(`/api${path}`, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
+  const json = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error((json as { error?: string }).error ?? `HTTP ${r.status}`)
   return json as T
 }
+export const get = <T>(p: string) => call<T>('GET', p)
+export const post = <T>(p: string, b: unknown = {}) => call<T>('POST', p, b)
+export const patch = <T>(p: string, b: unknown = {}) => call<T>('PATCH', p, b)
 
-export interface Work { id: string; title: string; head: number; created_at: string }
-export interface VersionMeta { version: number; parent: number | null; author: string; message: string; created_at: string }
-export interface Proposal {
-  id: string; work_id: string; base_version: number; ops: any[]; rationale: string; author: string
-  status: 'pending' | 'accepted' | 'rejected' | 'stale'; result_version: number | null; created_at: string
-  evaluation: { ok: boolean; blocking: Diagnostic[]; introduced: Diagnostic[]; resolved: Diagnostic[]; diff: DiffEntry[] }
+export interface SessionInfo {
+  id: string
+  title: string
+  base_version: number
+  status: 'open' | 'merged' | 'discarded'
+  merged_version: number | null
+  edits: number
+  behind: number
+  dirty?: boolean
+  created_at: string
 }
-export interface ChatMsg { id: number; role: 'user' | 'assistant'; content: string; proposal_id: string | null }
-export interface SaveMeta { id: string; version: number; status: string; turns: number; updated_at: string }
+export interface WorkInfo {
+  work: { id: string; title: string; head: number }
+  versions: { version: number; parent: number | null; author: string; message: string; created_at: string }[]
+  sessions: SessionInfo[]
+  saves: { id: string; label: string; version: number; session_id: string | null; updated_at: string }[]
+}
+export interface Changeset {
+  id: string
+  summary: string
+  changes: Change[]
+  diff: EntityDiff[]
+  decisions: Record<number, 'accepted' | 'rejected'> | null
+  status: 'pending' | 'accepted' | 'partial' | 'rejected'
+}
+export interface SessionPayload {
+  session: SessionInfo & { dirty: boolean }
+  doc: WorldDoc
+  issues: Issue[]
+  draftDiff: EntityDiff[]
+  messages: { id: number; role: 'user' | 'assistant'; content: string; reads: string[]; changeset_id: string | null }[]
+  changesets: Changeset[]
+}
+export interface PlayTurn {
+  idx: number
+  player: string | null
+  input: string
+  narration: string
+  edited: boolean
+  canRewind: boolean
+  parts: Part[]
+}
+export interface PlayPayload {
+  save: { id: string; label: string; version: number; session_id: string | null; work_id: string }
+  view: PlayerView
+  running: boolean
+  turns: PlayTurn[]
+}
+export type { Part, PlayMessage, PubEvent }
+export interface KpPayload {
+  relations: { id: string; npc: string; player: string; note: string; turn: number; updated: number; npcName: string; playerName: string }[]
+  facts: { id: string; text: string; turn: number }[]
+  npcs: { id: string; name: string; location: string | null; locationName: string | null; status: string; damage: number }[]
+  turns: { idx: number; events: PubEvent[]; calls: { name: string; input: unknown; result: string; isError: boolean }[]; context: { injected: Record<string, unknown>; text: string; model?: string } | null }[]
+}

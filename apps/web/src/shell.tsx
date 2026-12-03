@@ -1,0 +1,172 @@
+// 公共外壳：顶栏、路由、错误提示、开始试玩对话框。
+import { type ReactNode, useEffect, useState } from 'react'
+
+import { SettingsModal, shortModel } from './Settings'
+import { INVESTIGATOR_TEMPLATES } from '@trpg/schema'
+
+import { get, post, type WorkInfo, type WorldDoc } from './api'
+
+export const navigate = (path: string) => {
+  window.location.hash = path
+}
+
+export function useRoute(): string {
+  const [h, setH] = useState(() => window.location.hash.slice(1) || '/')
+  useEffect(() => {
+    const f = () => setH(window.location.hash.slice(1) || '/')
+    window.addEventListener('hashchange', f)
+    return () => window.removeEventListener('hashchange', f)
+  }, [])
+  return h
+}
+
+export interface Meta {
+  forcedMock: boolean
+  roles: { kp: string; assistant: string }
+}
+/** 当前 KP / Agent 用的模型；设置里改了之后自动刷新 */
+export function useMode() {
+  const [m, setM] = useState<Meta | null>(null)
+  useEffect(() => {
+    const load = () => get<Meta>('/meta').then(setM)
+    load()
+    window.addEventListener('models-changed', load)
+    return () => window.removeEventListener('models-changed', load)
+  }, [])
+  return m
+}
+
+export function useToast() {
+  const [msg, setMsg] = useState<string | null>(null)
+  useEffect(() => {
+    if (!msg) return
+    const t = setTimeout(() => setMsg(null), 6000)
+    return () => clearTimeout(t)
+  }, [msg])
+  return {
+    show: (e: unknown) => setMsg(e instanceof Error ? e.message : String(e)),
+    node: msg ? (
+      <div className="toast" role="alert">
+        {msg}
+      </div>
+    ) : null,
+  }
+}
+
+export function Header(props: { title: string; info?: WorkInfo; sessionId?: string | null; onTarget?: (sid: string | null) => void; right?: ReactNode; center?: ReactNode }) {
+  const mode = useMode()
+  const [settings, setSettings] = useState(false)
+  const open = props.info?.sessions.filter((s) => s.status === 'open') ?? []
+  return (
+    <header className="topbar">
+      <a className="brand" href="#/" title="全部作品" style={{ textDecoration: 'none' }}>
+        <span className="en">TRPG Studio</span>
+        <span className="zh">{props.title}</span>
+      </a>
+      {props.info && props.onTarget && (
+        <label className="row" style={{ gap: 6 }}>
+          <span className="label">编辑</span>
+          <select value={props.sessionId ?? ''} onChange={(e) => props.onTarget!(e.target.value || null)} style={{ width: 'auto', minWidth: 220 }} aria-label="编辑目标">
+            <option value="">主线 v{props.info.work.head}</option>
+            {open.map((s) => (
+              <option key={s.id} value={s.id}>
+                会话：{s.title} · 草稿{s.behind > 0 ? ` · 落后 ${s.behind} 版` : ''}
+              </option>
+            ))}
+            {props.sessionId && !open.some((s) => s.id === props.sessionId) && <option value={props.sessionId}>（已关闭的会话）</option>}
+          </select>
+        </label>
+      )}
+      {props.center}
+      <span className="spacer" />
+      {mode && (
+        <button className="btn sm ghost" type="button" onClick={() => setSettings(true)} title={`KP：${mode.roles.kp}\nAgent：${mode.roles.assistant}\n点击切换模型`} aria-label="模型设置">
+          {(['kp', 'assistant'] as const).map((r) => (
+            <span key={r} className={`chip ${mode.roles[r] === 'mock' ? 'gold' : 'teal'}`}>
+              {r === 'kp' ? 'KP' : 'Agent'} · {shortModel(mode.roles[r])}
+            </span>
+          ))}
+        </button>
+      )}
+      {settings && <SettingsModal onClose={() => setSettings(false)} />}
+      {props.right}
+    </header>
+  )
+}
+
+export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; workId: string; source: { version: number } | { session: string }; onClose: () => void }) {
+  const [picked, setPicked] = useState<string[]>(doc.investigators[0] ? [doc.investigators[0].id] : [])
+  const [seed, setSeed] = useState('')
+  const [names, setNames] = useState<Record<string, string>>({})
+  const toggle = (id: string, on: boolean) => setPicked(on ? [...picked, id].slice(-2) : picked.filter((x) => x !== id))
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const start = async () => {
+    setBusy(true)
+    try {
+      const { id } = await post<{ id: string }>(`/works/${workId}/saves`, { ...source, investigators: picked, seed: seed || undefined, names })
+      navigate(`/play/${id}`)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="modal-bg" onClick={onClose}>
+      <div className="modal panel" role="dialog" aria-label="开始试玩" onClick={(e) => e.stopPropagation()}>
+        <h2>开始试玩 · {'version' in source ? `主线 v${source.version}` : '会话草稿'}</h2>
+        <p className="dim" style={{ margin: 0, lineHeight: 1.7, fontSize: 13 }}>
+          {doc.meta.premise}
+        </p>
+        <span className="label">选择调查员（1–2 名）{doc.investigators.length ? ' · 模组提供' : ''}</span>
+        {doc.investigators.map((v) => (
+          <label key={v.id} className={`pick ${picked.includes(v.id) ? 'on' : ''}`}>
+            <input type="checkbox" checked={picked.includes(v.id)} onChange={(e) => toggle(v.id, e.target.checked)} />
+            <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <strong style={{ fontWeight: 500 }}>
+                {v.name} <span className="dim">· {v.occupation}{v.age ? ` · ${v.age} 岁` : ''}</span>
+              </strong>
+              <span className="dim" style={{ fontSize: 12 }}>
+                {v.public}
+              </span>
+            </span>
+          </label>
+        ))}
+        <span className="label">默认车卡</span>
+        {INVESTIGATOR_TEMPLATES.map((t) => {
+          const v = t.make(names[t.id])
+          const on = picked.includes(t.id)
+          const top = Object.entries(v.skills).sort((a, b) => b[1] - a[1]).slice(0, 4)
+          return (
+            <div key={t.id} className={`pick ${on ? 'on' : ''}`} data-testid={`tpl-${t.label}`}>
+              <input type="checkbox" aria-label={t.label} checked={on} onChange={(e) => toggle(t.id, e.target.checked)} />
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
+                <strong style={{ fontWeight: 500 }}>
+                  {t.label} <span className="dim">· {v.occupation} · HP {v.hp} · SAN {v.san} · MP {v.mp}</span>
+                </strong>
+                <span className="dim" style={{ fontSize: 12 }}>
+                  {t.blurb} 擅长：{top.map(([k, n]) => `${k} ${n}`).join('、')}
+                </span>
+                {on && <input aria-label={`${t.label}的名字`} value={names[t.id] ?? ''} placeholder={`名字（默认：${t.make().name}）`} onChange={(e) => setNames({ ...names, [t.id]: e.target.value })} style={{ maxWidth: 260 }} />}
+              </span>
+            </div>
+          )
+        })}
+        <label className="field">
+          <span className="label">骰子种子（可选，填了就能复现）</span>
+          <input value={seed} onChange={(e) => setSeed(e.target.value)} placeholder="留空 = 随机" />
+        </label>
+        {err && <div className="issues"><span className="error">{err}</span></div>}
+        <div className="row">
+          <span className="spacer" />
+          <button className="btn ghost" type="button" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn primary" type="button" disabled={!picked.length || busy} onClick={start}>
+            开始
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
