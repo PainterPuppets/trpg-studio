@@ -387,3 +387,12 @@ a.att-chip[href]:hover { border-color: var(--brass); }
 .draftbox .cbox textarea { min-height: 76px; }
 .draftbox.dragging .cbox { border-color: var(--gold); }
 .works-h { font-size: 13px; font-weight: 500; color: var(--mute); margin: 0 0 10px; letter-spacing: .05em; }
+/* 可展开的工具调用：脚本代码、网页内容 */
+.tooldetail { display: block; }
+.tooldetail > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; }
+.tooldetail > summary::-webkit-details-marker { display: none; }
+.tooldetail[open] > summary { margin-bottom: 6px; }
+.toolpre { margin: 0 0 6px; padding: 8px 10px; background: #0d1412; border: 1px solid var(--line2); border-radius: 8px; font-size: 12px; line-height: 1.5; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; color: var(--text); }
+.toolpre.out { color: var(--dim); }
+.tooldetail > summary > span:first-child { width: 14px; display: inline-flex; justify-content: center; color: var(--teal); }
+.tooldetail.err > summary > span:first-child { color: var(--red); }

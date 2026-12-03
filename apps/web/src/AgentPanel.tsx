@@ -962,7 +962,7 @@ function UserBubble({ raw, atts }: { raw: string; atts: AttachmentInfo[] }) {
   )
 }
 
-const TOOL_LABEL: Record<string, string> = { read_entity: '读取', list_entities: '列出', search: '搜索', propose_changes: '提出修改', read_attachment: '读附件', search_attachment: '在附件里搜索', list_attachments: '列出附件' }
+const TOOL_LABEL: Record<string, string> = { read_entity: '读取', list_entities: '列出', search: '搜索', propose_changes: '提出修改', read_attachment: '读附件', search_attachment: '在附件里搜索', list_attachments: '列出附件', web_search: '搜索网页', web_fetch: '读网页', run_script: '运行脚本' }
 function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPayload }) {
   const inp = (it.input ?? {}) as Record<string, unknown>
   const what =
@@ -972,7 +972,7 @@ function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPa
         ? inp.kind
           ? KIND_LABEL[inp.kind as keyof typeof KIND_LABEL]
           : '全部实体'
-        : it.name === 'search' || it.name === 'search_attachment'
+        : it.name === 'search' || it.name === 'search_attachment' || it.name === 'web_search'
           ? `「${String(inp.query)}」`
           : it.name === 'read_attachment'
             ? inp.pages
@@ -980,14 +980,32 @@ function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPa
               : inp.offset
                 ? `第 ${Number(inp.offset)} 行起`
                 : ''
+          : it.name === 'web_fetch'
+            ? String(inp.url ?? '').replace(/^https?:\/\//, '').slice(0, 60)
+          : it.name === 'run_script'
+            ? String(inp.summary ?? String(inp.code ?? '').split('\n').find((l) => l.trim() && !l.trim().startsWith('//')) ?? '').slice(0, 60)
           : it.name === 'propose_changes'
             ? String(inp.summary ?? '')
             : ''
-  return (
-    <div className={`toolline${it.isError ? ' err' : ''}`} title={it.result}>
+  const line = (
+    <>
       <span aria-hidden="true">{!it.done ? <span className="spin" /> : it.isError ? '✕' : '✓'}</span>
       <span>{TOOL_LABEL[it.name] ?? it.name}</span>
       <span className="dim">{what}</span>
+    </>
+  )
+  // 脚本、网页：点开看代码和输出（和 Claude Code 里展开工具调用一样）
+  if (it.name === 'run_script' || it.name === 'web_fetch' || it.name === 'web_search')
+    return (
+      <details className={`toolline tooldetail${it.isError ? ' err' : ''}`} data-testid="tool-detail">
+        <summary>{line}</summary>
+        {it.name === 'run_script' && <pre className="toolpre">{String(inp.code ?? '')}</pre>}
+        {it.result && <pre className="toolpre out">{it.result}</pre>}
+      </details>
+    )
+  return (
+    <div className={`toolline${it.isError ? ' err' : ''}`} title={it.result}>
+      {line}
     </div>
   )
 }

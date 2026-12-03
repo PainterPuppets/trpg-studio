@@ -77,7 +77,15 @@ export function chatModelFor(ref: string, providers: ProviderConfig[]): ChatMode
   const p = providers.find((x) => x.id === ref.slice(0, i))
   if (i < 0 || !p) throw new Error(`找不到模型「${ref}」对应的服务商，请在设置里重新选择`)
   const modelId = ref.slice(i + 1)
-  return new AiSdkModel(languageModel(p, modelId), ref, modelOptions(p, modelId))
+  return new AiSdkModel(languageModel(p, modelId), ref, { ...modelOptions(p, modelId), native: nativeTools(p) })
+}
+
+/** 服务商自带、由服务商执行的工具：目前只用网页搜索（不用另配搜索 key） */
+function nativeTools(p: ProviderConfig): ConstructorParameters<typeof AiSdkModel>[2] extends infer O ? (O extends { native?: infer N } ? N : never) : never {
+  const apiKey = p.apiKey || envKey(p)
+  if (p.type === 'anthropic') return { web_search: () => createAnthropic({ apiKey, baseURL: p.baseURL }).tools.webSearch_20250305({ maxUses: 5 }) }
+  if (p.type === 'openai') return { web_search: () => createOpenAI({ apiKey, baseURL: p.baseURL }).tools.webSearch({}) }
+  return {}
 }
 
 /** 各家的默认参数：只在确定支持的地方开 thinking，其余用服务商默认值，避免被拒 */
@@ -91,8 +99,9 @@ function modelOptions(p: ProviderConfig, modelId: string): ConstructorParameters
  * OpenAI 兼容接口五花八门（DeepSeek 只认文字），保守起见：图片照发（不支持会报错，界面上能看到原因），PDF 退回文字。
  */
 export function capsFor(p: ProviderConfig): ModelCaps {
-  if (p.type === 'anthropic') return { images: true, pdf: true, mediaInToolResults: true }
-  if (p.type === 'google' || p.type === 'openai' || p.type === 'gateway') return { images: true, pdf: true, mediaInToolResults: false }
+  if (p.type === 'anthropic') return { images: true, pdf: true, mediaInToolResults: true, webSearch: true }
+  if (p.type === 'openai') return { images: true, pdf: true, mediaInToolResults: false, webSearch: true }
+  if (p.type === 'google' || p.type === 'gateway') return { images: true, pdf: true, mediaInToolResults: false }
   return { images: true, pdf: false, mediaInToolResults: false }
 }
 function modelOptionsRaw(p: ProviderConfig, modelId: string): ConstructorParameters<typeof AiSdkModel>[2] {

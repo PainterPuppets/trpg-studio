@@ -1,6 +1,6 @@
 // 真实模型：通过 Vercel AI SDK 调用任意服务商。工具循环仍由 loop.ts 掌控（每次只走一步，工具由我们执行），
 // 这里只负责「中立消息格式 ↔ AI SDK ModelMessage」的转换。
-import { generateText, type LanguageModel, type ModelMessage, streamText, tool as aiTool } from 'ai'
+import { generateText, type LanguageModel, type ModelMessage, streamText, type Tool, tool as aiTool } from 'ai'
 
 import { type AgentMessage, type ChatModel, type Media, type ModelCaps, type ModelTurn, TEXT_ONLY, type ToolSet } from './loop'
 
@@ -50,7 +50,7 @@ export class AiSdkModel implements ChatModel {
   constructor(
     private model: LanguageModel,
     readonly name: string,
-    private opts: { providerOptions?: Record<string, Record<string, unknown>>; maxOutputTokens?: number; caps?: ModelCaps } = {},
+    private opts: { providerOptions?: Record<string, Record<string, unknown>>; maxOutputTokens?: number; caps?: ModelCaps; native?: { web_search?: () => Tool } } = {},
   ) {}
   get caps() {
     return this.opts.caps ?? TEXT_ONLY
@@ -59,7 +59,16 @@ export class AiSdkModel implements ChatModel {
   private toolDefs(tools: ToolSet) {
     // 不给 execute：模型的工具调用原样返回，由 loop.ts 校验并执行。
     // strict: false —— 命令里有可选字段和 record，OpenAI 严格模式不支持；输入由引擎的 zod 再校验一遍
-    return Object.fromEntries(Object.entries(tools).map(([name, spec]) => [name, aiTool({ description: spec.description, inputSchema: spec.input, strict: false })]))
+    // native：服务商自带的工具（例如网页搜索），由服务商执行，不经过我们的 loop
+    return Object.fromEntries(
+      Object.entries(tools).flatMap(([name, spec]) => {
+        if (spec.native) {
+          const make = this.opts.native?.[spec.native]
+          return make ? [[name, make()]] : []
+        }
+        return [[name, aiTool({ description: spec.description, inputSchema: spec.input, strict: false })]]
+      }),
+    )
   }
 
   async next(system: string, history: AgentMessage[], tools: ToolSet, signal?: AbortSignal): Promise<ModelTurn> {
@@ -74,10 +83,10 @@ export class AiSdkModel implements ChatModel {
       providerOptions: this.opts.providerOptions as never,
     })
     if (res.finishReason === 'content-filter') return { text: '（模型拒绝了这个请求）', toolCalls: [] }
-    const toolCalls = res.toolCalls.map((c) => ({ id: c.toolCallId, name: c.toolName, input: c.input }))
+    const toolCalls = res.toolCalls.filter((c) => !c.providerExecuted).map((c) => ({ id: c.toolCallId, name: c.toolName, input: c.input }))
     truncated(res.finishReason, toolCalls.length, this.opts.maxOutputTokens)
     const raw = res.responseMessages.find((m) => m.role === 'assistant')
-    return { text: res.text, toolCalls, raw }
+    return { text: res.text, toolCalls, raw, serverCalls: serverCalls(res.content) }
   }
 
   /** 流式：文字片段边到边回调；工具调用等这一步结束后一起返回（由 loop.ts 执行） */
@@ -103,11 +112,36 @@ export class AiSdkModel implements ChatModel {
     if (failure) throw failure instanceof Error ? failure : new Error(String(failure))
     signal?.throwIfAborted()
     if ((await res.finishReason) === 'content-filter') return { text: '（模型拒绝了这个请求）', toolCalls: [] }
-    const toolCalls = (await res.toolCalls).map((c) => ({ id: c.toolCallId, name: c.toolName, input: c.input }))
+    const toolCalls = (await res.toolCalls).filter((c) => !c.providerExecuted).map((c) => ({ id: c.toolCallId, name: c.toolName, input: c.input }))
     truncated(await res.finishReason, toolCalls.length, this.opts.maxOutputTokens)
     const raw = (await res.responseMessages).find((m) => m.role === 'assistant')
-    return { text: await res.text, toolCalls, raw }
+    return { text: await res.text, toolCalls, raw, serverCalls: serverCalls(await res.content) }
   }
+}
+
+/** 服务商执行的工具（网页搜索）：调用和结果配对，结果压成一行摘要给界面显示 */
+function serverCalls(content: readonly { type: string }[]): ModelTurn['serverCalls'] {
+  const parts = content as unknown as { type: string; providerExecuted?: boolean; toolCallId: string; toolName: string; input?: unknown; output?: unknown; error?: unknown }[]
+  const calls = parts.filter((p) => p.type === 'tool-call' && p.providerExecuted)
+  if (!calls.length) return undefined
+  return calls.map((c) => {
+    const r = parts.find((p) => (p.type === 'tool-result' || p.type === 'tool-error') && p.toolCallId === c.toolCallId)
+    const isError = !r || r.type === 'tool-error'
+    return { id: c.toolCallId, name: c.toolName, input: c.input, isError, content: isError ? (r ? String(r.error) : '服务商没有返回这次调用的结果') : summarizeServerResult(r.output) }
+  })
+}
+function summarizeServerResult(out: unknown): string {
+  // 搜索结果通常是 [{ url, title, … }]
+  const list = Array.isArray(out) ? out : Array.isArray((out as { sources?: unknown })?.sources) ? (out as { sources: unknown[] }).sources : null
+  if (list) {
+    const rows = list.slice(0, 8).map((x) => {
+      const o = x as { title?: string; url?: string }
+      return `${o.title ?? ''} ${o.url ?? ''}`.trim()
+    })
+    return `${list.length} 条结果\n${rows.join('\n')}`
+  }
+  const s = typeof out === 'string' ? out : JSON.stringify(out)
+  return s.length > 500 ? `${s.slice(0, 500)}…` : s
 }
 
 /** 输出被长度上限截断、又没有完整的工具调用：半截的工具调用会被丢掉，不报错的话用户只会看到「没有回复」 */

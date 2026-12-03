@@ -431,7 +431,7 @@ export function createApp(opts: AppOptions) {
               step: () => send({ type: 'step' }),
               text: (delta) => send({ type: 'text', delta }),
               toolStart: (call) => send({ type: 'tool', phase: 'start', id: call.id, name: call.name, input: call.input }),
-              toolEnd: (call, r) => send({ type: 'tool', phase: 'end', id: call.id, name: call.name, input: call.input, isError: r.isError, result: r.content.slice(0, 300) }),
+              toolEnd: (call, r) => send({ type: 'tool', phase: 'end', id: call.id, name: call.name, input: call.input, isError: r.isError, result: r.content.slice(0, call.name === 'run_script' || call.name.startsWith('web_') ? 3000 : 300) }),
             },
             c.req.raw.signal,
           )

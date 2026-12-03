@@ -37,6 +37,8 @@ export interface ModelCaps {
   pdf: boolean
   /** 工具结果里能不能直接放图片 / PDF；不能的话，适配层把它们放进紧跟着的一条用户消息 */
   mediaInToolResults: boolean
+  /** 服务商自带网页搜索（Anthropic、OpenAI） */
+  webSearch?: boolean
 }
 export const TEXT_ONLY: ModelCaps = { images: false, pdf: false, mediaInToolResults: false }
 
@@ -49,12 +51,16 @@ export interface ModelTurn {
   text: string
   toolCalls: ToolCall[]
   raw?: unknown
+  /** 服务商那边已经执行完的工具（例如自带的网页搜索）：只用来在界面上显示，结果已经在 raw 里 */
+  serverCalls?: (ToolCall & { content: string; isError: boolean })[]
 }
 
 export interface ToolSpec<S extends z.ZodType = z.ZodType> {
   description: string
   input: S
   run: (input: z.infer<S>) => unknown | Promise<unknown>
+  /** 交给服务商自带的同名工具执行（例如 web_search）。模型不支持时这个工具不会出现 */
+  native?: 'web_search'
 }
 export type ToolSet = Record<string, ToolSpec>
 export const tool = <S extends z.ZodType>(t: ToolSpec<S>): ToolSpec => t as unknown as ToolSpec
@@ -97,6 +103,10 @@ export async function runAgent(opts: { model: ChatModel; system: string; tools: 
       if (turn.text) on.text?.(turn.text)
     }
     opts.signal?.throwIfAborted()
+    for (const c of turn.serverCalls ?? []) {
+      on.toolStart?.(c)
+      on.toolEnd?.(c, { content: c.content, isError: c.isError })
+    }
     history.push({ role: 'assistant', text: turn.text, toolCalls: turn.toolCalls, raw: turn.raw })
     if (!turn.toolCalls.length) return { history, finalText: turn.text }
     const results = []
