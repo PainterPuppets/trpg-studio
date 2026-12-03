@@ -1,6 +1,6 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
 import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
-import { type GameEvent, type GameState, initialState, playerView, scriptIssues } from '@trpg/runtime'
+import { checkSheet, type GameEvent, type GameState, initialState, playerView, Rejected, scriptIssues } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, INVESTIGATOR_TEMPLATES, isTemplateId, references, validate, type WorldDoc } from '@trpg/schema'
 import { NO_RULESET, RULESETS, STARTERS } from '@trpg/schema/seed'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
@@ -678,9 +678,10 @@ export function createApp(opts: AppOptions) {
     return req.regenerate ? db.replaceLastTurn(saveId, last!.idx, t, r.state) : db.appendTurn(saveId, t, r.state)
   }
 
+  const CustomCharacter = z.object({ name: z.string().trim().min(1).max(40), occupation: z.string().trim().max(40).default(''), public: z.string().max(4000).default(''), values: z.record(z.string(), z.unknown()).default({}) })
   api.post('/works/:id/saves', async (c) => {
     const workId = c.req.param('id')
-    const body = z.object({ version: z.number().int().optional(), session: z.string().optional(), investigators: z.array(z.string()).min(1).max(4), seed: z.string().optional(), names: z.record(z.string(), z.string().max(40)).optional() }).parse(await c.req.json())
+    const body = z.object({ version: z.number().int().optional(), session: z.string().optional(), investigators: z.array(z.string()).min(1).max(4), seed: z.string().optional(), names: z.record(z.string(), z.string().max(40)).optional(), custom: z.array(CustomCharacter).max(2).default([]) }).parse(await c.req.json())
     let doc: WorldDoc
     let label: string
     let version: number
@@ -697,6 +698,18 @@ export function createApp(opts: AppOptions) {
     // 默认车卡：模板调查员加进这个存档自己的模组副本里（不改作品本身）
     const extra = body.investigators.filter((x) => isTemplateId(x) && !doc.investigators.some((v) => v.id === x))
     if (extra.length) doc = { ...doc, investigators: [...doc.investigators, ...extra.map((x) => INVESTIGATOR_TEMPLATES.find((t) => t.id === x)!.make(body.names?.[x]))] }
+    // 玩家自建的角色：同样只加进存档自己的副本。id 是 custom-1、custom-2，按规则包的角色变量校验数值
+    if (body.custom.length) {
+      const made = body.custom.map((x, i) => {
+        try {
+          return { id: `custom-${i + 1}`, name: x.name, occupation: x.occupation, public: x.public, values: checkSheet(doc.vars, x.values), items: [] }
+        } catch (e) {
+          if (e instanceof Rejected) throw new Conflict(e.message)
+          throw e
+        }
+      })
+      doc = { ...doc, investigators: [...doc.investigators.filter((v) => !made.some((m) => m.id === v.id)), ...made] }
+    }
     const state = initialState(doc, body.investigators, body.seed ?? crypto.randomUUID())
     const id = db.createSave(workId, label, version, body.session ?? null, doc, state)
     db.appendTurn(id, { player: null, input: '', narration: doc.meta.opening, events: [], calls: [], context: null, parts: [{ type: 'text', text: doc.meta.opening }] }, state)

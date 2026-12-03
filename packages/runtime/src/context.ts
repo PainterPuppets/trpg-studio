@@ -38,6 +38,8 @@ export function buildKpContext(doc: WorldDoc, s: GameState, recentText: string):
     const items = Object.entries(s.items).filter(([, pl]) => pl.kind === 'player' && pl.id === p.id).map(([id]) => doc.items.find((x) => x.id === id)?.name ?? id)
     const vars = varLine(doc, 'character', p.vars)
     out.push(`- ${p.id} ${p.name}（${inv?.occupation ?? ''}）在 ${doc.locations.find((l) => l.id === p.location)?.name ?? p.location}${vars ? `｜${vars}` : ''}${items.length ? `｜携带：${items.join('、')}` : ''}`)
+    // 角色的设定（玩家自建的角色全靠这段）：照它来扮演、来回应
+    if (inv?.public.trim()) out.push(`  设定：${inv.public.trim()}`)
   }
 
   const here = [...new Set(s.players.map((p) => p.location))]

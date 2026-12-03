@@ -57,6 +57,8 @@ describe('关系表', () => {
     s = execute(doc, s, 'move_player', { player: 'p1', to: 'ferry-dock', reason: 't' }).state
     const ctx = buildKpContext(doc, s, '')
     expect(ctx.text).toContain('厌恶他')
+    // 角色的设定也给主持人（玩家自建的角色全靠这段）
+    expect(ctx.text).toContain(`设定：${doc.investigators[0].public.trim().slice(0, 10)}`)
     expect(ctx.text).not.toContain('聊得很投机')
     // 改写和删除
     const id = s.relations[0].id

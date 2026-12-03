@@ -186,6 +186,8 @@ export const Meta = z.object({
   kp: prose,
   /** 第一段叙述 */
   opening: prose,
+  /** 角色引导（玩家可见）：开局时告诉玩家可以扮演什么样的人、要想好什么。写了就默认让玩家自己建角色 */
+  guide: prose,
   startLocation: Id,
   /** 开局时间：第几天、几点 */
   startDay: z.number().int().default(1),

@@ -50,6 +50,21 @@ export function coerce(d: VarDef, value: unknown, owner: Vars): VarValue {
   }
 }
 
+/** 开局时玩家自建角色要填的变量：玩家看得到的角色变量，跟着别的变量走的（copy，例如 HP 上限）不用填 */
+export const sheetDefs = (defs: VarDef[]) => defs.filter((d) => d.scope === 'character' && d.visibility === 'player' && !d.copy)
+
+/** 校验玩家填的角色卡：只能填 sheetDefs 里的变量，类型不对就拒绝，数值按上下限截断 */
+export function checkSheet(defs: VarDef[], values: Record<string, unknown>): Record<string, VarValue> {
+  const allowed = sheetDefs(defs)
+  const out: Record<string, VarValue> = {}
+  for (const [k, v] of Object.entries(values)) {
+    const d = allowed.find((x) => x.id === k)
+    if (!d) throw new Rejected(`角色卡里没有可以填的「${k}」。可以填：${allowed.map((x) => x.name).join('、') || '无'}`)
+    out[k] = coerce(d, v, {})
+  }
+  return out
+}
+
 export type Owner = { kind: 'player'; id: string; vars: Vars } | { kind: 'npc'; id: string; vars: Vars } | { kind: 'game'; id: 'game'; vars: Vars }
 
 /** 变量的主人：玩家角色 id（p1）、NPC id，或 game */

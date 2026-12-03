@@ -35,7 +35,7 @@ export function blankDoc(title = '未命名作品', ruleset?: string): WorldDoc 
 }
 function bare(title: string, investigator: boolean): WorldDoc {
   return {
-    meta: { title, subtitle: '', premise: '', kp: '', opening: '（这是第一段叙述。在「模组总览 → 开场」里改写它。）', startLocation: 'start', startDay: 1, startHour: 9, rules: '' },
+    meta: { title, subtitle: '', premise: '', kp: '', opening: '（这是第一段叙述。在「剧本总览 → 开场」里改写它。）', guide: '', startLocation: 'start', startDay: 1, startHour: 9, rules: '' },
     locations: [{ id: 'start', name: '起点', public: '（玩家在这里看到的场景。在地点「起点」里改写它。）', kp: '', exits: [] }],
     npcs: [],
     items: [],

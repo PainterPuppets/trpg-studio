@@ -5,6 +5,7 @@ import { SettingsModal, shortModel } from './Settings'
 import { INVESTIGATOR_TEMPLATES, termsOf } from '@trpg/schema'
 
 import { get, post, type WorkInfo, type WorldDoc } from './api'
+import { SheetFields } from './EntityForm'
 
 export const navigate = (path: string) => {
   window.location.hash = path
@@ -99,19 +100,52 @@ export function Header(props: { title: string; info?: WorkInfo; right?: ReactNod
   )
 }
 
+type Draft = { name: string; occupation: string; public: string; values: Record<string, unknown> }
+const emptyDraft = (): Draft => ({ name: '', occupation: '', public: '', values: {} })
+
+/**
+ * 开局：选剧本预设的角色（和 CoC 的默认车卡），或者自己创建一个（参考酒馆的 Persona）。
+ * 自建角色的数值表按规则包的角色变量生成，带默认值；剧本写了「角色引导」时默认就是自己创建。
+ * 上次在这个剧本里建的角色记在本机，下次直接填好。
+ */
 export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; workId: string; source: { version: number } | { session: string }; onClose: () => void }) {
-  const [picked, setPicked] = useState<string[]>(doc.investigators[0] ? [doc.investigators[0].id] : [])
+  const T = termsOf(doc.meta)
+  const guide = doc.meta.guide?.trim() ?? ''
+  const lastKey = `character.${workId}`
+  const last = (() => {
+    try {
+      return JSON.parse(localStorage.getItem(lastKey) ?? 'null') as Draft | null
+    } catch {
+      return null
+    }
+  })()
+  const [picked, setPicked] = useState<string[]>(guide || !doc.investigators[0] ? ['custom'] : [doc.investigators[0].id])
+  const [draft, setDraft] = useState<Draft>(() => last ?? emptyDraft())
   // 默认车卡是 CoC 的角色卡：规则包有这些变量时才提供
   const templatesFit = ['hp', 'san', 'skills'].every((id) => doc.vars.some((x) => x.id === id && x.scope === 'character'))
+  const templates = templatesFit ? INVESTIGATOR_TEMPLATES : []
+  /** 自建角色要填的：玩家看得到的角色变量，跟着别的变量走的（HP 上限这类）不用填 */
+  const sheet = doc.vars.filter((v) => v.scope === 'character' && v.visibility === 'player' && !v.copy)
   const [seed, setSeed] = useState('')
   const [names, setNames] = useState<Record<string, string>>({})
   const toggle = (id: string, on: boolean) => setPicked(on ? [...picked, id].slice(-2) : picked.filter((x) => x !== id))
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  /** 从一个预设开始改：换成它的数值；身份、设定只在还没写时拷过来，不覆盖玩家写的 */
+  const startFrom = (id: string) => {
+    const v = doc.investigators.find((x) => x.id === id) ?? templates.find((t) => t.id === id)?.make()
+    if (!v) return setDraft(emptyDraft())
+    const keep = Object.fromEntries(Object.entries(v.values).filter(([k]) => sheet.some((d) => d.id === k)))
+    setDraft({ name: draft.name, occupation: draft.occupation.trim() || v.occupation, public: draft.public.trim() || v.public, values: structuredClone(keep) })
+  }
+  const customOn = picked.includes('custom')
+  const ready = picked.length > 0 && (!customOn || draft.name.trim())
   const start = async () => {
     setBusy(true)
     try {
-      const { id } = await post<{ id: string }>(`/works/${workId}/saves`, { ...source, investigators: picked, seed: seed || undefined, names })
+      const custom = customOn ? [{ ...draft, name: draft.name.trim() }] : []
+      const { id } = await post<{ id: string }>(`/works/${workId}/saves`, { ...source, investigators: picked.map((x) => (x === 'custom' ? 'custom-1' : x)), seed: seed || undefined, names, custom })
+      if (customOn) localStorage.setItem(lastKey, JSON.stringify(custom[0]))
       navigate(`/play/${id}`)
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e))
@@ -125,13 +159,65 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
         <p className="dim" style={{ margin: 0, lineHeight: 1.7, fontSize: 13 }}>
           {doc.meta.premise}
         </p>
-        <span className="label">选择{termsOf(doc.meta).character}（1–2 名）{doc.investigators.length ? ' · 剧本提供' : ''}</span>
+        <span className="label">选择{T.character}（1–2 名）</span>
+        <div className={`pick ${customOn ? 'on' : ''}`} data-testid="custom-character">
+          <input type="checkbox" aria-label={`自己创建${T.character}`} checked={customOn} onChange={(e) => toggle('custom', e.target.checked)} />
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, minWidth: 0 }}>
+            <strong style={{ fontWeight: 500 }} onClick={() => toggle('custom', !customOn)}>
+              自己创建 <span className="dim">· 名字、设定{sheet.length ? '、数值' : ''}由你来定</span>
+            </strong>
+            {customOn && (
+              <>
+                {guide && <p className="hint" style={{ margin: 0, whiteSpace: 'pre-wrap', lineHeight: 1.7 }}>{guide}</p>}
+                {last && <span className="hint mute">已填入你上次在这个剧本里建的{T.character}。</span>}
+                <div className="grid2">
+                  <label className="field">
+                    <span className="label">名字</span>
+                    <input aria-label={`${T.character}的名字`} value={draft.name} maxLength={40} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+                  </label>
+                  <label className="field">
+                    <span className="label">身份（可选）</span>
+                    <input aria-label="身份" value={draft.occupation} maxLength={40} placeholder="职业、头衔、一句话身份" onChange={(e) => setDraft({ ...draft, occupation: e.target.value })} />
+                  </label>
+                </div>
+                <label className="field">
+                  <span className="label">设定</span>
+                  <textarea aria-label={`${T.character}的设定`} rows={4} value={draft.public} placeholder={guide ? '按上面的引导写：背景、性格、目标……' : '背景、性格、目标、和这个故事有什么关系……主持人会照这段来对待你'} onChange={(e) => setDraft({ ...draft, public: e.target.value })} />
+                </label>
+                {sheet.length > 0 && (
+                  <>
+                    {(doc.investigators.length > 0 || templates.length > 0) && (
+                      <label className="field">
+                        <span className="label">数值从哪里开始</span>
+                        <select aria-label="数值从哪里开始" defaultValue="" onChange={(e) => startFrom(e.target.value)}>
+                          <option value="">默认值</option>
+                          {doc.investigators.map((v) => (
+                            <option key={v.id} value={v.id}>
+                              照着 {v.name}（剧本预设）
+                            </option>
+                          ))}
+                          {templates.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              照着默认车卡 · {t.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <SheetFields defs={sheet} values={draft.values as Record<string, any>} onChange={(v) => setDraft({ ...draft, values: v })} />
+                  </>
+                )}
+              </>
+            )}
+          </span>
+        </div>
+        {doc.investigators.length > 0 && <span className="label">剧本预设</span>}
         {doc.investigators.map((v) => (
           <label key={v.id} className={`pick ${picked.includes(v.id) ? 'on' : ''}`}>
             <input type="checkbox" checked={picked.includes(v.id)} onChange={(e) => toggle(v.id, e.target.checked)} />
             <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               <strong style={{ fontWeight: 500 }}>
-                {v.name} <span className="dim">· {v.occupation}{v.age ? ` · ${v.age} 岁` : ''}</span>
+                {v.name} <span className="dim">{v.occupation ? `· ${v.occupation}` : ''}{v.age ? ` · ${v.age} 岁` : ''}</span>
               </strong>
               <span className="dim" style={{ fontSize: 12 }}>
                 {v.public}
@@ -139,8 +225,8 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
             </span>
           </label>
         ))}
-        {templatesFit && <span className="label">默认车卡</span>}
-        {(templatesFit ? INVESTIGATOR_TEMPLATES : []).map((t) => {
+        {templates.length > 0 && <span className="label">默认车卡</span>}
+        {templates.map((t) => {
           const v = t.make(names[t.id])
           const vals = v.values as { hp: number; san: number; mp: number; skills: Record<string, number> }
           const on = picked.includes(t.id)
@@ -170,7 +256,7 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
           <button className="btn ghost" type="button" onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" type="button" disabled={!picked.length || busy} onClick={start}>
+          <button className="btn primary" type="button" disabled={!ready || busy} onClick={start} title={customOn && !draft.name.trim() ? `给${T.character}起个名字` : undefined}>
             开始
           </button>
         </div>

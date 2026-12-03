@@ -231,6 +231,30 @@ test('默认车卡开局；导入导出对话框；老韩屋子的后窗要先�
   await expect(page.getByRole('button', { name: '→ 翻窗出去 · 渡口' })).toBeVisible()
 })
 
+test('自己创建角色：名字、设定，数值照默认车卡开始改；下次开局自动填好', async ({ page }) => {
+  await openDemo(page)
+  await page.getByRole('button', { name: /▶ 试玩/ }).click()
+  const dlg = page.getByRole('dialog', { name: '开始试玩' })
+  await dlg.getByRole('checkbox', { name: '林之远' }).uncheck()
+  await dlg.getByRole('checkbox', { name: '自己创建调查员' }).check()
+  // 没起名字不能开始
+  await expect(dlg.getByRole('button', { name: '开始', exact: true })).toBeDisabled()
+  await dlg.getByLabel('调查员的名字').fill('许一鸣')
+  await dlg.getByLabel('调查员的设定').fill('十七岁的报馆学徒，胆子大，想当记者。')
+  await dlg.getByLabel('数值从哪里开始').selectOption({ label: '照着默认车卡 · 侦查系' })
+  await expect(dlg.getByLabel('身份')).toHaveValue('私家侦探')
+  await expect(dlg.getByLabel('调查员的设定')).toHaveValue('十七岁的报馆学徒，胆子大，想当记者。')
+  await page.screenshot({ path: 'test-results/custom-character.png' })
+  await dlg.getByRole('button', { name: '开始', exact: true }).click()
+  await expect(page.getByTestId('story')).toContainText('周晚晴把你让进茶馆前堂')
+  await expect(page.getByText('许一鸣').first()).toBeVisible()
+  // 再开一局：上次的角色已经填好
+  await page.getByRole('button', { name: '回到编辑器' }).click()
+  await page.getByRole('button', { name: /▶ 试玩/ }).click()
+  await dlg.getByRole('checkbox', { name: '自己创建调查员' }).check()
+  await expect(dlg.getByLabel('调查员的名字')).toHaveValue('许一鸣')
+})
+
 test('模型设置：添加服务商，key 不回显，顶栏显示当前模型', async ({ page }) => {
   await openDemo(page)
   await page.getByRole('button', { name: '模型设置' }).first().click()

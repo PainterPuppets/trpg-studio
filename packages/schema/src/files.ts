@@ -43,7 +43,7 @@ export const defaultPath = (kind: Kind | 'meta', id: string, scriptKind?: keyof 
 
 /** 各类型正文里允许的二级标题 → 字段 */
 const SECTIONS: Partial<Record<Kind | 'meta', Record<string, string>>> = {
-  meta: { 前情: 'premise', 开场: 'opening', '仅 KP': 'kp' },
+  meta: { 前情: 'premise', 开场: 'opening', 角色引导: 'guide', '仅 KP': 'kp' },
   locations: { 玩家可见: 'public', '仅 KP': 'kp' },
   npcs: { 玩家可见: 'public', '仅 KP': 'kp' },
   items: { 玩家可见: 'public', '仅 KP': 'kp' },
@@ -223,6 +223,7 @@ export function parseModule(files: FileTree): ParseResult {
         startHour: fm.start_hour ?? 9,
         premise: sec.premise ?? '',
         opening: sec.opening ?? '',
+        guide: sec.guide ?? '',
         kp: sec.kp ?? '',
       }
       continue
@@ -344,7 +345,7 @@ const jsFile = (fm: Record<string, unknown>, code: string) => `/*---\n${yaml(fm)
 export function renderMeta(m: Meta): string {
   return file(
     { id: 'module', type: 'module', title: m.title, ...(m.subtitle ? { subtitle: m.subtitle } : {}), start: m.startLocation, start_day: m.startDay, start_hour: m.startHour },
-    [section('前情', m.premise), section('开场', m.opening), section('仅 KP', m.kp)].filter(Boolean).join('\n'),
+    [section('前情', m.premise), section('开场', m.opening), section('角色引导', m.guide), section('仅 KP', m.kp)].filter(Boolean).join('\n'),
   )
 }
 

@@ -108,6 +108,7 @@ export function EntityForm(props: {
           </div>
           {text('premise', '前情 · 玩家可见', '开局前告诉玩家的委托与背景', 5)}
           {text('opening', '开场叙述', '试玩开始时的第一段文字', 4)}
+          {text('guide', sp(`角色引导 · 玩家可见`), `开局时引导玩家自己创建${T.character}：可以扮演什么样的人、要想好什么（比如「你是来参加恋综的素人嘉宾：写下职业、性格和想找什么样的人」）。写了就默认让玩家自己建；不写就默认选剧本预设的${T.character}。`, 3)}
           {kpText('kp', sp(`剧本总览 · 仅${T.host}（每轮都给 AI）`), '真相、剧情流程、高潮与结局、主持要点。用自然语言写，AI 会自己理解。', 16)}
           {line('ruleset', '规则包')}
           <div className="grid2">
@@ -475,7 +476,7 @@ function StatsField({ label, value, onChange, readOnly }: { label: string; value
 }
 
 /** 角色卡数值：按规则包的角色变量逐项填 */
-function SheetFields({ defs, values, onChange, readOnly }: { defs: { id: string; name: string; type: string; initial?: unknown }[]; values: Record<string, any>; onChange: (v: Record<string, any>) => void; readOnly?: boolean }) {
+export function SheetFields({ defs, values, onChange, readOnly }: { defs: { id: string; name: string; type: string; initial?: unknown }[]; values: Record<string, any>; onChange: (v: Record<string, any>) => void; readOnly?: boolean }) {
   if (!defs.length) return <span className="hint mute">这套规则没有角色数值。</span>
   const put = (k: string, v: unknown) => onChange({ ...values, [k]: v })
   const lists = defs.filter((x) => x.type === 'numbers')

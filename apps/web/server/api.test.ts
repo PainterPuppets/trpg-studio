@@ -553,6 +553,25 @@ describe('默认车卡', () => {
   })
 })
 
+describe('玩家自建角色', () => {
+  it('名字、设定、数值由玩家填：数值按规则包的角色变量校验（截断、不认识的拒绝），设定进主持人的上下文；作品本身不变', async () => {
+    const custom = { name: '许一鸣', occupation: '报馆学徒', public: '十七岁，胆子大，想当记者。', values: { hp: 9, san: 120, skills: { 侦查: 55 } } }
+    const r = await req('POST', `/works/${work}/saves`, { investigators: ['custom-1', 'lin-zhiyuan'], custom: [custom], seed: 'c' })
+    expect(r.status).toBe(200)
+    const p = (await req('GET', `/play/${r.json.id}`)).json
+    expect(p.view.players.map((x: any) => x.name)).toEqual(['许一鸣', '林之远'])
+    const val = (id: string) => p.view.players[0].sheet.find((e: any) => e.id === id)?.value
+    expect(val('hp')).toBe(9)
+    expect(val('san')).toBeLessThanOrEqual(99)
+    const bad = await req('POST', `/works/${work}/saves`, { investigators: ['custom-1'], custom: [{ ...custom, values: { 魅力: 3 } }] })
+    expect(bad.status).toBe(409)
+    expect(bad.json.error).toContain('魅力')
+    expect((await req('POST', `/works/${work}/saves`, { investigators: ['custom-1'], custom: [{ ...custom, values: { hp: '很多' } }] })).status).toBe(409)
+    const head = (await req('GET', `/works/${work}`)).json.work.head
+    expect((await req('GET', `/works/${work}/versions/${head}`)).json.doc.investigators.some((v: any) => v.id.startsWith('custom-'))).toBe(false)
+  })
+})
+
 describe('上下文压缩', () => {
   /** 记下模型每一步看到的历史；compact = 被要求写摘要时 */
   const recorder = (step: (h: any[], n: number) => ModelTurn) => {
