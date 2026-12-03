@@ -1,5 +1,6 @@
 // 编辑 Agent 的查资料、跑脚本工具
-import { DEMO_SEED as doc } from '@trpg/schema/seed'
+import { applyChanges } from '@trpg/schema'
+import { blankDoc, DEMO_SEED as doc, NO_RULESET, RULESETS } from '@trpg/schema/seed'
 import { describe, expect, it } from 'vitest'
 
 import { assistantTools, dispatch, htmlToText, type Proposal, runScript, webFetch } from '../src'
@@ -34,6 +35,30 @@ describe('run_script（QuickJS 沙箱）', () => {
     const bad = await dispatch(tools, { id: 'b', name: 'run_script', input: { code: 'change({ op: "patch", kind: "npcs", id: "nobody", fields: { kp: "x" } })' } })
     expect(bad.isError).toBe(true)
     expect(bad.content).toContain('提案不合法')
+  })
+})
+
+describe('规则包：list_rulesets / apply_ruleset', () => {
+  it('不带规则的空白剧本套上 CoC：整包变成一份提案；再换成纯叙事会删掉 CoC 的变量和脚本；自动接受后不重复叠加', async () => {
+    let cur = blankDoc('综艺', NO_RULESET)
+    expect(cur.meta.ruleset).toBe('')
+    expect(cur.vars).toEqual([])
+    const got: Proposal[] = []
+    // 模拟自动模式：提案直接写进当前文档
+    const tools = assistantTools(() => cur, (p) => (got.push(p), (cur = applyChanges(cur, p.changes)), { id: `cs_${got.length}`, applied: true }), undefined, { caps, rulesets: RULESETS })
+    const list = await dispatch(tools, { id: 'l', name: 'list_rulesets', input: {} })
+    expect(list.content).toContain('coc7')
+    const r = await dispatch(tools, { id: 'a', name: 'apply_ruleset', input: { id: 'coc7' } })
+    expect(r.isError).toBe(false)
+    expect(r.content).toContain('已自动接受')
+    expect(cur.meta.ruleset).toBe('克苏鲁的呼唤 7 版')
+    expect(cur.vars.map((v) => v.id)).toContain('san')
+    expect(cur.scripts.map((x) => x.id)).toContain('roll_check')
+    await dispatch(tools, { id: 'b', name: 'apply_ruleset', input: { id: 'narrative' } })
+    expect(cur.meta.ruleset).toBe('纯叙事')
+    expect(cur.vars).toEqual([])
+    expect(cur.scripts).toEqual([])
+    expect((await dispatch(tools, { id: 'c', name: 'apply_ruleset', input: { id: 'dnd' } })).content).toContain('没有 id 为「dnd」的规则包')
   })
 })
 

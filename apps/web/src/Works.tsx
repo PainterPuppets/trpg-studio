@@ -286,6 +286,7 @@ function NewWork({ onClose }: { onClose: () => void }) {
                       {r.label} —— {r.blurb}
                     </option>
                   ))}
+                  <option value="none">不带规则 —— 之后自己加变量和规则，或让 Agent 套一个规则包</option>
                 </select>
                 <span className="hint">规则包整份复制进剧本（「规则」一栏），之后可以随意改。</span>
               </label>

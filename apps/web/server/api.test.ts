@@ -144,6 +144,14 @@ describe('从设定集起草', () => {
     expect(db.attachments(ok.json.sid)).toHaveLength(2)
     expect((await req('GET', '/works')).json.length).toBe(n + 1)
   })
+  it('从输入框起草的剧本不带规则包：没有变量、脚本，读回来也不会被补成 CoC', async () => {
+    const ok = await draft('一档恋爱综艺的第一期录制', [])
+    const doc = (await req('GET', `/works/${ok.json.id}/versions/1`)).json.doc
+    expect(doc.meta.ruleset).toBe('')
+    expect(doc.vars).toEqual([])
+    expect(doc.scripts).toEqual([])
+    expect(doc.investigators[0].values).toEqual({})
+  })
 })
 
 describe('对话：同一个草稿里的多段 Agent 对话', () => {

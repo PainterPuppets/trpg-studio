@@ -2,7 +2,7 @@
 import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
 import { type GameEvent, type GameState, initialState, playerView, scriptIssues } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, INVESTIGATOR_TEMPLATES, isTemplateId, references, validate, type WorldDoc } from '@trpg/schema'
-import { RULESETS, STARTERS } from '@trpg/schema/seed'
+import { NO_RULESET, RULESETS, STARTERS } from '@trpg/schema/seed'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
 import { Hono } from 'hono'
@@ -172,7 +172,8 @@ export function createApp(opts: AppOptions) {
         throw e
       }
     }
-    const id = db.createWork(STARTERS.blank.doc(title || 'AI 起草中'), '新建空白作品（AI 起草）', STARTERS.blank.files(title || 'AI 起草中'))
+    // 不带规则包：要不要套 CoC 之类的规则由 Agent 按设想决定
+    const id = db.createWork(STARTERS.blank.doc(title || 'AI 起草中', NO_RULESET), '新建空白作品（AI 起草）', STARTERS.blank.files(title || 'AI 起草中', NO_RULESET))
     const sid = db.workspace(id)
     const attachments = read.map(({ file, r }) => db.addAttachment(sid, { name: file.name, kind: r.kind, size: file.size, text: r.text, truncated: r.truncated, pages: r.pages, mediaType: r.mediaType, data: r.data }))
     return c.json({ id, sid, attachments })
@@ -405,6 +406,7 @@ export function createApp(opts: AppOptions) {
         history,
         attachments: files.length ? attachmentSource(db, files, caps) : undefined,
         outputs: store,
+        rulesets: RULESETS,
         on: handlers,
         signal: sig,
         // 自动模式：提出即接受，写进草稿（仍要作者点「保存」才进正式版本）；接受不了就留着等审阅

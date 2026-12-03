@@ -47,11 +47,12 @@ export const ASSISTANT_SYSTEM = `你是跑团模组编辑器里的创作助手�
 - 提案的去向看工具结果：等作者审阅，或者（作者开了自动模式）已经自动写进草稿。两种都还不是正式版本，作者点「保存」才算数，自动写进的也能撤回。提案后用一两句话说明改了什么、为什么。
 - 只是提问时直接回答，不要提案。
 
-从零起草（作者消息以「（从零起草）」开头，作品是空白的，只有一个「起点」地点和一名默认调查员）：
+从零起草（作者消息以「（从零起草）」开头，作品是空白的：一个「起点」地点、一名默认角色「主角」，还没有规则包，没有变量和骰子工具）：
+- 先定规则。作者点名了规则就照办；克苏鲁、调查恐怖这类跑团题材，用 apply_ruleset 套上 coc7，并把默认角色改成一名合适的调查员（values 写全 stats、skills、hp、san、mp、money）；其他题材（综艺、恋爱、日常、宫斗、纯故事……）用不上骰子就不套规则包，需要追踪的数值（比如综艺的人气、好感）用 propose_changes 加几个 vars，在 meta.rules 里用几句话写清主持人怎么裁定。拿不准就不套，在说明里告诉作者以后可以加。
 - 按作者的一句话设想，一次提出一份能直接开玩的骨架：meta（title、subtitle、premise、opening、kp，kp 里写清真相、流程和至少两种结局，startLocation 指向开局地点）；4–6 个地点，出口要双向连通；3–5 个 NPC（每人写清 public 和 kp：秘密、怎样才会松口）；1–2 个任务（3 个步骤）；2–3 条世界书（至少一条 always 的时代背景）。
-- 「起点」可以用 patch 改名改写成开局地点，不必删除。调查员保留默认的那一个。
+- 「起点」可以用 patch 改名改写成开局地点，不必删除。默认角色可以按设想改写（名字、身份、背景），不要删。
 - 尽量放进一次 propose_changes；太长可以分两三次（后面的提案可以引用前面新建的实体）。要写得紧凑：每段 public 一两句，每段 kp 两三句，meta.kp 不超过四百字。作者之后会让你逐个扩写。
-- 不要先读其他实体，作品是空的。附了文档的话先读文档（长的先看结构、再读要用的部分），按文档起草，文档没写的再按设想补；没附文档就直接提案。
+- 不要先读其他实体，作品是空的（要套规则包时可以先 list_rulesets）。附了文档的话先读文档（长的先看结构、再读要用的部分），按文档起草，文档没写的再按设想补；没附文档就直接提案。
 - 先提案，再用三五句话说明这个模组怎么玩、作者接下来最值得补什么。
 
 附件（作者上传的文档、图片：设定、大纲、旧模组、跑团记录、地图、人物立绘……）：
@@ -110,10 +111,31 @@ export function parsePages(spec: string | undefined, total: number): [number, nu
   return [a, b]
 }
 
+/** 平台自带的规则包（服务端从 rulesets/ 读好传进来）：Agent 可以整包套用，不用一个个文件抄 */
+export interface RulePack {
+  id: string
+  label: string
+  blurb: string
+  part: Pick<WorldDoc, 'vars' | 'scripts'> & { ruleset: string; rules: string }
+}
+
+/** 套用规则包 = 一组修改：换掉规则说明，删掉包里没有的变量和脚本，写入包里的 */
+export function rulePackChanges(d: WorldDoc, rs: RulePack): Change[] {
+  const varIds = new Set(rs.part.vars.map((v) => v.id))
+  const scriptIds = new Set(rs.part.scripts.map((x) => x.id))
+  return [
+    { op: 'meta', fields: { ruleset: rs.part.ruleset, rules: rs.part.rules } },
+    ...d.vars.filter((v) => !varIds.has(v.id)).map((v): Change => ({ op: 'delete', kind: 'vars', id: v.id })),
+    ...d.scripts.filter((x) => !scriptIds.has(x.id)).map((x): Change => ({ op: 'delete', kind: 'scripts', id: x.id })),
+    ...rs.part.vars.map((v): Change => ({ op: 'upsert', kind: 'vars', entity: structuredClone(v) as Record<string, unknown> })),
+    ...rs.part.scripts.map((x): Change => ({ op: 'upsert', kind: 'scripts', entity: structuredClone(x) as Record<string, unknown> })),
+  ]
+}
+
 /** 提案入库后的结果：只有 id = 等作者审阅；applied = 自动模式下已经写进草稿 */
 export type ProposeResult = string | { id: string; applied: boolean }
 
-export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => ProposeResult, files?: AttachmentSource, opts: { caps?: ModelCaps; fetcher?: typeof fetch; outputs?: OutputStore } = {}): ToolSet {
+export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => ProposeResult, files?: AttachmentSource, opts: { caps?: ModelCaps; fetcher?: typeof fetch; outputs?: OutputStore; rulesets?: RulePack[] } = {}): ToolSet {
   /** 这一轮已经提出、还没被接受的修改 */
   const staged: Change[] = []
   const caps = opts.caps ?? TEXT_ONLY
@@ -269,18 +291,37 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
         return hits
       },
     }),
+    ...(opts.rulesets?.length
+      ? {
+          list_rulesets: tool({
+            description: '列出平台自带的规则包（id、名字、简介）。作品当前用的规则包见 meta.ruleset',
+            input: z.object({}),
+            run: () => opts.rulesets!.map(({ id, label, blurb, part }) => ({ id, label, blurb, vars: part.vars.map((v) => v.name), tools: part.scripts.filter((x) => x.kind === 'tool').map((x) => x.id) })),
+          }),
+          apply_ruleset: tool({
+            description: '把一个平台规则包整包套用到作品：换掉规则说明，写入包里的变量和脚本（作品里原有的变量、脚本会被换掉）。作为一份提案提交，和 propose_changes 一样',
+            input: z.object({ id: z.string().describe('规则包 id，来自 list_rulesets') }),
+            run: ({ id }) => {
+              const rs = opts.rulesets!.find((r) => r.id === id)
+              if (!rs) throw new Error(`没有 id 为「${id}」的规则包，可选：${opts.rulesets!.map((r) => r.id).join('、')}`)
+              const cur = staged.length ? applyChanges(doc(), staged) : doc()
+              return propose(`套用规则包「${rs.label}」`, rulePackChanges(cur, rs))
+            },
+          }),
+        }
+      : {}),
     propose_changes: tool({
-      description: '提出一组修改（进入草稿等待作者审阅）。changes 的格式：{op:"patch",kind,id,fields} | {op:"upsert",kind,entity} | {op:"delete",kind,id} | {op:"meta",fields}',
+      description: '提出一组修改（进入草稿，等作者审阅或按作者设置自动接受）。changes 的格式：{op:"patch",kind,id,fields} | {op:"upsert",kind,entity} | {op:"delete",kind,id} | {op:"meta",fields}',
       input: z.object({ summary: z.string().describe('一句话说明这组修改'), changes: z.array(Change).min(1) }),
       run: ({ summary, changes }) => propose(summary, changes),
     }),
   }
 }
 
-export async function runAssistant(opts: { model: ChatModel; doc: () => WorldDoc; history: AgentMessage[]; onPropose: (p: Proposal) => ProposeResult; attachments?: AttachmentSource; outputs?: OutputStore; on?: AgentHandlers; signal?: AbortSignal }) {
+export async function runAssistant(opts: { model: ChatModel; doc: () => WorldDoc; history: AgentMessage[]; onPropose: (p: Proposal) => ProposeResult; attachments?: AttachmentSource; outputs?: OutputStore; rulesets?: RulePack[]; on?: AgentHandlers; signal?: AbortSignal }) {
   // 有附件时要读文档、可能分几次提案；查资料、跑脚本也要多走几步
   const maxSteps = opts.attachments?.list().length ? 24 : 16
-  const tools = assistantTools(opts.doc, opts.onPropose, opts.attachments, { caps: opts.model.caps, outputs: opts.outputs })
+  const tools = assistantTools(opts.doc, opts.onPropose, opts.attachments, { caps: opts.model.caps, outputs: opts.outputs, rulesets: opts.rulesets })
   const store = opts.outputs
   const budget = windowOf(opts.model) * 0.85 - estimateTokens(ASSISTANT_SYSTEM)
   return runAgent({

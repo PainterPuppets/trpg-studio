@@ -22,12 +22,16 @@ const demo = load(DEMO_DIR)
 export const DEMO_SEED: WorldDoc = demo.doc
 export const demoFiles = (): FileTree => ({ ...demo.files })
 
-const rulesetOf = (id?: string): Ruleset => RULESETS.find((r) => r.id === id) ?? DEFAULT_RULESET
+/** ruleset：规则包 id；'none' = 不带规则（规则名为空，读取时不会被补成 CoC），由 Agent 起草时自己决定要不要套规则包 */
+export const NO_RULESET = 'none'
+const rulesetOf = (id?: string): Ruleset | null => (id === NO_RULESET ? null : (RULESETS.find((r) => r.id === id) ?? DEFAULT_RULESET))
 
-/** 空白作品：一个起始地点 + 一名默认调查员，刚好能通过校验、能开局试玩。规则包整份复制进来 */
+/** 空白作品：一个起始地点 + 一名默认角色，刚好能通过校验、能开局试玩。规则包整份复制进来 */
 export function blankDoc(title = '未命名作品', ruleset?: string): WorldDoc {
   const rs = rulesetOf(ruleset)
-  return { ...bare(title, rs.id === 'coc7'), meta: { ...bare(title, true).meta, ruleset: rs.part.ruleset, rules: rs.part.rules }, vars: structuredClone(rs.part.vars), scripts: structuredClone(rs.part.scripts) }
+  const doc = bare(title, rs?.id === 'coc7')
+  if (!rs) return { ...doc, meta: { ...doc.meta, ruleset: '' } }
+  return { ...doc, meta: { ...doc.meta, ruleset: rs.part.ruleset, rules: rs.part.rules }, vars: structuredClone(rs.part.vars), scripts: structuredClone(rs.part.scripts) }
 }
 function bare(title: string, investigator: boolean): WorldDoc {
   return {
@@ -45,7 +49,8 @@ function bare(title: string, investigator: boolean): WorldDoc {
 /** 规则包的文件原样复制（保留作者能读的排版和注释），其余由序列化生成 */
 export const blankFiles = (title?: string, ruleset?: string): FileTree => {
   const rs = rulesetOf(ruleset)
-  return Object.fromEntries(Object.entries({ ...serializeModule(bare(title ?? '未命名作品', rs.id === 'coc7')), ...rs.files }).sort(([a], [b]) => a.localeCompare(b)))
+  const files = rs ? { ...serializeModule(bare(title ?? '未命名作品', rs.id === 'coc7')), ...rs.files } : serializeModule(blankDoc(title, NO_RULESET))
+  return Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b)))
 }
 
 export const STARTERS = {
