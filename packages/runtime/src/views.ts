@@ -1,102 +1,84 @@
-// 三种只读投影：玩家看到的、AI KP 能读的、AI 助手能读的试玩证据。
-import { accessible } from './engine'
-import type { GameEvent, GameState } from './engine'
-import type { Snapshot } from './snapshot'
+// 玩家视图：只含玩家可见文字。服务端只把这个发给试玩界面的玩家侧，KP 文字和关系表永远不在这里。
+import type { WorldDoc } from '@trpg/schema'
 
-/** 玩家视图：不含 GM 文本、未获得的线索、真相。 */
-export function playerView(snap: Snapshot, s: GameState) {
-  const here = snap.nodes[s.current]
-  const acc = accessible(snap, s)
-  const hints = new Set<string>()
-  for (const cid of here.clues) {
-    if (s.clues.includes(cid)) continue
-    for (const m of snap.clues[cid].methods) if (m.kind === 'skill' && !s.failed.includes(`${cid}:${m.skill}`)) hints.add(m.skill!)
-  }
-  return {
-    title: snap.title,
-    version: snap.version,
-    status: s.status,
-    ending: s.ending,
-    turn: s.turn,
-    scene: { id: here.id, title: here.title, text: here.player_text },
-    destinations: [...acc].filter(([id]) => !snap.nodes[id].proactive).map(([id, why]) => ({ id, title: snap.nodes[id].title, why })),
-    skillHints: [...hints],
-    endings: here.finale || here.endings.length ? here.endings.map((e) => e.split(/[：:]/)[0].trim()) : [],
-    clues: s.clues.map((cid) => {
-      const c = snap.clues[cid]
-      return { id: cid, title: c.title, text: c.player_text, leads: c.leads.filter((t) => snap.nodes[t]).map((t) => snap.nodes[t].title) }
-    }),
-    investigator: s.investigator,
-  }
-}
-export type PlayerView = ReturnType<typeof playerView>
+import { clockLabel, exitOpen, type GameState } from './state'
 
-/** KP 视图：AI KP 的全部可读材料 —— 当前场景（含 GM 文本）、此处的线索与获取方式、可去的节点、主动节点触发条件、调查员。 */
-export function kpView(snap: Snapshot, s: GameState) {
-  const here = snap.nodes[s.current]
-  return {
-    module: { title: snap.title, intro: snap.intro },
-    status: s.status,
+export interface PlayerView {
+  title: string
+  subtitle: string
+  premise: string
+  clock: string
+  ended: GameState['ended']
+  players: {
+    id: string
+    name: string
+    occupation: string
+    age?: number
+    hp: number
+    hpMax: number
+    san: number
+    sanStart: number
+    mp: number
+    luck: number
+    money: number
+    conditions: string[]
+    stats: Record<string, number>
+    skills: Record<string, number>
+    inventory: { id: string; name: string; public: string }[]
     scene: {
-      id: here.id,
-      title: here.title,
-      player_text: here.player_text,
-      gm_text: here.gm_text,
-      changes: here.changes,
-      endings: here.endings,
-      finale: here.finale,
-      children: here.children.map((c) => ({ id: c, title: snap.nodes[c].title })),
-    },
-    clues_here: here.clues.map((cid) => {
-      const c = snap.clues[cid]
-      return { id: cid, title: c.title, obtained: s.clues.includes(cid), methods: c.reveal, gated: c.gated, player_text: c.player_text, gm_text: c.gm_text }
-    }),
-    can_move_to: [...accessible(snap, s)].map(([id, why]) => ({ id, title: snap.nodes[id].title, why })),
-    proactive: Object.values(snap.nodes)
-      .filter((n) => n.proactive && n.id !== s.current)
-      .map((n) => ({ id: n.id, title: n.title, triggers: n.triggers })),
-    obtained_clues: s.clues.map((c) => snap.clues[c].title),
-    failed_checks: s.failed,
-    investigator: s.investigator,
-  }
+      id: string
+      name: string
+      public: string
+      exits: { to: string; label: string; name: string }[]
+      npcs: { id: string; name: string; title: string; public: string; status: string }[]
+      others: string[]
+    }
+  }[]
+  quests: { id: string; name: string; public: string; status: string; steps: string[]; done: number; hiddenSteps: number }[]
 }
 
-/** 试玩证据：给 AI 助手当只读材料，据此提修改建议。 */
-export function playtestEvidence(snap: Snapshot, s: GameState, events: GameEvent[]) {
-  const missed = s.visited.flatMap((nid) =>
-    snap.nodes[nid].clues
-      .filter((cid) => !s.clues.includes(cid))
-      .map((cid) => ({
-        clue: cid,
-        title: snap.clues[cid].title,
-        node: nid,
-        methods: snap.clues[cid].reveal,
-        failedWith: s.failed.filter((f) => f.startsWith(`${cid}:`)).map((f) => f.split(':')[1]),
-      })),
-  )
+export function playerView(doc: WorldDoc, s: GameState): PlayerView {
   return {
-    version: s.version,
-    turns: s.turn,
-    status: s.status,
-    ending: s.ending,
-    visited: s.visited,
-    unvisited: Object.keys(snap.nodes).filter((n) => !s.visited.includes(n)),
-    current: s.current,
-    turnsWithoutProgress: s.turn - s.lastProgress,
-    turnsAt: s.turnsAt,
-    cluesObtained: s.clues,
-    cluesMissed: missed,
-    failedRolls: events.filter((e) => e.type === 'roll' && !e.success).map((e) => (e.type === 'roll' ? { skill: e.skill, clue: e.clue, roll: e.roll, target: e.target } : null)),
-    rejectedKpCommands: events.filter((e) => e.type === 'rejected').map((e) => (e.type === 'rejected' ? { command: e.command, reason: e.reason } : null)),
+    title: doc.meta.title,
+    subtitle: doc.meta.subtitle,
+    premise: doc.meta.premise,
+    clock: clockLabel(s),
+    ended: s.ended,
+    players: s.players.map((p) => {
+      const inv = doc.investigators.find((v) => v.id === p.investigatorId)
+      const l = doc.locations.find((x) => x.id === p.location)
+      return {
+        id: p.id,
+        name: p.name,
+        occupation: inv?.occupation ?? '',
+        age: inv?.age,
+        hp: p.hp,
+        hpMax: p.hpMax,
+        san: p.san,
+        sanStart: p.sanStart,
+        mp: p.mp,
+        luck: p.stats['幸运'] ?? 0,
+        money: p.money,
+        conditions: p.conditions,
+        stats: p.stats,
+        skills: p.skills,
+        inventory: doc.items.filter((it) => s.items[it.id]?.kind === 'player' && (s.items[it.id] as { id: string }).id === p.id).map((it) => ({ id: it.id, name: it.name, public: it.public })),
+        scene: {
+          id: p.location,
+          name: l?.name ?? p.location,
+          public: l?.public ?? '',
+          exits: (l?.exits ?? []).filter((x) => exitOpen(s, p.location, x)).map((x) => ({ to: x.to, label: x.label, name: doc.locations.find((y) => y.id === x.to)?.name ?? x.to })),
+          npcs: doc.npcs.filter((n) => s.npcs[n.id]?.location === p.location).map((n) => ({ id: n.id, name: n.name, title: n.title, public: n.public, status: s.npcs[n.id].status })),
+          others: s.players.filter((o) => o.id !== p.id && o.location === p.location).map((o) => o.name),
+        },
+      }
+    }),
+    quests: doc.quests
+      .filter((q) => s.quests[q.id] && s.quests[q.id].status !== 'hidden')
+      .map((q) => {
+        const st = s.quests[q.id]
+        const shown = st.status === 'done' ? q.steps.length : Math.min(q.steps.length, st.done + 1)
+        return { id: q.id, name: q.name, public: q.public, status: st.status, steps: q.steps.slice(0, shown), done: st.done, hiddenSteps: q.steps.length - shown }
+      }),
   }
-}
-export type PlaytestEvidence = ReturnType<typeof playtestEvidence>
-
-/** 玩家看到的事件流：被拒绝的 KP 命令只说「被规则拒绝」（原因里可能有未获得的线索、没去过的节点），检定不暴露是为哪条线索。 */
-export function playerEvents(events: GameEvent[]): GameEvent[] {
-  return events.map((e) => {
-    if (e.type === 'rejected') return { type: 'rejected', turn: e.turn, command: null, reason: 'KP 的一个操作不符合模组规则，已被运行时拒绝' }
-    if (e.type === 'roll') return { ...e, clue: null }
-    return e
-  })
 }

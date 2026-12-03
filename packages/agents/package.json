@@ -1,2 +1,18 @@
-{ "name": "@trpg/agents", "private": true, "type": "module", "exports": { ".": "./src/index.ts" },
-  "dependencies": { "@trpg/schema": "workspace:*", "@trpg/runtime": "workspace:*", "zod": "^4.6.7", "@anthropic-ai/sdk": "^1.16.0" } }
+{
+  "name": "@trpg/agents",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.113",
+    "@ai-sdk/google": "^4.0.130",
+    "@ai-sdk/openai": "^4.0.127",
+    "@ai-sdk/openai-compatible": "^3.0.98",
+    "@trpg/runtime": "workspace:*",
+    "@trpg/schema": "workspace:*",
+    "ai": "^7.0.188",
+    "zod": "^4.6.7"
+  }
+}

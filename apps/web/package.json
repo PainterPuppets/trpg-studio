@@ -5,16 +5,23 @@
   "scripts": {
     "dev": "concurrently -k -n api,web -c blue,green \"tsx watch server/main.ts\" \"vite\"",
     "serve": "tsx server/main.ts",
-    "build": "vite build"
+    "build": "vite build",
+    "dev:e2e": "concurrently -k -n api,web \"tsx server/main.ts\" \"vite --bypass-lock\""
   },
   "dependencies": {
+    "@ai-sdk/react": "4.0.193",
     "@hono/node-server": "^2.1.11",
     "@trpg/agents": "workspace:*",
     "@trpg/runtime": "workspace:*",
     "@trpg/schema": "workspace:*",
+    "ai": "7.0.188",
+    "fflate": "^0.8.3",
     "hono": "^4.13.23",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-breaks": "^4.0.0",
+    "remark-gfm": "^4.0.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

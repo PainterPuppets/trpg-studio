@@ -6,7 +6,7 @@ export default defineConfig({
   timeout: 60_000,
   use: { baseURL: 'http://localhost:5199', screenshot: 'only-on-failure' },
   webServer: {
-    command: 'rm -f data/e2e.db* && TRPG_MOCK=1 TRPG_DB=data/e2e.db PORT=8799 WEB_PORT=5199 pnpm dev',
+    command: 'rm -f data/e2e.db* && TRPG_MOCK=1 TRPG_DB=$PWD/data/e2e.db PORT=8799 WEB_PORT=5199 pnpm --filter web dev:e2e',
     url: 'http://localhost:5199',
     reuseExistingServer: false,
     timeout: 60_000,

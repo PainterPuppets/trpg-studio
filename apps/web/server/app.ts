@@ -1,206 +1,606 @@
-// HTTP API。三方的边界在这里落地：
-// - 编辑器：读版本、提交 ops（乐观锁）、审阅/接受/拒绝提案；
-// - AI 助手：只拿到 createCapabilities() 给的读 + 提案能力；
-// - 玩家运行时：只拿到 playerView（不含 GM 文本、未获得线索），状态只经 step() 改变。
-import { AnthropicModel, assistantTools, ASSISTANT_SYSTEM, createCapabilities, hasAnthropicKey, MockAssistantModel, MockKpModel, runAgent, runKpTurn } from '@trpg/agents'
-import type { AgentMessage, ChatModel } from '@trpg/agents'
-import { compileSnapshot, playerEvents, playerView, playtestEvidence, startGame, step } from '@trpg/runtime'
-import type { GameEvent, GameState, Snapshot } from '@trpg/runtime'
-import { blankDoc, diffDocs, ProposalInput, validateDoc } from '@trpg/schema'
-import { loadLighthouse } from '@trpg/schema/seed'
+// HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
+import { type AgentHandlers, type ChatModel, chatModelFor, envProviders, type KpHandlers, listModels, MockAssistant, MockKp, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, testModel } from '@trpg/agents'
+import { type GameEvent, type GameState, initialState, playerView } from '@trpg/runtime'
+import { Change, ChangeError, diffDocs, INVESTIGATOR_TEMPLATES, isTemplateId, references, validate, type WorldDoc } from '@trpg/schema'
+import { STARTERS } from '@trpg/schema/seed'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
 import { Hono } from 'hono'
 import { z } from 'zod'
 
-import { InvalidOps, StaleVersion } from './db'
-import type { Db } from './db'
+import { Conflict, type Db, ImportError, NotFound } from './db'
+import { eventParts, legacyParts, type Part, type PlayMessage, replaceText, timelineParts } from './parts'
 
 export interface AppOptions {
   db: Db
-  /** 强制 mock（测试 / 演示）；否则有 key 就用真实模型 */
-  mock?: boolean
+  /** 测试可以注入模型；默认：有 key 用 Claude，否则 mock */
+  kpModel?: ChatModel
+  assistantModel?: ChatModel
 }
 
-export function createApp({ db, mock }: AppOptions) {
-  const useMock = mock ?? (process.env.TRPG_MOCK === '1' || !hasAnthropicKey())
-  const assistantModel = (): ChatModel => (useMock ? new MockAssistantModel() : new AnthropicModel())
-  const kpModel = (): ChatModel => (useMock ? new MockKpModel() : new AnthropicModel())
+/** TRPG_MOCK=1 时无论设置如何都用 mock（测试和 e2e 用） */
+class ModelError extends Error {}
+const modelFailure = (ref: string, e: unknown) => {
+  const msg = e instanceof Error ? e.message : String(e)
+  return `模型调用失败（${ref}）：${msg.slice(0, 300)}。可以在右上角的模型设置里换一个模型，或点「测试」检查 key 和地址。`
+}
+const forcedMock = () => process.env.TRPG_MOCK === '1'
+type Role = 'kp' | 'assistant'
+const ROLE_LABEL: Record<Role, string> = { kp: 'KP', assistant: 'Agent' }
 
-  const snapshots = new Map<string, Snapshot>()
-  const snapshot = (workId: string, version: number): Snapshot => {
-    const key = `${workId}@${version}`
-    let s = snapshots.get(key)
-    if (!s) {
-      const v = db.getVersion(workId, version)
-      if (!v) throw new HttpError(404, `版本 ${version} 不存在`)
-      s = compileSnapshot(v.doc, workId, version)
-      snapshots.set(key, s)
-    }
-    return s
-  }
-  const saveEvents = (saveId: string) => db.listTurns(saveId).flatMap((t) => t.events as GameEvent[])
-
-  if (!db.listWorks().length) db.createWork(loadLighthouse(), '从 quest-graph 示例 lighthouse 导入')
-
+export function createApp(opts: AppOptions) {
+  const { db } = opts
   const app = new Hono()
+
   app.onError((err, c) => {
-    if (err instanceof HttpError) return c.json({ error: err.message, ...err.extra }, err.status as 400)
-    if (err instanceof StaleVersion) return c.json({ error: err.message, code: 'stale', headVersion: err.head }, 409)
-    if (err instanceof InvalidOps) return c.json({ error: err.message, code: 'invalid', evaluation: { ...err.evaluation, doc: undefined } }, 422)
-    if (err instanceof z.ZodError) return c.json({ error: '请求格式不对', issues: err.issues }, 400)
+    if (err instanceof NotFound) return c.json({ error: err.message }, 404)
+    if (err instanceof ImportError) return c.json({ error: err.message, issues: err.issues }, 422)
+    if (err instanceof Conflict) return c.json({ error: err.message, detail: err.detail }, 409)
+    if (err instanceof ModelError) return c.json({ error: err.message }, 502)
+    if (err instanceof ChangeError || err instanceof z.ZodError) return c.json({ error: err.message }, 400)
     console.error(err)
-    return c.json({ error: String(err) }, 500)
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 500)
   })
-  const body = async <S extends z.ZodType>(c: { req: { json(): Promise<unknown> } }, s: S): Promise<z.infer<S>> => s.parse(await c.req.json().catch(() => ({})))
-  const work = (id: string) => {
-    const w = db.getWork(id)
-    if (!w) throw new HttpError(404, `作品 ${id} 不存在`)
-    return w
+
+  const api = new Hono()
+  // ---------- 模型与服务商 ----------
+  const stored = () => db.getSetting<ProviderConfig[]>('providers', [])
+  const allProviders = (): ProviderConfig[] => [...envProviders(), ...stored()]
+  const defaultRef = () => {
+    const env = envProviders()
+    if (env.some((p) => p.id === 'env-anthropic')) return `env-anthropic:${process.env.TRPG_MODEL ?? 'claude-opus-5-5'}`
+    return env[0]?.models[0] ? `${env[0].id}:${env[0].models[0]}` : 'mock'
+  }
+  const roles = (): Record<Role, string> => {
+    const r = db.getSetting<Partial<Record<Role, string>>>('roles', {})
+    return { kp: r.kp ?? defaultRef(), assistant: r.assistant ?? defaultRef() }
+  }
+  /** 当前角色用哪个模型；null = mock */
+  const resolve = (role: Role): { ref: string; model: ChatModel | null } => {
+    const ref = forcedMock() ? 'mock' : roles()[role]
+    return { ref, model: ref === 'mock' ? null : chatModelFor(ref, allProviders()) }
+  }
+  const publicProvider = (p: ProviderConfig & { source?: string }) => {
+    const { apiKey, ...rest } = p
+    return { ...rest, source: p.source ?? 'stored', hasKey: p.source === 'env' || !!apiKey, keyPreview: apiKey ? `${apiKey.slice(0, 3)}…${apiKey.slice(-4)}` : null }
   }
 
-  app.get('/api/config', (c) => c.json({ mode: useMock ? 'mock' : 'anthropic', model: useMock ? 'mock' : new AnthropicModel().name }))
+  api.get('/meta', (c) => c.json({ forcedMock: forcedMock(), roles: forcedMock() ? { kp: 'mock', assistant: 'mock' } : roles() }))
+  api.get('/settings', (c) =>
+    c.json({ forcedMock: forcedMock(), roles: roles(), providers: allProviders().map(publicProvider), presets: PROVIDER_PRESETS, roleLabels: ROLE_LABEL }),
+  )
+  api.put('/settings/roles', async (c) => {
+    const body = z.object({ kp: z.string().optional(), assistant: z.string().optional() }).parse(await c.req.json())
+    for (const ref of Object.values(body))
+      if (ref && ref !== 'mock')
+        try {
+          chatModelFor(ref, allProviders())
+        } catch (e) {
+          throw new Conflict(e instanceof Error ? e.message : String(e))
+        }
+    db.setSetting('roles', { ...db.getSetting('roles', {}), ...body })
+    return c.json({ roles: roles() })
+  })
+  api.put('/settings/providers/:id', async (c) => {
+    const id = c.req.param('id')
+    if (id.startsWith('env-')) throw new Conflict('环境变量里的服务商只能通过环境变量修改')
+    const body = (await c.req.json()) as Record<string, unknown>
+    const prev = stored().find((p) => p.id === id)
+    // 不传 apiKey 表示保留原来的 key（前端拿不到明文）
+    const next = ProviderConfig.parse({ ...body, id, apiKey: body.apiKey === undefined ? prev?.apiKey : body.apiKey || undefined })
+    db.setSetting('providers', [...stored().filter((p) => p.id !== id), next])
+    return c.json(publicProvider(next))
+  })
+  api.delete('/settings/providers/:id', (c) => {
+    const id = c.req.param('id')
+    db.setSetting('providers', stored().filter((p) => p.id !== id))
+    // 正在用这个服务商的角色退回默认
+    const r = db.getSetting<Partial<Record<Role, string>>>('roles', {})
+    db.setSetting('roles', Object.fromEntries(Object.entries(r).filter(([, ref]) => !ref?.startsWith(`${id}:`))))
+    return c.json({ ok: true })
+  })
+  api.get('/settings/providers/:id/models', async (c) => {
+    const p = allProviders().find((x) => x.id === c.req.param('id'))
+    if (!p) throw new NotFound('服务商不存在')
+    return c.json(await listModels(p))
+  })
+  api.post('/settings/test', async (c) => {
+    const body = z.object({ ref: z.string() }).parse(await c.req.json())
+    return c.json(await testModel(body.ref, allProviders()))
+  })
 
-  // ---------------- 作品与版本（编辑器） ----------------
-  app.get('/api/works', (c) => c.json(db.listWorks()))
-  app.post('/api/works', async (c) => {
-    const { title, from } = await body(c, z.object({ title: z.string().min(1).max(80), from: z.enum(['blank', 'lighthouse']).default('blank') }))
-    const doc = from === 'lighthouse' ? loadLighthouse() : blankDoc(`work-${Date.now().toString(36)}`, title)
-    doc.meta.title = title
-    const id = db.createWork(doc, from === 'lighthouse' ? '从 lighthouse 种子创建' : '新建空白作品')
-    return c.json({ id }, 201)
+  // ---------- 作品 ----------
+  api.get('/works', (c) => c.json(db.listWorks()))
+  // 新建作品：从示例模组或空白作品开始。「用一句话让 AI 起草」= 空白作品 + 一个会话，前端把设想发给创作助手（走同一条提案 → 草稿 → 合并的路）
+  api.post('/works', async (c) => {
+    const body = z.object({ starter: z.enum(['demo', 'blank']).default('demo'), title: z.string().trim().max(40).optional() }).parse(await c.req.json().catch(() => ({})))
+    const st = STARTERS[body.starter]
+    const title = body.title || undefined
+    if (body.starter === 'blank') return c.json({ id: db.createWork(STARTERS.blank.doc(title), '新建空白作品', STARTERS.blank.files(title)) })
+    return c.json({ id: db.createWork(st.doc(), `从${st.label}创建`, st.files()) })
   })
-  app.get('/api/works/:id', (c) => {
-    const w = work(c.req.param('id'))
-    const v = db.getVersion(w.id, w.head)!
-    return c.json({ work: w, version: w.head, doc: v.doc, diagnostics: validateDoc(v.doc).diagnostics })
+  if (!db.listWorks().length) db.createWork(STARTERS.demo.doc(), `从${STARTERS.demo.label}创建`, STARTERS.demo.files())
+
+  // ---------- 导入导出：文件夹（JSON：路径 → 文本）或 zip ----------
+  const readUpload = async (c: { req: { header(n: string): string | undefined; arrayBuffer(): Promise<ArrayBuffer>; json(): Promise<unknown> } }) => {
+    const type = c.req.header('content-type') ?? ''
+    const raw = type.includes('zip') || type.includes('octet-stream') ? zipToTree(new Uint8Array(await c.req.arrayBuffer())) : z.object({ files: z.record(z.string(), z.string()) }).parse(await c.req.json()).files
+    return cleanTree(raw)
+  }
+  api.post('/works/import', async (c) => c.json(db.importWork(await readUpload(c), '导入文件夹')))
+  api.post('/works/:id/import', async (c) => {
+    const base = Number(c.req.query('base'))
+    if (!Number.isInteger(base)) throw new Conflict('缺少 base（当前主线版本号）')
+    return c.json(db.importVersion(c.req.param('id'), base, await readUpload(c)))
   })
-  app.get('/api/works/:id/versions', (c) => c.json(db.listVersions(work(c.req.param('id')).id)))
-  app.get('/api/works/:id/versions/:v', (c) => {
-    const w = work(c.req.param('id'))
-    const v = db.getVersion(w.id, Number(c.req.param('v')))
-    if (!v) throw new HttpError(404, '版本不存在')
-    const parent = v.parent ? db.getVersion(w.id, v.parent)!.doc : null
-    return c.json({ ...v, diff: parent ? diffDocs(parent, v.doc) : [], diagnostics: validateDoc(v.doc).diagnostics })
+  api.get('/works/:id/files', (c) => {
+    const w = db.work(c.req.param('id'))
+    const v = c.req.query('version') ? Number(c.req.query('version')) : w.head
+    return c.json({ version: v, files: db.versionFiles(w.id, v) })
   })
-  /** 创作者手动编辑：和 AI 提案用同一套 ops 与校验，但直接提交（创作者本人就是审阅者）。 */
-  app.post('/api/works/:id/ops', async (c) => {
-    const w = work(c.req.param('id'))
-    const input = await body(c, ProposalInput.extend({ message: z.string().default('手动编辑') }))
-    const r = db.commit(w.id, input.baseVersion, input.ops, 'user', input.message)
-    return c.json({ version: r.version, introduced: r.evaluation.introduced })
+  api.get('/works/:id/export.zip', (c) => {
+    const w = db.work(c.req.param('id'))
+    const v = c.req.query('version') ? Number(c.req.query('version')) : w.head
+    const files = db.versionFiles(w.id, v)
+    const zip = zipSync(Object.fromEntries(Object.entries(files).map(([p, t]) => [p, strToU8(t)])))
+    const name = encodeURIComponent(`${w.title}-v${v}.zip`)
+    return c.body(zip, 200, { 'content-type': 'application/zip', 'content-disposition': `attachment; filename*=UTF-8''${name}` })
   })
 
-  // ---------------- 提案（AI 助手提交，创作者审阅） ----------------
-  app.get('/api/works/:id/proposals', (c) => c.json(db.listProposals(work(c.req.param('id')).id)))
-  app.post('/api/proposals/:pid/accept', (c) => {
-    const p = db.getProposal(c.req.param('pid'))
-    if (!p) throw new HttpError(404, '提案不存在')
-    if (p.status !== 'pending') throw new HttpError(409, `提案已经是 ${p.status}`)
-    try {
-      const r = db.commit(p.work_id, p.base_version, p.ops, p.author, `接受提案：${p.rationale.slice(0, 60)}`)
-      db.setProposal(p.id, 'accepted', r.version)
-      return c.json({ version: r.version })
-    } catch (e) {
-      if (e instanceof StaleVersion) db.setProposal(p.id, 'stale')
-      throw e
+  api.get('/works/:id', (c) => {
+    const w = db.work(c.req.param('id'))
+    const sessions = db.sessions(w.id).map(({ draft: _d, ...s }) => ({ ...s, behind: w.head - s.base_version }))
+    return c.json({ work: w, versions: db.versions(w.id), sessions, saves: db.saves(w.id) })
+  })
+  api.get('/works/:id/versions/:v', (c) => {
+    const doc = db.versionDoc(c.req.param('id'), Number(c.req.param('v')))
+    return c.json({ doc, issues: validate(doc) })
+  })
+  api.get('/works/:id/diff', (c) => {
+    const id = c.req.param('id')
+    return c.json(diffDocs(db.versionDoc(id, Number(c.req.query('from'))), db.versionDoc(id, Number(c.req.query('to')))))
+  })
+  api.post('/works/:id/edit', async (c) => {
+    const body = z.object({ base: z.number().int(), changes: z.array(Change).min(1), message: z.string().default('手动编辑') }).parse(await c.req.json())
+    return c.json({ version: db.editMain(c.req.param('id'), body.base, body.changes, body.message) })
+  })
+  api.post('/works/:id/restore', async (c) => {
+    const body = z.object({ version: z.number().int() }).parse(await c.req.json())
+    return c.json({ version: db.restore(c.req.param('id'), body.version) })
+  })
+  api.get('/works/:id/references/:eid', (c) => c.json(references(db.versionDoc(c.req.param('id'), db.work(c.req.param('id')).head), c.req.param('eid'))))
+
+  // ---------- 会话 ----------
+  const sessionPayload = (sid: string) => {
+    const s = db.session(sid)
+    const w = db.work(s.work_id)
+    const doc = db.sessionDoc(s)
+    const { draft: _d, ...meta } = s
+    return {
+      session: { ...meta, behind: w.head - s.base_version, dirty: !!s.draft && diffDocs(db.versionDoc(s.work_id, s.base_version), doc).length > 0 },
+      doc,
+      issues: validate(doc),
+      draftDiff: diffDocs(db.versionDoc(s.work_id, s.base_version), doc),
+      messages: db.messages(sid),
+      changesets: db.changesets(sid),
     }
+  }
+  api.post('/works/:id/sessions', async (c) => {
+    const body = z.object({ title: z.string().min(1).default('新会话') }).parse(await c.req.json().catch(() => ({})))
+    return c.json({ id: db.createSession(c.req.param('id'), body.title) })
   })
-  app.post('/api/proposals/:pid/reject', (c) => {
-    const p = db.getProposal(c.req.param('pid'))
-    if (!p || p.status !== 'pending') throw new HttpError(409, '提案不是待审状态')
-    db.setProposal(p.id, 'rejected')
+  api.get('/sessions/:sid', (c) => c.json(sessionPayload(c.req.param('sid'))))
+  api.post('/sessions/:sid/edit', async (c) => {
+    const body = z.object({ changes: z.array(Change).min(1) }).parse(await c.req.json())
+    db.editDraft(c.req.param('sid'), body.changes)
+    return c.json(sessionPayload(c.req.param('sid')))
+  })
+  /** 同一会话同一时间只跑一轮助手；停止接口用它中断 */
+  const agentRuns = new Map<string, AbortController>()
+  const ChatBody = z.object({ text: z.string().min(1), context: z.string().optional() })
+  /**
+   * 跑一轮创作助手。用户消息先入库；无论成功、失败还是被停止，都写一条助手消息，保持「用户 → 助手」交替。
+   * on：流式回调（文字片段、工具开始/结束）
+   */
+  async function assistantTurn(sid: string, body: z.infer<typeof ChatBody>, on: AgentHandlers = {}, signal?: AbortSignal) {
+    const s = db.session(sid)
+    if (s.status !== 'open') throw new Conflict('会话已关闭')
+    if (agentRuns.has(sid)) throw new Conflict('Agent 还在处理上一条消息')
+    let assistant: { ref: string; model: ChatModel | null }
+    try {
+      assistant = opts.assistantModel ? { ref: opts.assistantModel.name, model: opts.assistantModel } : resolve('assistant')
+    } catch (e) {
+      throw new ModelError(modelFailure(db.getSetting<Record<string, string>>('roles', {}).assistant ?? '?', e))
+    }
+    const ac = new AbortController()
+    agentRuns.set(sid, ac)
+    const sig = signal ? AbortSignal.any([ac.signal, signal]) : ac.signal
+    try {
+      const userText = body.context ? `【${body.context}】\n\n${body.text}` : body.text
+      db.addMessage(sid, 'user', userText)
+      const recent = db.messages(sid).slice(-12)
+      // 历史必须从用户消息开始
+      while (recent.length && recent[0].role !== 'user') recent.shift()
+      const history = recent.map((m) => (m.role === 'user' ? { role: 'user' as const, text: m.content } : { role: 'assistant' as const, text: m.content, toolCalls: [] }))
+      const doc = () => db.sessionDoc(db.session(sid))
+      const proposed: string[] = []
+      const reads = new Set<string>()
+      let partial = ''
+      const handlers: AgentHandlers = {
+        ...on,
+        step: () => {
+          partial = ''
+          on.step?.()
+        },
+        text: (d) => {
+          partial += d
+          on.text?.(d)
+        },
+        toolStart: (call) => {
+          if (call.name === 'read_entity') reads.add(String((call.input as { id?: unknown })?.id))
+          on.toolStart?.(call)
+        },
+      }
+      const trace = await runAssistant({
+        model: assistant.model ?? new MockAssistant(doc),
+        doc,
+        history,
+        on: handlers,
+        signal: sig,
+        onPropose: (p: Proposal) => {
+          const id = db.addChangeset(sid, p.summary, p.changes, p.diff)
+          proposed.push(id)
+          return id
+        },
+      }).catch((e: unknown) => (sig.aborted ? ({ stopped: true } as const) : ({ failed: modelFailure(assistant.ref, e) } as const)))
+      const cs = proposed.length ? proposed.join(',') : null
+      // 失败、被停止也记成一条助手消息：用户能在对话里看到原因
+      if ('stopped' in trace) db.addMessage(sid, 'assistant', `${partial.trim() ? `${partial.trim()}\n\n` : ''}（已停止）`, [...reads], cs)
+      else if ('failed' in trace) db.addMessage(sid, 'assistant', trace.failed, [...reads], cs)
+      else db.addMessage(sid, 'assistant', trace.finalText || '（没有回复）', [...reads], cs)
+    } finally {
+      if (agentRuns.get(sid) === ac) agentRuns.delete(sid)
+    }
+  }
+  /** 不流式（脚本和测试用） */
+  api.post('/sessions/:sid/chat', async (c) => {
+    const sid = c.req.param('sid')
+    await assistantTurn(sid, ChatBody.parse(await c.req.json()))
+    return c.json(sessionPayload(sid))
+  })
+  /**
+   * 流式：每行一个 JSON 事件（NDJSON）。
+   * {type:'text',delta} | {type:'step'} | {type:'tool',phase:'start'|'end',id,name,input,isError?,result?} | {type:'done',payload} | {type:'error',message,payload?}
+   */
+  api.post('/sessions/:sid/chat/stream', async (c) => {
+    const sid = c.req.param('sid')
+    const body = ChatBody.parse(await c.req.json())
+    const s = db.session(sid)
+    if (s.status !== 'open') throw new Conflict('会话已关闭')
+    if (agentRuns.has(sid)) throw new Conflict('Agent 还在处理上一条消息')
+    const enc = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start: async (ctl) => {
+        let open = true
+        const send = (o: unknown) => {
+          if (!open) return
+          try {
+            ctl.enqueue(enc.encode(`${JSON.stringify(o)}\n`))
+          } catch {
+            open = false
+          }
+        }
+        try {
+          await assistantTurn(
+            sid,
+            body,
+            {
+              step: () => send({ type: 'step' }),
+              text: (delta) => send({ type: 'text', delta }),
+              toolStart: (call) => send({ type: 'tool', phase: 'start', id: call.id, name: call.name, input: call.input }),
+              toolEnd: (call, r) => send({ type: 'tool', phase: 'end', id: call.id, name: call.name, input: call.input, isError: r.isError, result: r.content.slice(0, 300) }),
+            },
+            c.req.raw.signal,
+          )
+          send({ type: 'done', payload: sessionPayload(sid) })
+        } catch (e) {
+          send({ type: 'error', message: e instanceof Error ? e.message : String(e), payload: sessionPayload(sid) })
+        } finally {
+          open = false
+          try {
+            ctl.close()
+          } catch {}
+        }
+      },
+    })
+    return new Response(stream, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' } })
+  })
+  api.post('/sessions/:sid/stop', (c) => {
+    agentRuns.get(c.req.param('sid'))?.abort()
+    return c.json({ ok: true })
+  })
+  api.post('/changesets/:cid/decide', async (c) => {
+    const body = z.object({ accept: z.array(z.number().int()), session: z.string() }).parse(await c.req.json())
+    db.decide(c.req.param('cid'), body.accept)
+    return c.json(sessionPayload(body.session))
+  })
+  api.post('/sessions/:sid/merge-preview', async (c) => {
+    const body = z.object({ resolutions: z.record(z.string(), z.enum(['ours', 'theirs'])).default({}), mode: z.enum(['merge', 'rebase']).default('merge') }).parse(await c.req.json().catch(() => ({})))
+    const { doc: _d, ...rest } = db.mergePreview(c.req.param('sid'), body.resolutions, body.mode)
+    return c.json(rest)
+  })
+  api.post('/sessions/:sid/merge', async (c) => {
+    const body = z.object({ resolutions: z.record(z.string(), z.enum(['ours', 'theirs'])).default({}), message: z.string().optional() }).parse(await c.req.json().catch(() => ({})))
+    const s = db.session(c.req.param('sid'))
+    return c.json({ version: db.merge(s.id, body.resolutions, body.message ?? `合并会话「${s.title}」`) })
+  })
+  api.post('/sessions/:sid/rebase', async (c) => {
+    const body = z.object({ resolutions: z.record(z.string(), z.enum(['ours', 'theirs'])).default({}) }).parse(await c.req.json().catch(() => ({})))
+    db.rebase(c.req.param('sid'), body.resolutions)
+    return c.json(sessionPayload(c.req.param('sid')))
+  })
+  api.post('/sessions/:sid/discard', (c) => {
+    db.discard(c.req.param('sid'))
     return c.json({ ok: true })
   })
 
-  // ---------------- AI 助手 ----------------
-  const evidenceFor = (workId: string) => ({
-    sessions: db
-      .listSaves(workId)
-      .slice(0, 5)
-      .map((s) => {
-        const save = db.getSave(s.id)!
-        return playtestEvidence(snapshot(workId, save.version), save.state as GameState, saveEvents(s.id))
-      }),
+  // ---------- 试玩 ----------
+  /** 每个存档同一时间只跑一个回合；停止接口用它中断 */
+  const running = new Map<string, AbortController>()
+  const acquire = (saveId: string) => {
+    if (running.has(saveId)) throw new Conflict('上一回合还在进行中')
+    const ac = new AbortController()
+    running.set(saveId, ac)
+    return { ac, release: () => running.get(saveId) === ac && running.delete(saveId) }
+  }
+  const suggestCache = new Map<string, string[]>()
+
+  const playPayload = (saveId: string) => {
+    const sv = db.save(saveId)
+    const state = sv.state as GameState
+    return {
+      save: { id: sv.id, label: sv.label, version: sv.version, session_id: sv.session_id, work_id: sv.work_id },
+      view: playerView(sv.doc, state),
+      running: running.has(saveId),
+      turns: db.turns(saveId).map((t) => ({
+        idx: t.idx,
+        player: t.player,
+        input: t.input,
+        narration: t.narration,
+        edited: t.edited,
+        canRewind: !!t.state,
+        parts: (t.parts as Part[] | null) ?? legacyParts(sv.doc, t.narration, t.events as GameEvent[], state),
+      })),
+    }
+  }
+  const kpModel = () => {
+    try {
+      return opts.kpModel ? { ref: opts.kpModel.name, model: opts.kpModel } : resolve('kp')
+    } catch (e) {
+      throw new ModelError(modelFailure(roles().kp, e))
+    }
+  }
+
+  /** 跑一回合（新回合或重新生成最后一回合）。失败或中止时什么都不写。 */
+  const playTurn = async (saveId: string, req: { input?: string; player?: string; regenerate?: boolean }, on: KpHandlers, signal: AbortSignal) => {
+    const sv = db.save(saveId)
+    const turns = db.turns(saveId)
+    let base = sv.state as GameState
+    let history = turns
+    let input = req.input?.trim() ?? ''
+    let player = req.player ?? base.players[0].id
+    const last = turns.at(-1)
+    if (req.regenerate) {
+      if (!last || last.idx === 0) throw new Conflict('开场不能重新生成')
+      const prev = turns.at(-2)!
+      if (!prev.state) throw new Conflict('这是旧存档，上一回合没有状态快照，无法重新生成')
+      base = prev.state as GameState
+      history = turns.slice(0, -1)
+      input = last.input
+      player = last.player ?? player
+    } else if (!input) throw new Conflict('行动不能为空')
+    if (base.ended) throw new Conflict('这局已经结束了')
+    const kp = kpModel()
+    const model = kp.model ?? ((get: () => GameState, pl: string | null) => new MockKp(sv.doc, get, pl))
+    const r = await runKpTurn({
+      doc: sv.doc,
+      state: base,
+      player,
+      input,
+      history: history.map((t) => ({ player: t.player, input: t.input, narration: t.narration })),
+      model,
+      on,
+      signal,
+    }).catch((e: unknown) => {
+      if (signal.aborted) throw e
+      throw new ModelError(modelFailure(kp.ref, e))
+    })
+    signal.throwIfAborted()
+    const t = { player, input, narration: r.narration, events: r.events, calls: r.calls, context: { ...r.context, model: kp.ref }, parts: timelineParts(sv.doc, r.timeline, r.state) }
+    return req.regenerate ? db.replaceLastTurn(saveId, last!.idx, t, r.state) : db.appendTurn(saveId, t, r.state)
+  }
+
+  api.post('/works/:id/saves', async (c) => {
+    const workId = c.req.param('id')
+    const body = z.object({ version: z.number().int().optional(), session: z.string().optional(), investigators: z.array(z.string()).min(1).max(4), seed: z.string().optional(), names: z.record(z.string(), z.string().max(40)).optional() }).parse(await c.req.json())
+    let doc: WorldDoc
+    let label: string
+    let version: number
+    if (body.session) {
+      const s = db.session(body.session)
+      doc = db.sessionDoc(s)
+      version = s.base_version
+      label = `草稿「${s.title}」· 基于 v${s.base_version}`
+    } else {
+      version = body.version ?? db.work(workId).head
+      doc = db.versionDoc(workId, version)
+      label = `v${version}`
+    }
+    // 默认车卡：模板调查员加进这个存档自己的模组副本里（不改作品本身）
+    const extra = body.investigators.filter((x) => isTemplateId(x) && !doc.investigators.some((v) => v.id === x))
+    if (extra.length) doc = { ...doc, investigators: [...doc.investigators, ...extra.map((x) => INVESTIGATOR_TEMPLATES.find((t) => t.id === x)!.make(body.names?.[x]))] }
+    const state = initialState(doc, body.investigators, body.seed ?? crypto.randomUUID())
+    const id = db.createSave(workId, label, version, body.session ?? null, doc, state)
+    db.appendTurn(id, { player: null, input: '', narration: doc.meta.opening, events: [], calls: [], context: null, parts: [{ type: 'text', text: doc.meta.opening }] }, state)
+    return c.json({ id })
   })
-  app.get('/api/works/:id/chat', (c) => c.json(db.listChat(work(c.req.param('id')).id)))
-  app.get('/api/works/:id/evidence', (c) => c.json(evidenceFor(work(c.req.param('id')).id)))
-  app.post('/api/works/:id/chat', async (c) => {
-    const w = work(c.req.param('id'))
-    const { message } = await body(c, z.object({ message: z.string().min(1).max(4000) }))
-    const created: string[] = []
-    const cap = createCapabilities({
-      head: () => db.head(w.id),
-      evidence: () => evidenceFor(w.id),
-      savePending: (base, ops, rationale, ev) => {
-        const id = db.saveProposal(w.id, base, ops, rationale, 'ai', ev)
-        created.push(id)
-        return id
+  api.get('/play/:sid', (c) => c.json(playPayload(c.req.param('sid'))))
+
+  /** 不流式的一回合（脚本和测试用）；界面用下面的 /chat */
+  api.post('/play/:sid/turn', async (c) => {
+    const saveId = c.req.param('sid')
+    const body = z.object({ input: z.string().max(2000).optional(), player: z.string().optional(), regenerate: z.boolean().optional() }).parse(await c.req.json())
+    const { ac, release } = acquire(saveId)
+    try {
+      await playTurn(saveId, body, {}, ac.signal)
+    } finally {
+      release()
+    }
+    return c.json(playPayload(saveId))
+  })
+
+  /** 流式回合：按 AI SDK 的 UI 消息流协议输出，前端用 useChat 接收 */
+  api.post('/play/:sid/chat', async (c) => {
+    const saveId = c.req.param('sid')
+    const body = z
+      .object({ trigger: z.enum(['submit-message', 'regenerate-message']).default('submit-message'), input: z.string().max(2000).optional(), player: z.string().optional() })
+      .parse(await c.req.json())
+    db.save(saveId)
+    const regenerate = body.trigger === 'regenerate-message'
+    const { ac, release } = acquire(saveId)
+    const signal = AbortSignal.any([ac.signal, c.req.raw.signal])
+    const idx = db.turns(saveId).length - (regenerate ? 1 : 0)
+    const stream = createUIMessageStream<PlayMessage>({
+      execute: async ({ writer }) => {
+        writer.write({ type: 'start', messageId: `turn-${idx}` })
+        let textId: string | null = null
+        let n = 0
+        const endText = () => {
+          if (textId) writer.write({ type: 'text-end', id: textId })
+          textId = null
+        }
+        try {
+          await playTurn(saveId, { input: body.input, player: body.player, regenerate }, {
+            text: (d) => {
+              if (!textId) {
+                textId = `t${n++}`
+                writer.write({ type: 'text-start', id: textId })
+              }
+              writer.write({ type: 'text-delta', id: textId, delta: d })
+            },
+            status: (label) => {
+              endText()
+              writer.write({ type: 'data-status', data: { label }, transient: true })
+            },
+            events: (evs, st) => {
+              endText()
+              const sv = db.save(saveId)
+              for (const p of eventParts(sv.doc, evs, st, () => `e${n++}`)) writer.write(p as never)
+            },
+          }, signal)
+          endText()
+          writer.write({ type: 'finish' })
+        } catch (e) {
+          endText()
+          if (signal.aborted) writer.write({ type: 'abort' })
+          else writer.write({ type: 'error', errorText: e instanceof Error ? e.message : String(e) })
+        } finally {
+          release()
+        }
       },
     })
-    // 只把之前的纯文本对话带给模型（工具调用细节不跨轮保留）
-    const history: AgentMessage[] = []
-    for (const m of db.listChat(w.id).slice(-10)) history.push(m.role === 'user' ? { role: 'user', text: m.content } : { role: 'assistant', text: m.content, toolCalls: [] })
-    history.push({ role: 'user', text: message })
-    db.addChat(w.id, 'user', message)
-    const trace = await runAgent({ model: assistantModel(), system: ASSISTANT_SYSTEM, tools: assistantTools(cap), history })
-    const steps = trace.history.slice(history.length).flatMap((m): unknown[] =>
-      m.role === 'assistant' ? m.toolCalls.map((t) => ({ tool: t.name, input: t.input })) : m.role === 'tool' ? m.results.map((r) => ({ result: r.name, isError: r.isError, content: r.content.slice(0, 400) })) : [],
-    )
-    db.addChat(w.id, 'assistant', trace.finalText || '（没有回复）', created.at(-1) ?? null, steps)
-    return c.json({ reply: trace.finalText, proposals: created, steps })
+    return createUIMessageStreamResponse({ stream })
+  })
+  api.post('/play/:sid/stop', (c) => {
+    running.get(c.req.param('sid'))?.abort()
+    return c.json({ ok: true })
+  })
+  /** 改 KP 的叙述：只改文字分片，检定卡和事件不动 */
+  api.patch('/play/:sid/turns/:idx', async (c) => {
+    const saveId = c.req.param('sid')
+    const idx = Number(c.req.param('idx'))
+    const body = z.object({ narration: z.string().min(1).max(20000) }).parse(await c.req.json())
+    if (running.has(saveId)) throw new Conflict('这一局正在生成，稍后再改')
+    const cur = playPayload(saveId).turns.find((t) => t.idx === idx)
+    if (!cur) throw new NotFound(`第 ${idx} 回合不存在`)
+    db.editTurn(saveId, idx, body.narration.trim(), replaceText(cur.parts, body.narration.trim()))
+    return c.json(playPayload(saveId))
+  })
+  /** 回到第 idx 回合结束时 */
+  api.post('/play/:sid/rewind', async (c) => {
+    const saveId = c.req.param('sid')
+    const body = z.object({ idx: z.number().int().min(0) }).parse(await c.req.json())
+    if (running.has(saveId)) throw new Conflict('这一局正在生成，稍后再回退')
+    db.rewind(saveId, body.idx)
+    return c.json(playPayload(saveId))
+  })
+  /** 推荐行动：只给推荐器玩家视图和玩家看过的叙述。同一回合只生成一次。 */
+  api.post('/play/:sid/suggest', async (c) => {
+    const saveId = c.req.param('sid')
+    const body = z.object({ player: z.string().optional() }).parse(await c.req.json().catch(() => ({})))
+    const sv = db.save(saveId)
+    const state = sv.state as GameState
+    const turns = db.turns(saveId)
+    const player = body.player ?? state.players[0].id
+    const key = `${saveId}:${turns.length}:${turns.at(-1)?.created_at}:${player}`
+    let options = suggestCache.get(key)
+    if (!options) {
+      const kp = kpModel()
+      options = await suggestActions(
+        { view: playerView(sv.doc, state), player, recent: turns.slice(-3).map((t) => ({ input: t.input, narration: t.narration })) },
+        kp.model,
+      ).catch((e: unknown) => {
+        throw new ModelError(modelFailure(kp.ref, e))
+      })
+      suggestCache.set(key, options)
+    }
+    return c.json({ options })
+  })
+  /** KP 视角：只给创作者试玩时看 */
+  api.get('/play/:sid/kp', (c) => {
+    const sv = db.save(c.req.param('sid'))
+    const state = sv.state as GameState
+    const name = (id: string) => sv.doc.npcs.find((n) => n.id === id)?.name ?? id
+    return c.json({
+      relations: state.relations.map((r) => ({ ...r, npcName: name(r.npc), playerName: state.players.find((p) => p.id === r.player)?.name ?? r.player })),
+      facts: state.facts,
+      npcs: sv.doc.npcs.map((n) => ({ id: n.id, name: n.name, ...state.npcs[n.id], locationName: sv.doc.locations.find((l) => l.id === state.npcs[n.id]?.location)?.name ?? null })),
+      turns: db.turns(sv.id).map((t) => ({ idx: t.idx, events: t.events, calls: t.calls, context: t.context })),
+    })
   })
 
-  // ---------------- 试玩（玩家运行时） ----------------
-  app.post('/api/works/:id/saves', async (c) => {
-    const w = work(c.req.param('id'))
-    const { version, seed } = await body(c, z.object({ version: z.number().int().positive().optional(), seed: z.string().max(64).optional() }))
-    const v = version ?? w.head
-    const snap = snapshot(w.id, v)
-    const s = seed ?? crypto.randomUUID().slice(0, 8)
-    const { state, events } = startGame(snap, s)
-    const id = db.createSave(w.id, v, snap.hash, s, state, events)
-    return c.json({ id, view: playerView(snap, state), events: playerEvents(events) }, 201)
-  })
-  app.get('/api/works/:id/saves', (c) => c.json(db.listSaves(work(c.req.param('id')).id)))
-  app.get('/api/saves/:sid', (c) => {
-    const save = db.getSave(c.req.param('sid'))
-    if (!save) throw new HttpError(404, '存档不存在')
-    const snap = snapshot(save.work_id, save.version)
-    return c.json({ id: save.id, workId: save.work_id, version: save.version, seed: save.seed, view: playerView(snap, save.state), events: playerEvents(saveEvents(save.id)) })
-  })
-  app.post('/api/saves/:sid/turn', async (c) => {
-    const save = db.getSave(c.req.param('sid'))
-    if (!save) throw new HttpError(404, '存档不存在')
-    const { text } = await body(c, z.object({ text: z.string().min(1).max(2000) }))
-    const snap = snapshot(save.work_id, save.version)
-    const state = save.state as GameState
-    if (state.status !== 'playing') throw new HttpError(409, '游戏已经结束')
-    const recent = saveEvents(save.id)
-      .slice(-8)
-      .flatMap((e) => (e.type === 'player' ? [`玩家：${e.text}`] : e.type === 'narration' ? [`KP：${e.text}`] : []))
-    const kp = await runKpTurn({ model: kpModel(), snap, state, player: text, recent })
-    const r = step(snap, state, kp.input)
-    db.appendTurn(save.id, kp.input, r.events, r.state)
-    return c.json({ events: playerEvents(r.events), view: playerView(snap, r.state) })
-  })
-  /** 从种子 + 回合输入重放，验证与存档一致（可复现性）。 */
-  app.get('/api/saves/:sid/replay', (c) => {
-    const save = db.getSave(c.req.param('sid'))
-    if (!save) throw new HttpError(404, '存档不存在')
-    const snap = snapshot(save.work_id, save.version)
-    let { state } = startGame(snap, save.seed)
-    for (const t of db.listTurns(save.id).slice(1)) state = step(snap, state, t.input).state
-    return c.json({ identical: JSON.stringify(state) === JSON.stringify(save.state), turns: state.turn })
-  })
-
+  app.route('/api', api)
   return app
 }
 
-export class HttpError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-    public extra: Record<string, unknown> = {},
-  ) {
-    super(message)
+// ---------- 导入的文件夹：只收文本文件，路径必须在模组内 ----------
+const TEXT_FILE = /\.(md|json|txt|ya?ml)$/i
+const MAX_FILES = 2000
+const MAX_BYTES = 8 * 1024 * 1024
+
+function zipToTree(buf: Uint8Array): Record<string, string> {
+  const out: Record<string, string> = {}
+  let total = 0
+  const entries = unzipSync(buf, { filter: (f) => TEXT_FILE.test(f.name) && !f.name.includes('__MACOSX') && f.originalSize < MAX_BYTES })
+  for (const [p, data] of Object.entries(entries)) {
+    total += data.length
+    if (total > MAX_BYTES) throw new Conflict('压缩包太大（文本超过 8 MB）')
+    out[p] = strFromU8(data)
   }
+  return out
+}
+
+/** 去掉压缩包外面那层文件夹（module.md 不在根目录时），拒绝越界路径 */
+function cleanTree(files: Record<string, string>): Record<string, string> {
+  const entries = Object.entries(files).map(([p, t]) => [p.replace(/\\/g, '/').replace(/^\.?\//, ''), t] as const)
+  if (entries.length > MAX_FILES) throw new Conflict(`文件太多（超过 ${MAX_FILES} 个）`)
+  for (const [p] of entries) if (p.split('/').some((seg) => seg === '..' || seg === '') || p.startsWith('/')) throw new Conflict(`不允许的路径：${p}`)
+  let tree = Object.fromEntries(entries.filter(([p]) => TEXT_FILE.test(p) && !p.split('/').includes('.DS_Store')))
+  for (let i = 0; i < 3 && !('module.md' in tree); i++) {
+    const tops = new Set(Object.keys(tree).map((p) => p.split('/')[0]))
+    if (tops.size !== 1 || Object.keys(tree).some((p) => !p.includes('/'))) break
+    const top = [...tops][0]
+    tree = Object.fromEntries(Object.entries(tree).map(([p, t]) => [p.slice(top.length + 1), t]))
+  }
+  return tree
 }

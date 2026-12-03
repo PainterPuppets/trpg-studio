@@ -1,0 +1,56 @@
+import { initialState } from '@trpg/runtime'
+import { DEMO_SEED as doc } from '@trpg/schema/seed'
+import { simulateReadableStream } from 'ai'
+import { MockLanguageModelV4 } from 'ai/test'
+import { describe, expect, it } from 'vitest'
+
+import { AiSdkModel, chatModelFor, runKpTurn } from '../src'
+
+const usage = { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 5, text: 5, reasoning: 0 } }
+
+describe('AI SDK 适配', () => {
+  it('KP 一轮：工具调用交给引擎，叙述拼接，历史正确回传', async () => {
+    const prompts: unknown[] = []
+    let n = 0
+    const deltas: string[] = []
+    const model = new MockLanguageModelV4({
+      doStream: async (opts) => {
+        prompts.push(opts.prompt)
+        n++
+        const chunks: Record<string, unknown>[] =
+          n === 1
+            ? [
+                { type: 'stream-start' as const, warnings: [] },
+                { type: 'text-start' as const, id: 'x' },
+                { type: 'text-delta' as const, id: 'x', delta: '你推开' },
+                { type: 'text-delta' as const, id: 'x', delta: '老韩的屋门。' },
+                { type: 'text-end' as const, id: 'x' },
+                { type: 'tool-call' as const, toolCallId: 't1', toolName: 'move_player', input: JSON.stringify({ to: 'han-room', reason: '进屋' }) },
+                { type: 'tool-call' as const, toolCallId: 't2', toolName: 'give_item', input: JSON.stringify({ item: 'bronze-bell', to: 'p1', reason: '想要酒' }) },
+                { type: 'finish' as const, finishReason: { unified: 'tool-calls' as const, raw: undefined }, usage },
+              ]
+            : [
+                { type: 'stream-start' as const, warnings: [] },
+                { type: 'text-start' as const, id: 'y' },
+                { type: 'text-delta' as const, id: 'y', delta: '床板上落满了灰。' },
+                { type: 'text-end' as const, id: 'y' },
+                { type: 'finish' as const, finishReason: { unified: 'stop' as const, raw: undefined }, usage },
+              ]
+        return { stream: simulateReadableStream({ chunks: chunks as never[] }) }
+      },
+    })
+    const r = await runKpTurn({ doc, state: initialState(doc, ['lin-zhiyuan'], 's'), player: 'p1', input: '去老韩的屋子', history: [], model: new AiSdkModel(model, 'mock'), on: { text: (d) => deltas.push(d) } })
+    expect(deltas).toEqual(['你推开', '老韩的屋门。', '床板上落满了灰。'])
+    expect(r.narration).toBe('你推开老韩的屋门。\n\n床板上落满了灰。')
+    expect(r.state.players[0].location).toBe('han-room')
+    expect(r.calls.find((c) => c.name === 'give_item')?.isError).toBe(true)
+    // 第二次请求带上了 assistant 的工具调用和两条工具结果（其中一条是错误）
+    const second = JSON.stringify(prompts[1])
+    expect(second).toContain('"toolCallId":"t1"')
+    expect(second).toContain('error-text')
+  })
+
+  it('未知服务商给出可读的错误', () => {
+    expect(() => chatModelFor('nope:x', [])).toThrow(/找不到模型/)
+  })
+})

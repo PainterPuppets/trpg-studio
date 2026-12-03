@@ -29,7 +29,19 @@ export const tool = <S extends z.ZodType>(t: ToolSpec<S>): ToolSpec => t as unkn
 
 export interface ChatModel {
   readonly name: string
-  next(system: string, history: AgentMessage[], tools: ToolSet): Promise<ModelTurn>
+  next(system: string, history: AgentMessage[], tools: ToolSet, signal?: AbortSignal): Promise<ModelTurn>
+  /** 可选：边生成边回调文字片段。没有实现时，循环会在一步结束后把整段文字一次性交给 onText */
+  stream?(system: string, history: AgentMessage[], tools: ToolSet, onText: (delta: string) => void, signal?: AbortSignal): Promise<ModelTurn>
+}
+
+/** 一轮里的流式回调（都可选） */
+export interface AgentHandlers {
+  /** 每一步开始（文字片段按步分段） */
+  step?(): void
+  text?(delta: string): void
+  /** 某个工具即将执行 */
+  toolStart?(call: ToolCall): void
+  toolEnd?(call: ToolCall, result: { content: string; isError: boolean }): void
 }
 
 export interface AgentTrace {
@@ -37,15 +49,30 @@ export interface AgentTrace {
   finalText: string
 }
 
-export async function runAgent(opts: { model: ChatModel; system: string; tools: ToolSet; history: AgentMessage[]; maxSteps?: number }): Promise<AgentTrace> {
+export async function runAgent(opts: { model: ChatModel; system: string; tools: ToolSet; history: AgentMessage[]; maxSteps?: number; on?: AgentHandlers; signal?: AbortSignal }): Promise<AgentTrace> {
   const history = [...opts.history]
   const max = opts.maxSteps ?? 12
+  const on = opts.on ?? {}
   for (let i = 0; i < max; i++) {
-    const turn = await opts.model.next(opts.system, history, opts.tools)
+    opts.signal?.throwIfAborted()
+    on.step?.()
+    let turn: ModelTurn
+    if (opts.model.stream) turn = await opts.model.stream(opts.system, history, opts.tools, (d) => on.text?.(d), opts.signal)
+    else {
+      turn = await opts.model.next(opts.system, history, opts.tools, opts.signal)
+      if (turn.text) on.text?.(turn.text)
+    }
+    opts.signal?.throwIfAborted()
     history.push({ role: 'assistant', text: turn.text, toolCalls: turn.toolCalls, raw: turn.raw })
     if (!turn.toolCalls.length) return { history, finalText: turn.text }
     const results = []
-    for (const call of turn.toolCalls) results.push({ id: call.id, name: call.name, ...(await dispatch(opts.tools, call)) })
+    for (const call of turn.toolCalls) {
+      opts.signal?.throwIfAborted()
+      on.toolStart?.(call)
+      const r = await dispatch(opts.tools, call)
+      on.toolEnd?.(call, r)
+      results.push({ id: call.id, name: call.name, ...r })
+    }
     history.push({ role: 'tool', results })
   }
   return { history, finalText: '（已达到单轮工具调用上限）' }

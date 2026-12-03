@@ -1,194 +1,186 @@
-// AI KP（守秘人）。它只能读：快照投影出的 kpView（当前场景 + 当前存档）；只能改：白名单命令。
-// 命令在这里逐条交给 runtime.applyCommand 得到结果（模型据此叙述），最终由 step() 权威地重算一遍。
-import { applyCommand, Command, kpView } from '@trpg/runtime'
-import type { GameEvent, GameState, Snapshot, TurnInput } from '@trpg/runtime'
+// AI KP：每轮拿到「此刻相关」的上下文，通过白名单命令改世界，最后用文字叙述。
+// 骰子、位置、物品、关系表都在引擎里；AI 请求 → 引擎执行（可能拒绝）→ AI 根据结果叙述。
+import { buildKpContext, COMMANDS, renderLocation, type CommandName, type ContextInfo, execute, type GameEvent, type GameState, Rejected } from '@trpg/runtime'
+import type { WorldDoc } from '@trpg/schema'
+import { locate } from '@trpg/schema'
 import { z } from 'zod'
 
-import { runAgent, tool } from './loop'
-import type { AgentMessage, AgentTrace, ChatModel, ModelTurn, ToolSet } from './loop'
+import { type AgentMessage, type ChatModel, runAgent, tool, type ToolSet } from './loop'
 
-export const KP_SYSTEM = `你是克苏鲁的呼唤（CoC 7版）的守秘人（KP），用中文主持。
-你只能看到当前场景与存档（kp_view），不知道的内容不要编造成「线索」或「地点」。
-改变游戏状态只能通过工具：
-- move_to_node：调查员前往 kp_view.can_move_to 里的节点（主动节点按其触发条件由你引入）。
-- roll_check：技能检定。为了拿某条线索而检定时，带上 clue（难度以模组为准）。
-- grant_clue：调查员通过扮演/行动（交谈、贿赂、搜查……）拿到当前场景里的线索；只能靠检定的线索不能直接发。
-- san_loss：目睹恐怖事物时的理智检定，例如 success "0"、failure "1d4"。
-- end_game：在终局场景，按写好的结局之一结束。
-工具被拒绝时，按规则在叙述里自然地处理（例如告诉玩家还不知道怎么去那里）。
-最后用 2–5 句第二人称叙述回应玩家，不要透露 gm_text 里玩家还不该知道的真相。`
-
-/** 一轮 KP 的结果：可以原样交给 step() 的输入，以及中间产生的事件（用于核对）。 */
-export interface KpTurn {
-  input: TurnInput
-  previewEvents: GameEvent[]
-  trace: AgentTrace
+export interface TurnRecord {
+  player: string | null
+  input: string
+  narration: string
 }
 
-export function kpTools(snap: Snapshot, work: { state: GameState }, commands: unknown[], events: GameEvent[]): ToolSet {
+/** 一回合里按发生顺序排列的叙述片段和事件（服务端据此生成玩家看到的消息分片） */
+export type TimelineItem = { kind: 'text'; text: string } | { kind: 'event'; event: GameEvent }
+
+export interface KpTurnResult {
+  state: GameState
+  narration: string
+  events: GameEvent[]
+  calls: { name: string; input: unknown; result: string; isError: boolean }[]
+  context: ContextInfo
+  timeline: TimelineItem[]
+}
+
+/** 流式回调：叙述片段、工具执行中的提示、引擎产生的事件 */
+export interface KpHandlers {
+  text?(delta: string): void
+  status?(label: string): void
+  events?(events: GameEvent[], state: GameState): void
+}
+
+const STATUS: Partial<Record<string, (i: Record<string, unknown>) => string>> = {
+  reveal_exit: () => '发现了什么',
+  roll_check: (i) => `检定 · ${String(i.skill ?? '')}`,
+  opposed_check: (i) => `对抗 · ${String(i.skill ?? '')}`,
+  sanity_check: () => '理智检定',
+  damage: () => '结算伤害',
+  move_player: () => '移动中',
+  advance_time: () => '时间流逝',
+}
+
+const SYSTEM = `你是《克苏鲁的呼唤》的守秘人（KP），用中文主持一场文字跑团。
+
+规则：
+- 世界状态由引擎掌握。任何改变（移动、物品、检定、理智、伤害、时间、任务、NPC 态度）都必须调用工具；不要只在叙述里假装发生了。
+- 不要自己编骰子结果。需要检定时调用 roll_check / opposed_check / sanity_check，拿到结果后再叙述。
+- 工具被拒绝说明那件事在这个世界里不成立（例如物品不在场），请据此改写叙述，不要硬来。
+- 「仅 KP」的内容是秘密：只有在调查员通过行动发现时才透露，并且用叙述呈现，不要照抄。
+- NPC 对调查员的态度和记忆写进关系表（relation）。见面时先看关系表：有记录就要体现出「认得你」。多名调查员时分别记。
+- 时间会流逝：搜索、查资料、赶路都要 advance_time。
+- 叙述用第二人称，2–4 段，有氛围但不拖沓。
+- 调查员到达一个新地点（或第一次仔细观察）时：先描写他看到、听到、闻到的，并自然地点出 2–4 个值得注意的东西（家具、门窗、人、痕迹），让玩家知道可以从哪里下手。只描写看得到的表面，不说调查结果，不点名技能，不透露「仅 KP」的内容。
+- 不要替玩家列选项、不要在结尾问「你要怎么做」以外的引导；玩家需要建议时会自己点「推荐行动」。
+- 需要查看某个地点、NPC、物品或世界书的完整设定时调用 inspect。
+
+以下是本轮的上下文（每轮重新生成）：
+`
+
+function kpTools(doc: WorldDoc, get: () => GameState, set: (s: GameState) => void, events: GameEvent[], emit: (evs: GameEvent[], s: GameState) => void = () => {}): ToolSet {
   const tools: ToolSet = {}
-  for (const opt of Command.options) {
-    const { tool: lit, ...shape } = opt.shape as z.ZodRawShape & { tool: z.ZodLiteral<string> }
-    const name = lit.value
-    const input = z.object(shape)
+  for (const name of Object.keys(COMMANDS) as CommandName[]) {
     tools[name] = tool({
-      description: KP_TOOL_DOCS[name],
-      input,
-      run: (args: z.infer<typeof input>) => {
-        const cmd = { tool: name, ...args }
-        commands.push(cmd)
-        const r = applyCommand(snap, work.state, cmd)
-        work.state = r.state
-        events.push(...r.events)
-        return { events: r.events.map(publicEvent), kp_view_after: kpView(snap, r.state) }
+      description: COMMANDS[name].description,
+      input: COMMANDS[name].input as z.ZodType,
+      run: (input) => {
+        try {
+          const r = execute(doc, get(), name, input)
+          set(r.state)
+          events.push(...r.events)
+          emit(r.events, r.state)
+          // 移动后把新场景（含在场 NPC 与关系表）交给 AI，不然它看不到刚到的地方
+          if (name === 'move_player') {
+            const mv = r.events.find((e) => e.type === 'move')
+            if (mv && mv.type === 'move' && mv.to) return `${r.result}\n${renderLocation(doc, r.state, mv.to).join('\n')}`
+          }
+          return r.result
+        } catch (e) {
+          if (e instanceof Rejected) {
+            const ev: GameEvent = { type: 'rejected', command: name, message: e.message }
+            events.push(ev)
+            emit([ev], get())
+            throw new Error(`拒绝：${e.message}`)
+          }
+          throw e
+        }
       },
     })
   }
+  tools.inspect = tool({
+    description: '查看某个地点、NPC、物品、任务或世界书的完整设定（只读）。',
+    input: z.object({ id: z.string() }),
+    run: ({ id }) => {
+      const hit = locate(doc, id)
+      if (!hit) throw new Error(`没有 id 为「${id}」的设定`)
+      const st = get()
+      const extra = hit.kind === 'npcs' ? { 当前: st.npcs[id], 关系表: st.relations.filter((r) => r.npc === id) } : hit.kind === 'items' ? { 当前位置: st.items[id] } : {}
+      return { ...hit.entity, ...extra }
+    },
+  })
   return tools
 }
 
-const KP_TOOL_DOCS: Record<string, string> = {
-  move_to_node: '让调查员前往一个节点（必须在 can_move_to 里，或是满足触发条件的主动节点）。',
-  roll_check: '进行一次技能检定（d100）。带 clue 时，成功即获得该线索。',
-  grant_clue: '发放当前场景里一条不需要检定的线索。',
-  san_loss: '理智检定：成功损失 success，失败损失 failure（骰子表达式）。',
-  end_game: '在终局场景按某个写好的结局结束游戏（传结局名，例如「阻止仪式」）。',
-}
-
-function publicEvent(e: GameEvent) {
-  return e.type === 'rejected' ? { type: 'rejected', reason: e.reason } : e
-}
-
-export async function runKpTurn(opts: { model: ChatModel; snap: Snapshot; state: GameState; player: string; recent?: string[] }): Promise<KpTurn> {
-  const { snap, state, player } = opts
-  // 与 step() 相同：命令在「回合数 +1」之后执行
-  const work = { state: { ...structuredClone(state), turn: state.turn + 1 } }
-  const commands: unknown[] = []
+export async function runKpTurn(opts: {
+  doc: WorldDoc
+  state: GameState
+  player: string | null
+  input: string
+  history: TurnRecord[]
+  /** 真实模型；或 mock 的工厂（mock 需要读当前状态来决定脚本走向） */
+  model: ChatModel | ((get: () => GameState, player: string | null) => ChatModel)
+  on?: KpHandlers
+  signal?: AbortSignal
+}): Promise<KpTurnResult> {
+  const { doc } = opts
+  const on = opts.on ?? {}
+  let cur: GameState = { ...structuredClone(opts.state), turn: opts.state.turn + 1 }
   const events: GameEvent[] = []
-  const view = kpView(snap, state)
-  const history: AgentMessage[] = [
-    {
-      role: 'user',
-      text: `kp_view:\n${JSON.stringify(view)}\n\n最近的对话：\n${(opts.recent ?? []).join('\n') || '（无）'}\n\n玩家：${player}`,
+  const timeline: TimelineItem[] = []
+  let newSegment = true
+  const pushText = (d: string) => {
+    const last = timeline.at(-1)
+    if (!newSegment && last?.kind === 'text') last.text += d
+    else timeline.push({ kind: 'text', text: d })
+    newSegment = false
+    on.text?.(d)
+  }
+  const tools = kpTools(doc, () => cur, (s) => (cur = s), events, (evs, s) => {
+    for (const e of evs) timeline.push({ kind: 'event', event: e })
+    newSegment = true
+    on.events?.(evs, s)
+  })
+  const recent = [...opts.history.slice(-2).map((h) => `${h.input}\n${h.narration}`), opts.input].join('\n')
+  const context = buildKpContext(doc, cur, recent)
+  const who = opts.player ? cur.players.find((p) => p.id === opts.player) : undefined
+  const history: AgentMessage[] = []
+  for (const h of opts.history.slice(-8)) {
+    history.push({ role: 'user', text: h.input || '（开场）' })
+    history.push({ role: 'assistant', text: h.narration, toolCalls: [] })
+  }
+  history.push({ role: 'user', text: who ? `[${who.id} ${who.name}] ${opts.input}` : opts.input })
+  const model = typeof opts.model === 'function' ? opts.model(() => cur, opts.player) : opts.model
+  const trace = await runAgent({
+    model,
+    system: SYSTEM + context.text,
+    tools,
+    history,
+    maxSteps: 10,
+    signal: opts.signal,
+    on: {
+      step: () => {
+        newSegment = true
+      },
+      text: pushText,
+      toolStart: (c) => {
+        const label = STATUS[c.name]?.((c.input ?? {}) as Record<string, unknown>)
+        if (label) on.status?.(label)
+      },
     },
-  ]
-  const trace = await runAgent({ model: opts.model, system: KP_SYSTEM, tools: kpTools(snap, work, commands, events), history, maxSteps: 6 })
-  return { input: { player, commands, narration: trace.finalText }, previewEvents: events, trace }
-}
-
-// ---------------- mock KP：关键词匹配 → 白名单命令 → 模板叙述 ----------------
-
-type View = ReturnType<typeof kpView>
-let n = 0
-const calls = (...cs: [string, unknown][]): ModelTurn => ({ text: '', toolCalls: cs.map(([name, input]) => ({ id: `kp-${++n}`, name, input })) })
-
-function commonLen(a: string, b: string): number {
-  let best = 0
-  for (let i = 0; i < a.length; i++) for (let j = i + 1; j <= a.length; j++) if (j - i > best && b.includes(a.slice(i, j))) best = j - i
-  return best
-}
-
-export function mockKpCommands(view: View, text: string): [string, unknown][] {
-  const out: [string, unknown][] = []
-  if (view.status !== 'playing') return out
-  // 结局
-  for (const e of view.scene.endings) {
-    const label = e.split(/[：:]/)[0].trim()
-    if (label && (text.includes(label) || commonLen(label, text) >= 4)) return [['end_game', { ending: label }]]
-  }
-  // 移动：选与玩家输入重合最长的目的地
-  const move = (): [string, unknown] | null => {
-    // 先比重合长度；一样长时比标题被匹配的比例（「前往灯塔」：灯塔 2/2 胜过 灯塔看守老乔 2/6）
-    let best: string | null = null
-    let score = 0
-    for (const d of view.can_move_to) {
-      const l = commonLen(d.title, text)
-      if (l < 2) continue
-      const sc = l + l / d.title.length
-      if (sc > score) {
-        score = sc
-        best = d.id
+  })
+  const calls: KpTurnResult['calls'] = []
+  for (const m of trace.history.slice(history.length)) {
+    if (m.role === 'assistant') for (const c of m.toolCalls) calls.push({ name: c.name, input: c.input, result: '', isError: false })
+    if (m.role === 'tool')
+      for (const r of m.results) {
+        const c = calls.find((x) => x.result === '' && x.name === r.name)
+        if (c) Object.assign(c, { result: r.content, isError: r.isError })
       }
-    }
-    return best ? ['move_to_node', { node: best }] : null
   }
-  if (/去|前往|找|离开|进|走|到|赶|上|回/.test(text)) {
-    const m = move()
-    if (m) return [m]
-  }
-  // 技能检定
-  const unobtained = view.clues_here.filter((c) => !c.obtained)
-  for (const skill of Object.keys(view.investigator.skills)) {
-    if (!text.includes(skill)) continue
-    const clue = unobtained.find((c) => c.methods.some((m) => m.startsWith(skill)) && !view.failed_checks.includes(`${c.id}:${skill}`))
-    out.push(['roll_check', clue ? { skill, clue: clue.id } : { skill }])
-    return out
-  }
-  // 扮演方式：贿赂 / 询问 / 交谈 / 搜身……
-  const talky = /问|聊|谈|打听|说/.test(text)
-  for (const c of unobtained) {
-    if (c.gated) continue
-    const hit = c.methods.some((m) => text.includes(m) || commonLen(m, text) >= 2 || (talky && /交谈|询问|说服|话术/.test(m)))
-    const look = c.methods.length === 0 && /看|观察|调查|搜|四处/.test(text)
-    if (hit || look) out.push(['grant_clue', { clue: c.id }])
-  }
-  if (!out.length) {
-    const m = move()
-    if (m) out.push(m)
-  }
-  return out
+  // 真实模型常常一边叙述一边调用工具，最后一条消息可能是空的：把本轮所有叙述拼起来
+  const texts = trace.history
+    .slice(history.length)
+    .flatMap((m) => (m.role === 'assistant' && m.text.trim() ? [m.text.trim()] : []))
+  const narration = texts.join('\n\n') || '（KP 没有叙述。）'
+  // 片段之间的空白：每段去掉首尾空白，空段丢掉
+  const tl = timeline.flatMap((x): TimelineItem[] => (x.kind === 'text' ? (x.text.trim() ? [{ kind: 'text', text: x.text.trim() }] : []) : [x]))
+  if (!tl.some((x) => x.kind === 'text')) tl.push({ kind: 'text', text: narration })
+  return { state: cur, narration, events, calls, context, timeline: tl }
 }
 
-function narrate(events: GameEvent[], view: View): string {
-  const lines: string[] = []
-  for (const e of events) {
-    if (e.type === 'move') lines.push(`你们来到「${e.title}」。四下打量，空气里有一股咸腥的潮气。`)
-    else if (e.type === 'clue') lines.push(`「${e.title}」——这条线索也许会把你们带往别处。`)
-    else if (e.type === 'roll') lines.push(`${e.skill}检定：${e.roll} / ${e.target}，${e.success ? '成功' : '失败'}。${e.success ? '' : '这条路暂时走不通，也许可以换个办法。'}`)
-    else if (e.type === 'san') lines.push(`理智检定 ${e.roll}：失去 ${e.loss} 点理智（${e.before} → ${e.after}）。`)
-    else if (e.type === 'ended') lines.push(`故事结束：${e.ending}`)
-    else if (e.type === 'rejected') lines.push(`（KP 的操作被规则拒绝：${e.reason}）`)
-  }
-  if (!lines.length) {
-    const dests = view.can_move_to.filter((d) => !view.proactive.some((p) => p.id === d.id)).map((d) => d.title)
-    lines.push(`雾气在窗外翻涌，你们还在「${view.scene.title}」。${dests.length ? `你们可以前往：${dests.join('、')}。` : ''}`)
-  }
-  return lines.join('\n\n')
-}
-
-export class MockKpModel implements ChatModel {
-  readonly name = 'mock-kp'
-  async next(_system: string, history: AgentMessage[]): Promise<ModelTurn> {
-    const first = history[0]
-    const text = first.role === 'user' ? first.text : ''
-    const view = JSON.parse(text.slice(text.indexOf('\n') + 1, text.indexOf('\n\n最近的对话'))) as View
-    const player = text.slice(text.lastIndexOf('玩家：') + 3)
-    const toolMsgs = history.filter((m) => m.role === 'tool')
-    if (!toolMsgs.length) {
-      const cmds = mockKpCommands(view, player)
-      // 走进终局：目睹仪式要过理智检定
-      const mv = cmds.find(([t]) => t === 'move_to_node')
-      if (mv) {
-        const target = (mv[1] as { node: string }).node
-        if (/灯塔|仪式|lighthouse|ritual/.test(target) || view.proactive.some((p) => p.id === target)) cmds.push(['san_loss', { success: '0', failure: '1d4', reason: '目睹不可名状之物的痕迹' }])
-      }
-      if (cmds.length) return calls(...cmds)
-      return { text: narrate([], view), toolCalls: [] }
-    }
-    const events: GameEvent[] = []
-    let after = view
-    for (const m of toolMsgs)
-      if (m.role === 'tool')
-        for (const r of m.results) {
-          try {
-            const body = JSON.parse(r.content) as { events: GameEvent[]; kp_view_after: View }
-            events.push(...body.events)
-            after = body.kp_view_after
-          } catch {
-            events.push({ type: 'rejected', turn: 0, command: null, reason: r.content })
-          }
-        }
-    const tail = after.scene.finale && after.status === 'playing' ? `\n\n结局可以是：${after.scene.endings.map((e) => e.split(/[：:]/)[0]).join(' / ')}。` : ''
-    return { text: narrate(events, after) + tail, toolCalls: [] }
-  }
+/** 开场：不调用模型，直接用模组的开场文字 */
+export function openingTurn(doc: WorldDoc): TurnRecord {
+  return { player: null, input: '', narration: doc.meta.opening }
 }

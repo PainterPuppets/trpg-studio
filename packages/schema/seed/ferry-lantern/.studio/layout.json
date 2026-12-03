@@ -1,0 +1,11 @@
+{
+  "places": {
+    "teahouse": { "x": 300, "y": 240 },
+    "han-room": { "x": 120, "y": 240 },
+    "old-street": { "x": 520, "y": 240 },
+    "ferry-dock": { "x": 520, "y": 80 },
+    "reed-marsh": { "x": 730, "y": 80 },
+    "river-shrine": { "x": 730, "y": 240 },
+    "town-office": { "x": 520, "y": 420 }
+  }
+}

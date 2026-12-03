@@ -1,0 +1,260 @@
+// 修改作品的唯一入口：Change（实体 + 字段级）。手改和 Agent 的修改都走这里，
+// 所以校验、级联删除、diff、三路合并都只有一份实现。
+import { z } from 'zod'
+
+import { ENTITY_SCHEMA, type Entity, entityName, findEntity, Id, KINDS, type Kind, locate, Meta, WorldDoc } from './world'
+
+const KindEnum = z.enum(KINDS)
+
+export const Change = z.discriminatedUnion('op', [
+  /** 新建或整体替换一个实体 */
+  z.object({ op: z.literal('upsert'), kind: KindEnum, entity: z.record(z.string(), z.unknown()) }),
+  /** 只改部分字段 */
+  z.object({ op: z.literal('patch'), kind: KindEnum, id: Id, fields: z.record(z.string(), z.unknown()) }),
+  z.object({ op: z.literal('delete'), kind: KindEnum, id: Id }),
+  z.object({ op: z.literal('meta'), fields: z.record(z.string(), z.unknown()) }),
+])
+export type Change = z.infer<typeof Change>
+
+export interface Issue {
+  level: 'error' | 'warn'
+  ref?: { kind: Kind | 'meta'; id: string }
+  message: string
+}
+
+export class ChangeError extends Error {}
+
+/** 应用一组修改，返回新文档（不修改原文档）。任何一步不合法都抛 ChangeError。 */
+export function applyChanges(doc: WorldDoc, changes: Change[]): WorldDoc {
+  let next: WorldDoc = structuredClone(doc)
+  for (const c of changes) next = applyOne(next, c)
+  const parsed = WorldDoc.safeParse(next)
+  if (!parsed.success) throw new ChangeError(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '))
+  const errors = validate(parsed.data).filter((i) => i.level === 'error')
+  if (errors.length) throw new ChangeError(errors.map((e) => e.message).join('；'))
+  return parsed.data
+}
+
+function applyOne(doc: WorldDoc, c: Change): WorldDoc {
+  if (c.op === 'meta') {
+    const parsed = Meta.safeParse({ ...doc.meta, ...c.fields })
+    if (!parsed.success) throw new ChangeError(`模组总览：${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
+    return { ...doc, meta: parsed.data }
+  }
+  const list = doc[c.kind] as Entity[]
+  if (c.op === 'delete') {
+    if (!list.some((e) => e.id === c.id)) throw new ChangeError(`找不到要删除的 ${c.kind}/${c.id}`)
+    return cascadeDelete({ ...doc, [c.kind]: list.filter((e) => e.id !== c.id) } as WorldDoc, c.id)
+  }
+  const schema = ENTITY_SCHEMA[c.kind] as z.ZodType<Entity>
+  if (c.op === 'patch') {
+    const cur = list.find((e) => e.id === c.id)
+    if (!cur) throw new ChangeError(`找不到要修改的 ${c.kind}/${c.id}`)
+    if ('id' in c.fields && c.fields.id !== c.id) throw new ChangeError('不能用 patch 修改 id')
+    const parsed = schema.safeParse({ ...cur, ...c.fields })
+    if (!parsed.success) throw new ChangeError(`${c.kind}/${c.id}：${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
+    return { ...doc, [c.kind]: list.map((e) => (e.id === c.id ? parsed.data : e)) } as WorldDoc
+  }
+  const parsed = schema.safeParse(c.entity)
+  if (!parsed.success) throw new ChangeError(`${c.kind}：${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
+  const ent = parsed.data
+  const other = locate(doc, ent.id)
+  if (other && other.kind !== c.kind) throw new ChangeError(`id「${ent.id}」已被 ${other.kind} 使用`)
+  const exists = list.some((e) => e.id === ent.id)
+  return { ...doc, [c.kind]: exists ? list.map((e) => (e.id === ent.id ? ent : e)) : [...list, ent] } as WorldDoc
+}
+
+/** 删除实体后清理指向它的引用 */
+function cascadeDelete(doc: WorldDoc, id: string): WorldDoc {
+  return {
+    ...doc,
+    locations: doc.locations.map((l) => ({ ...l, exits: l.exits.filter((x) => x.to !== id) })),
+    npcs: doc.npcs.map((n) => (n.location === id ? { ...n, location: null } : n)),
+    items: doc.items.map((i) => ('id' in i.at && i.at.id === id ? { ...i, at: { kind: 'nowhere' as const } } : i)),
+    investigators: doc.investigators.map((v) => ({ ...v, items: v.items.filter((x) => x !== id) })),
+  }
+}
+
+/** 谁引用了这个 id（删除前给作者看） */
+export function references(doc: WorldDoc, id: string): { kind: Kind; id: string; name: string; how: string }[] {
+  const out: { kind: Kind; id: string; name: string; how: string }[] = []
+  for (const l of doc.locations) if (l.exits.some((x) => x.to === id)) out.push({ kind: 'locations', id: l.id, name: l.name, how: '出口' })
+  for (const n of doc.npcs) if (n.location === id) out.push({ kind: 'npcs', id: n.id, name: n.name, how: '所在地点' })
+  for (const i of doc.items) if ('id' in i.at && i.at.id === id) out.push({ kind: 'items', id: i.id, name: i.name, how: '物品位置' })
+  for (const v of doc.investigators) if (v.items.includes(id)) out.push({ kind: 'investigators', id: v.id, name: v.name, how: '随身物品' })
+  return out
+}
+
+export function validate(doc: WorldDoc): Issue[] {
+  const issues: Issue[] = []
+  const seen = new Map<string, Kind>()
+  for (const kind of KINDS) {
+    for (const e of doc[kind] as Entity[]) {
+      if (seen.has(e.id)) issues.push({ level: 'error', ref: { kind, id: e.id }, message: `id「${e.id}」重复` })
+      seen.set(e.id, kind)
+    }
+  }
+  const isLoc = (id: string) => seen.get(id) === 'locations'
+  if (!isLoc(doc.meta.startLocation)) issues.push({ level: 'error', ref: { kind: 'meta', id: 'meta' }, message: `开局地点「${doc.meta.startLocation}」不存在` })
+  for (const l of doc.locations) {
+    for (const x of l.exits) if (!isLoc(x.to)) issues.push({ level: 'error', ref: { kind: 'locations', id: l.id }, message: `${l.name} 的出口指向不存在的地点「${x.to}」` })
+    if (!l.public.trim()) issues.push({ level: 'warn', ref: { kind: 'locations', id: l.id }, message: `${l.name} 还没有玩家可见描述` })
+  }
+  for (const n of doc.npcs) {
+    if (n.location && !isLoc(n.location)) issues.push({ level: 'error', ref: { kind: 'npcs', id: n.id }, message: `${n.name} 所在地点「${n.location}」不存在` })
+    if (!n.kp.trim()) issues.push({ level: 'warn', ref: { kind: 'npcs', id: n.id }, message: `${n.name} 还没有 KP 说明，AI 只能凭玩家可见描述扮演` })
+  }
+  for (const i of doc.items) {
+    if (i.at.kind === 'location' && !isLoc(i.at.id)) issues.push({ level: 'error', ref: { kind: 'items', id: i.id }, message: `${i.name} 放在不存在的地点「${i.at.id}」` })
+    if (i.at.kind === 'npc' && seen.get(i.at.id) !== 'npcs') issues.push({ level: 'error', ref: { kind: 'items', id: i.id }, message: `${i.name} 在不存在的 NPC「${i.at.id}」身上` })
+  }
+  for (const v of doc.investigators)
+    for (const it of v.items) if (seen.get(it) !== 'items') issues.push({ level: 'error', ref: { kind: 'investigators', id: v.id }, message: `${v.name} 的随身物品「${it}」不存在` })
+  for (const lo of doc.lore)
+    if (!lo.always && !lo.keys.length) issues.push({ level: 'warn', ref: { kind: 'lore', id: lo.id }, message: `世界书「${lo.title}」既不常驻也没有触发词，永远不会被注入` })
+  if (!doc.investigators.length) issues.push({ level: 'warn', message: '还没有调查员，试玩时无法选择角色' })
+  return issues
+}
+
+// ---------- diff ----------
+
+export interface FieldDiff {
+  field: string
+  before: unknown
+  after: unknown
+}
+export interface EntityDiff {
+  kind: Kind | 'meta'
+  id: string
+  name: string
+  type: 'added' | 'removed' | 'changed'
+  fields: FieldDiff[]
+}
+
+type Rec = Record<string, unknown>
+const key = (kind: string, id: string) => `${kind}/${id}`
+
+function flatten(doc: WorldDoc): Map<string, { kind: Kind | 'meta'; id: string; rec: Rec }> {
+  const m = new Map<string, { kind: Kind | 'meta'; id: string; rec: Rec }>()
+  m.set(key('meta', 'meta'), { kind: 'meta', id: 'meta', rec: doc.meta as unknown as Rec })
+  for (const kind of KINDS) for (const e of doc[kind] as Entity[]) m.set(key(kind, e.id), { kind, id: e.id, rec: e as unknown as Rec })
+  return m
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+function fieldDiffs(a: Rec, b: Rec): FieldDiff[] {
+  const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])]
+  return fields.filter((f) => !same(a[f], b[f])).map((f) => ({ field: f, before: a[f], after: b[f] }))
+}
+
+const recName = (kind: Kind | 'meta', rec: Rec) => (kind === 'meta' ? '模组总览' : entityName(rec as unknown as Entity))
+
+export function diffDocs(before: WorldDoc, after: WorldDoc): EntityDiff[] {
+  const a = flatten(before)
+  const b = flatten(after)
+  const out: EntityDiff[] = []
+  for (const [k, x] of b) {
+    const y = a.get(k)
+    if (!y) out.push({ kind: x.kind, id: x.id, name: recName(x.kind, x.rec), type: 'added', fields: fieldDiffs({}, x.rec) })
+    else {
+      const fields = fieldDiffs(y.rec, x.rec)
+      if (fields.length) out.push({ kind: x.kind, id: x.id, name: recName(x.kind, x.rec), type: 'changed', fields })
+    }
+  }
+  for (const [k, y] of a) if (!b.has(k)) out.push({ kind: y.kind, id: y.id, name: recName(y.kind, y.rec), type: 'removed', fields: [] })
+  return out
+}
+
+// ---------- 三路合并（字段级） ----------
+
+export interface Conflict {
+  kind: Kind | 'meta'
+  id: string
+  name: string
+  /** '*' 表示整个实体：一边删了、另一边改了 */
+  field: string
+  base: unknown
+  ours: unknown
+  theirs: unknown
+}
+export type Resolution = 'ours' | 'theirs'
+export const conflictKey = (c: { kind: string; id: string; field: string }) => `${c.kind}/${c.id}/${c.field}`
+
+/**
+ * base：草稿的起点；ours：主线当前版本；theirs：草稿。
+ * 两边改了不同字段 → 自动合并；同一字段改得不一样 → 冲突，按 resolutions 取舍（缺省取 ours）。
+ */
+export function merge3(base: WorldDoc, ours: WorldDoc, theirs: WorldDoc, resolutions: Record<string, Resolution> = {}): { doc: WorldDoc; conflicts: Conflict[] } {
+  const B = flatten(base)
+  const O = flatten(ours)
+  const T = flatten(theirs)
+  const conflicts: Conflict[] = []
+  const result = new Map<string, { kind: Kind | 'meta'; id: string; rec: Rec } | null>()
+  const keys = [...new Set([...O.keys(), ...T.keys(), ...B.keys()])]
+  for (const k of keys) {
+    const b = B.get(k)
+    const o = O.get(k)
+    const t = T.get(k)
+    const pick = (field: string, name: string, kind: Kind | 'meta', id: string, bv: unknown, ov: unknown, tv: unknown): Resolution => {
+      const c: Conflict = { kind, id, name, field, base: bv, ours: ov, theirs: tv }
+      conflicts.push(c)
+      return resolutions[conflictKey(c)] ?? 'ours'
+    }
+    if (!b) {
+      // 双方新增
+      if (o && t && !same(o.rec, t.rec)) {
+        const fields: Rec = { ...o.rec }
+        for (const f of new Set([...Object.keys(o.rec), ...Object.keys(t.rec)]))
+          if (!same(o.rec[f], t.rec[f]) && pick(f, recName(o.kind, o.rec), o.kind, o.id, undefined, o.rec[f], t.rec[f]) === 'theirs') fields[f] = t.rec[f]
+        result.set(k, { ...o, rec: fields })
+      } else result.set(k, o ?? t ?? null)
+      continue
+    }
+    const oChanged = !o || !same(o.rec, b.rec)
+    const tChanged = !t || !same(t.rec, b.rec)
+    if (!tChanged) {
+      result.set(k, o ?? null)
+      continue
+    }
+    if (!oChanged) {
+      result.set(k, t ?? null)
+      continue
+    }
+    if (!o && !t) {
+      result.set(k, null)
+      continue
+    }
+    if (!o || !t) {
+      // 一边删、一边改
+      const r = pick('*', recName(b.kind, b.rec), b.kind, b.id, b.rec, o?.rec ?? null, t?.rec ?? null)
+      result.set(k, r === 'ours' ? (o ?? null) : (t ?? null))
+      continue
+    }
+    const rec: Rec = { ...b.rec }
+    for (const f of new Set([...Object.keys(b.rec), ...Object.keys(o.rec), ...Object.keys(t.rec)])) {
+      const bv = b.rec[f]
+      const ov = o.rec[f]
+      const tv = t.rec[f]
+      if (same(ov, tv)) rec[f] = ov
+      else if (same(bv, ov)) rec[f] = tv
+      else if (same(bv, tv)) rec[f] = ov
+      else rec[f] = pick(f, recName(o.kind, o.rec), o.kind, o.id, bv, ov, tv) === 'ours' ? ov : tv
+    }
+    result.set(k, { ...o, rec })
+  }
+  // 组装：保持主线的顺序，草稿新增的接在后面
+  const order = [...O.keys(), ...[...T.keys()].filter((k) => !O.has(k))]
+  const doc = { meta: (result.get(key('meta', 'meta'))?.rec ?? ours.meta) as unknown } as Rec
+  for (const kind of KINDS) doc[kind] = []
+  for (const k of order) {
+    const r = result.get(k)
+    if (r && r.kind !== 'meta') (doc[r.kind] as unknown[]).push(r.rec)
+  }
+  return { doc: WorldDoc.parse(doc), conflicts }
+}
+
+export function entityLabel(doc: WorldDoc, kind: Kind, id: string): string {
+  const e = findEntity(doc, kind, id)
+  return e ? entityName(e) : id
+}

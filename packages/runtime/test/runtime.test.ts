@@ -1,84 +1,97 @@
-import { loadLighthouse } from '@trpg/schema/seed'
+import { DEMO_SEED as doc } from '@trpg/schema/seed'
 import { describe, expect, it } from 'vitest'
 
-import { compileSnapshot, playerView, RuntimeMismatch, startGame, step } from '../src/index'
-import type { GameEvent, GameState, TurnInput } from '../src/index'
+import { buildKpContext, execute, initialState, levelOf, playerView, Rejected } from '../src'
 
-const snap = compileSnapshot(loadLighthouse(), 'w1', 1)
+const start = (ids = ['lin-zhiyuan'], seed = 'test') => initialState(doc, ids, seed)
 
-const SCRIPT: TurnInput[] = [
-  { player: '我看看信封里还有什么', commands: [{ tool: 'roll_check', skill: '侦查', clue: 'harbor-ticket' }], narration: '……' },
-  { player: '去图书馆', commands: [{ tool: 'move_to_node', node: 'library' }] },
-  { player: '翻旧报纸', commands: [{ tool: 'roll_check', skill: '图书馆使用', clue: 'old-newspaper' }] },
-  { player: '看到报纸上的照片', commands: [{ tool: 'san_loss', success: '0', failure: '1d4', reason: '溺尸照片' }] },
-]
-
-function play(seed: string, script = SCRIPT) {
-  let { state, events } = startGame(snap, seed)
-  const all: GameEvent[] = [...events]
-  for (const input of script) {
-    const r = step(snap, state, input)
-    state = r.state
-    all.push(...r.events)
-  }
-  return { state, events: all }
-}
-
-describe('step 的确定性', () => {
-  it('同一种子 + 同一输入 → 完全相同的事件与状态', () => {
-    expect(play('seed-42')).toEqual(play('seed-42'))
+describe('检定', () => {
+  it('成功等级', () => {
+    expect([levelOf(1, 50), levelOf(10, 50), levelOf(25, 50), levelOf(50, 50), levelOf(51, 50), levelOf(100, 50), levelOf(97, 40)]).toEqual([5, 4, 3, 2, 1, 0, 0])
   })
-
-  it('骰子只取决于种子：换种子结果不同', () => {
-    const rolls = (seed: string) => play(seed).events.filter((e) => e.type === 'roll').map((e) => (e.type === 'roll' ? e.roll : 0))
-    expect(rolls('a')).not.toEqual(rolls('b'))
+  it('同一种子掷出同样的结果', () => {
+    const a = execute(doc, start(), 'roll_check', { skill: '侦查', reason: 't' })
+    const b = execute(doc, start(), 'roll_check', { skill: '侦查', reason: 't' })
+    expect(a.events).toEqual(b.events)
   })
-
-  it('从存档的回合记录重放，得到与存档一致的状态', () => {
-    const live = play('replay')
-    // 存档只保存 (seed, 回合输入)；重放即可复现
-    const replayed = play(live.state.seed)
-    expect(replayed.state).toEqual(live.state)
+  it('未知技能被拒绝', () => {
+    expect(() => execute(doc, start(), 'roll_check', { skill: '飞行', reason: 't' })).toThrow(Rejected)
   })
-
-  it('step 不修改传入的状态，快照是冻结的', () => {
-    const { state } = startGame(snap, 's')
-    const before = JSON.stringify(state)
-    step(snap, state, { player: 'x', commands: [{ tool: 'move_to_node', node: 'library' }] })
-    expect(JSON.stringify(state)).toBe(before)
-    expect(Object.isFrozen(snap.nodes.library)).toBe(true)
-  })
-
-  it('存档与快照版本不符时拒绝运行', () => {
-    const other = compileSnapshot(loadLighthouse(), 'w1', 2)
-    const { state } = startGame(snap, 's')
-    expect(() => step(other, state, { player: 'x' })).toThrow(RuntimeMismatch)
+  it('理智检定损失 ≥5 自动追加智力检定', () => {
+    let hit = false
+    for (let i = 0; i < 30 && !hit; i++) {
+      const r = execute(doc, start(undefined, `s${i}`), 'sanity_check', { success: '6', fail: '6', reason: 't' })
+      const ev = r.events[0] as { intRoll?: number }
+      hit = ev.intRoll !== undefined
+    }
+    expect(hit).toBe(true)
   })
 })
 
-describe('游戏规则', () => {
-  it('进入开场节点自动获得「自动」线索，并解锁它们指向的节点', () => {
-    const { state } = startGame(snap, 's')
-    expect(state.clues).toEqual(['keeper-will', 'mayor-letter'])
-    const dests = playerView(snap, state).destinations.map((d) => d.id)
-    expect(dests).toEqual(expect.arrayContaining(['library', 'mayor']))
-    expect(dests).not.toContain('lighthouse')
+describe('世界状态', () => {
+  it('只能沿出口移动', () => {
+    expect(() => execute(doc, start(), 'move_player', { to: 'town-office', reason: 't' })).toThrow(/没有通往/)
+    const r = execute(doc, start(), 'move_player', { to: 'han-room', reason: 't' })
+    expect(r.state.players[0].location).toBe('han-room')
   })
+  it('不在场的物品不能交给调查员', () => {
+    expect(() => execute(doc, start(), 'give_item', { item: 'bronze-bell', to: 'p1', reason: 't' })).toThrow(/不在/)
+    const s1 = execute(doc, start(), 'move_player', { to: 'han-room', reason: 't' }).state
+    const r = execute(doc, s1, 'give_item', { item: 'han-ledger', to: 'p1', reason: 't' })
+    expect(playerView(doc, r.state).players[0].inventory.map((i) => i.id)).toContain('han-ledger')
+  })
+  it('多名调查员时必须指明是谁', () => {
+    expect(() => execute(doc, start(['lin-zhiyuan', 'su-man']), 'roll_check', { skill: '侦查', reason: 't' })).toThrow(/请指定 player/)
+  })
+})
 
-  it('能走到终局并按写好的结局结束', () => {
-    let s: GameState = startGame(snap, 's').state
-    const go = (cmds: unknown[]) => (s = step(snap, s, { player: '…', commands: cmds }).state)
-    go([{ tool: 'move_to_node', node: 'mayor' }])
-    go([{ tool: 'grant_clue', clue: 'mayor-mentions-library' }]) // 「交谈」是扮演方式，KP 可直接发放
-    go([{ tool: 'move_to_node', node: 'library' }])
-    go([{ tool: 'grant_clue', clue: 'borrow-record' }])
-    // 主动节点由 KP 按触发条件引入（PC 查过图书馆之后）
-    go([{ tool: 'move_to_node', node: 'cultist-hunters' }])
-    go([{ tool: 'grant_clue', clue: 'hunter-tattoo' }])
-    go([{ tool: 'move_to_node', node: 'lighthouse' }])
-    expect(s.current).toBe('lighthouse')
-    go([{ tool: 'end_game', ending: '阻止仪式' }])
-    expect(s.status).toBe('ended')
-    expect(s.ending).toMatch(/^阻止仪式/)
+describe('关系表', () => {
+  it('按 (NPC, 调查员) 记，只注入在场的', () => {
+    let s = start(['lin-zhiyuan', 'su-man'])
+    s = execute(doc, s, 'relation', { op: 'add', npc: 'ge-laosi', player: 'p1', note: '被林之远逼问过，厌恶他；再沟通需困难成功' }).state
+    s = execute(doc, s, 'relation', { op: 'add', npc: 'ge-laosi', player: 'p2', note: '和苏蔓聊得很投机' }).state
+    // 只有 p1 去了渡口
+    s = execute(doc, s, 'move_player', { player: 'p1', to: 'old-street', reason: 't' }).state
+    s = execute(doc, s, 'move_player', { player: 'p1', to: 'ferry-dock', reason: 't' }).state
+    const ctx = buildKpContext(doc, s, '')
+    expect(ctx.text).toContain('厌恶他')
+    expect(ctx.text).not.toContain('聊得很投机')
+    // 改写和删除
+    const id = s.relations[0].id
+    s = execute(doc, s, 'relation', { op: 'update', npc: 'ge-laosi', player: 'p1', id, note: '看了水灾记录，态度缓和' }).state
+    expect(s.relations[0].note).toBe('看了水灾记录，态度缓和')
+    s = execute(doc, s, 'relation', { op: 'remove', npc: 'ge-laosi', player: 'p1', id }).state
+    expect(s.relations).toHaveLength(1)
+  })
+})
+
+describe('数据边界', () => {
+  it('玩家视图不含任何 KP 文字', () => {
+    const s = start()
+    const json = JSON.stringify(playerView(doc, s))
+    for (const e of [...doc.npcs, ...doc.locations, ...doc.items, ...doc.quests]) if (e.kp.length > 8) expect(json).not.toContain(e.kp.slice(0, 20))
+    expect(json).not.toContain(doc.meta.kp.slice(0, 20))
+  })
+  it('上下文只注入当前地点，世界书按关键词触发', () => {
+    const ctx = buildKpContext(doc, start(), '我检查窗外')
+    expect(ctx.injected.locations).toEqual(['teahouse'])
+    expect(ctx.injected.npcs).toEqual(['zhou-wanqing'])
+    expect(ctx.injected.lore).not.toContain('river-thing')
+    expect(buildKpContext(doc, start(), '石阶上有湿脚印').injected.lore).toContain('river-thing')
+  })
+})
+
+describe('隐藏出口', () => {
+  it('揭示前玩家看不到、走不了；KP 上下文里标注；揭示后都放开', () => {
+    let s = initialState(doc, ['lin-zhiyuan'], 'hidden')
+    s = execute(doc, s, 'move_player', { to: 'han-room', reason: 't' }).state
+    expect(playerView(doc, s).players[0].scene.exits.map((x) => x.to)).toEqual(['teahouse'])
+    expect(() => execute(doc, s, 'move_player', { to: 'ferry-dock', reason: 't' })).toThrow(/还没被发现/)
+    expect(buildKpContext(doc, s, 'p1').text).toContain('〔隐藏：玩家还不知道')
+    const r = execute(doc, s, 'reveal_exit', { to: 'ferry-dock', reason: '窗锁松了' })
+    expect(r.events[0]).toMatchObject({ type: 'reveal', label: '翻窗出去 · 渡口' })
+    expect(playerView(doc, r.state).players[0].scene.exits.map((x) => x.to)).toContain('ferry-dock')
+    expect(execute(doc, r.state, 'move_player', { to: 'ferry-dock', reason: 't' }).state.players[0].location).toBe('ferry-dock')
+    expect(() => execute(doc, r.state, 'reveal_exit', { to: 'ferry-dock', reason: 't' })).toThrow(/已经被发现/)
   })
 })

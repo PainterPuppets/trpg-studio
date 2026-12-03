@@ -1,34 +1,42 @@
-// 服务端专用：用 quest-graph 的 Markdown 解析器读取内置的 lighthouse 种子模组，转成 ScenarioDoc。
-import { readdirSync, readFileSync } from 'node:fs'
+// 新建作品用的起点：原创演示模组「渡口夜灯」（seed/ferry-lantern/），以及只有一个地点的空白作品。
+// 仅 Node：演示模组从文件夹读取，所以导出的 zip 和仓库里的文件逐字节一致。
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-import type { ScenarioDoc } from './doc'
-import { fromIR } from './ir-bridge'
-import { lint } from './qg/check'
-import type { IR, ModuleFiles } from './qg/ir'
-import { parseModule } from './qg/parser'
+import { type FileTree, parseModule, serializeModule } from './files'
+import { readTree } from './fs'
+import { INVESTIGATOR_TEMPLATES } from './templates'
+import type { WorldDoc } from './world'
 
-export const SEED_DIR = fileURLToPath(new URL('../seed/lighthouse', import.meta.url))
+export const DEMO_DIR = path.resolve(import.meta.dirname, '../seed/ferry-lantern')
 
-export function readModuleDir(root: string): ModuleFiles {
-  const files: ModuleFiles = new Map()
-  const walk = (dir: string) => {
-    for (const ent of readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, ent.name)
-      if (ent.isDirectory()) walk(full)
-      else if (ent.name.endsWith('.md')) files.set(path.relative(root, full).split(path.sep).join('/'), readFileSync(full, 'utf8'))
-    }
+function load(dir: string): { doc: WorldDoc; files: FileTree } {
+  const files = readTree(dir)
+  const r = parseModule(files)
+  if (!r.doc) throw new Error(`模组解析失败（${dir}）：\n${r.issues.map((i) => `${i.path}${i.line ? `:${i.line}` : ''} ${i.message}`).join('\n')}`)
+  return { doc: r.doc, files }
+}
+
+const demo = load(DEMO_DIR)
+/** 演示模组「渡口夜灯」 */
+export const DEMO_SEED: WorldDoc = demo.doc
+export const demoFiles = (): FileTree => ({ ...demo.files })
+
+/** 空白作品：一个起始地点 + 一名默认调查员，刚好能通过校验、能开局试玩 */
+export function blankDoc(title = '未命名作品'): WorldDoc {
+  return {
+    meta: { title, subtitle: '', premise: '', kp: '', opening: '', startLocation: 'start', startDay: 1, startHour: 9 },
+    locations: [{ id: 'start', name: '起点', public: '', kp: '', exits: [] }],
+    npcs: [],
+    items: [],
+    quests: [],
+    lore: [],
+    investigators: [{ ...INVESTIGATOR_TEMPLATES[0].make(), id: 'investigator' }],
   }
-  walk(root)
-  return files
 }
+export const blankFiles = (title?: string): FileTree => serializeModule(blankDoc(title))
 
-/** qg 原生解析 + lint 的结果（测试里用来对照）。 */
-export function parseSeedIR(dir = SEED_DIR): IR {
-  return lint(parseModule(readModuleDir(dir)))
-}
-
-export function loadLighthouse(): ScenarioDoc {
-  return fromIR(parseModule(readModuleDir(SEED_DIR)))
-}
+export const STARTERS = {
+  demo: { label: '示例模组「渡口夜灯」', doc: () => DEMO_SEED, files: demoFiles },
+  blank: { label: '空白作品', doc: blankDoc, files: blankFiles },
+} as const
+export type StarterId = keyof typeof STARTERS

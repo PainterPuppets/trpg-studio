@@ -1,128 +1,341 @@
-import { describe, expect, it } from 'vitest'
+import type { ChatModel, ModelTurn } from '@trpg/agents'
+import { DEMO_SEED as seed } from '@trpg/schema/seed'
+import { beforeAll, describe, expect, it } from 'vitest'
 
 import { createApp } from './app'
 import { openDb } from './db'
 
-function setup() {
-  const db = openDb(':memory:')
-  const app = createApp({ db, mock: true })
-  const req = async (method: string, url: string, body?: unknown) => {
-    const res = await app.request(url, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
-    return { status: res.status, json: (await res.json()) as any }
-  }
-  return { db, req }
+process.env.TRPG_MOCK = '1'
+const app = createApp({ db: openDb(':memory:') })
+const req = async (method: string, path: string, body?: unknown) => {
+  const r = await app.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  return { status: r.status, json: (await r.json()) as any }
 }
 
-describe('API：完整演示流程（mock）', () => {
-  it('种子 → AI 提案 → diff → 接受 → 新版本 → 从新版本试玩走到新节点 → 重放一致', async () => {
-    const { req } = setup()
-    const works = (await req('GET', '/api/works')).json
-    expect(works).toHaveLength(1)
-    const wid = works[0].id
+/** 读完一个 UI 消息流，返回所有分片 */
+async function chunks(r: Response): Promise<any[]> {
+  const text = await r.text()
+  return text
+    .split('\n')
+    .filter((l) => l.startsWith('data: ') && l !== 'data: [DONE]')
+    .map((l) => JSON.parse(l.slice(6)))
+}
+const chat = (id: string, body: unknown, a = app) => a.request(`/api/play/${id}/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
 
-    const chat = await req('POST', `/api/works/${wid}/chat`, { message: '加一个分支：调查员可以贿赂灯塔看守拿到钥匙' })
-    expect(chat.status).toBe(200)
-    expect(chat.json.proposals).toHaveLength(1)
-    // 提案还没接受：作品仍是版本 1
-    expect((await req('GET', `/api/works/${wid}`)).json.version).toBe(1)
+let work: string
+beforeAll(async () => {
+  work = (await req('GET', '/works')).json[0].id
+})
 
-    const [p] = (await req('GET', `/api/works/${wid}/proposals`)).json
-    expect(p.status).toBe('pending')
-    expect(p.evaluation.diff.some((d: any) => d.id === 'warden' && d.change === 'added')).toBe(true)
-    expect(p.evaluation.introduced).toEqual([])
-
-    const acc = await req('POST', `/api/proposals/${p.id}/accept`)
-    expect(acc.json.version).toBe(2)
-    const v2 = (await req('GET', `/api/works/${wid}/versions/2`)).json
-    expect(v2.author).toBe('ai')
-    expect(v2.diff.length).toBeGreaterThan(0)
-    // 旧版本原样保留
-    expect((await req('GET', `/api/works/${wid}/versions/1`)).json.doc.nodes.some((n: any) => n.id === 'warden')).toBe(false)
-
-    const save = (await req('POST', `/api/works/${wid}/saves`, { version: 2, seed: 'demo' })).json
-    expect(save.view.destinations.map((d: any) => d.id)).toContain('warden')
-    const t1 = (await req('POST', `/api/saves/${save.id}/turn`, { text: '去港口酒馆找灯塔看守老乔' })).json
-    expect(t1.view.scene.id).toBe('warden')
-    const t2 = (await req('POST', `/api/saves/${save.id}/turn`, { text: '我贿赂他，把钱塞给他' })).json
-    expect(t2.view.clues.map((c: any) => c.id)).toContain('warden-key')
-    const t3 = (await req('POST', `/api/saves/${save.id}/turn`, { text: '用钥匙进灯塔' })).json
-    expect(t3.view.scene.id).toBe('lighthouse')
-
-    expect((await req('GET', `/api/saves/${save.id}/replay`)).json).toEqual({ identical: true, turns: 3 })
-    // 版本 1 的存档里没有新节点
-    const old = (await req('POST', `/api/works/${wid}/saves`, { version: 1, seed: 'demo' })).json
-    expect(old.view.destinations.map((d: any) => d.id)).not.toContain('warden')
+describe('会话、提案与合并', () => {
+  it('Agent 提案进草稿，接受后才改草稿；主线不变', async () => {
+    const sid = (await req('POST', `/works/${work}/sessions`, { title: '船工更难搞' })).json.id
+    const r = await req('POST', `/sessions/${sid}/chat`, { text: '让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影' })
+    expect(r.json.changesets).toHaveLength(1)
+    expect(r.json.messages.at(-1).reads).toContain('ge-laosi')
+    expect(r.json.session.dirty).toBe(false)
+    const cs = r.json.changesets[0]
+    const after = await req('POST', `/changesets/${cs.id}/decide`, { accept: [0], session: sid })
+    expect(after.json.session.dirty).toBe(true)
+    expect((await req('GET', `/works/${work}`)).json.work.head).toBe(1)
   })
 
-  it('玩家视图不泄露 GM 文本和未获得的线索', async () => {
-    const { req } = setup()
-    const wid = (await req('GET', '/api/works')).json[0].id
-    const save = (await req('POST', `/api/works/${wid}/saves`, { seed: 'x' })).json
-    const raw = JSON.stringify(save)
-    expect(raw).not.toContain('市长汉德森是深海教团的首领')
-    expect(raw).not.toContain('港口的船票') // 需要检定的线索，还没拿到
-    expect(raw).not.toContain('gm_text')
+  it('主线前进后合并：不同字段自动合并，同字段冲突可选', async () => {
+    const sid = (await req('POST', `/works/${work}/sessions`, { title: '图书馆' })).json.id
+    await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'patch', kind: 'locations', id: 'town-office', fields: { public: '草稿：图书馆' } }] })
+    const head = (await req('GET', `/works/${work}`)).json.work.head
+    await req('POST', `/works/${work}/edit`, { base: head, changes: [{ op: 'patch', kind: 'locations', id: 'town-office', fields: { public: '主线：图书馆' } }] })
+    // 旧 base 再改主线 → 409
+    expect((await req('POST', `/works/${work}/edit`, { base: head, changes: [{ op: 'patch', kind: 'npcs', id: 'qian-clerk', fields: { kp: 'x' } }] })).status).toBe(409)
+    const s = (await req('GET', `/sessions/${sid}`)).json
+    expect(s.session.behind).toBe(1)
+    const pv = (await req('POST', `/sessions/${sid}/merge-preview`, {})).json
+    expect(pv.conflicts).toHaveLength(1)
+    const key = `locations/town-office/public`
+    const m = await req('POST', `/sessions/${sid}/merge`, { resolutions: { [key]: 'theirs' } })
+    const doc = (await req('GET', `/works/${work}/versions/${m.json.version}`)).json.doc
+    expect(doc.locations.find((l: any) => l.id === 'town-office').public).toBe('草稿：图书馆')
   })
 
-  it('回合事件也经过玩家投影：被拒绝命令的原因、检定对应的线索都不外泄', async () => {
-    const db = openDb(':memory:')
-    const app = createApp({ db, mock: true })
-    const wid = db.listWorks()[0].id
-    const created = await app.request(`/api/works/${wid}/saves`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seed: 'leak' }) })
-    const sid = ((await created.json()) as any).id
-    // mock KP 会把「侦查」检定绑到需要检定的线索「港口的船票」上；再尝试直接跳到终局（被拒绝）
-    const t1 = await app.request(`/api/saves/${sid}/turn`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '我用侦查检查信封' }) })
-    const body1 = (await t1.json()) as any
-    const rolls = body1.events.filter((e: any) => e.type === 'roll')
-    expect(rolls).toHaveLength(1)
-    expect(rolls[0].clue).toBeNull()
-    // 直接构造一个越权回合写入存档，再读回玩家视图
-    const save = db.getSave(sid)!
-    const { compileSnapshot, step } = await import('@trpg/runtime')
-    const snap = compileSnapshot(db.getVersion(wid, 1)!.doc, wid, 1)
-    const r = step(snap, save.state, { player: 'x', commands: [{ tool: 'move_to_node', node: 'lighthouse' }, { tool: 'grant_clue', clue: 'cult-boat' }] })
-    db.appendTurn(sid, { player: 'x' }, r.events, r.state)
-    const raw2 = await (await app.request(`/api/saves/${sid}`)).text()
-    expect(raw2).toContain('"type":"rejected"')
-    expect(raw2).not.toContain('还不知道怎么去「灯塔」')
-    expect(raw2).not.toContain('教团的船')
-    expect(raw2).not.toContain('cult-boat')
+  it('更新草稿：把主线新改动合进草稿（反方向三路合并）', async () => {
+    const sid = (await req('POST', `/works/${work}/sessions`, { title: '更新' })).json.id
+    await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'patch', kind: 'npcs', id: 'qian-clerk', fields: { public: '草稿改的外貌', kp: '草稿改的 KP' } }] })
+    const head = (await req('GET', `/works/${work}`)).json.work.head
+    await req('POST', `/works/${work}/edit`, { base: head, changes: [{ op: 'patch', kind: 'npcs', id: 'qian-clerk', fields: { title: '主线改的身份', kp: '主线改的 KP' } }] })
+    const pv = (await req('POST', `/sessions/${sid}/merge-preview`, { mode: 'rebase' })).json
+    expect(pv.conflicts.map((c: any) => [c.field, c.ours, c.theirs])).toEqual([['kp', '草稿改的 KP', '主线改的 KP']])
+    const after = (await req('POST', `/sessions/${sid}/rebase`, { resolutions: { 'npcs/qian-clerk/kp': 'theirs' } })).json
+    expect(after.session.behind).toBe(0)
+    const l = after.doc.npcs.find((n: any) => n.id === 'qian-clerk')
+    expect([l.public, l.title, l.kp]).toEqual(['草稿改的外貌', '主线改的身份', '主线改的 KP'])
+    // 更新后可以干净地合并
+    expect((await req('POST', `/sessions/${sid}/merge-preview`, {})).json.conflicts).toEqual([])
+  })
+
+  it('还原生成新版本而不是删历史', async () => {
+    const before = (await req('GET', `/works/${work}`)).json.versions.length
+    const v = (await req('POST', `/works/${work}/restore`, { version: 1 })).json.version
+    const w = (await req('GET', `/works/${work}`)).json
+    expect(w.versions.length).toBe(before + 1)
+    expect((await req('GET', `/works/${work}/versions/${v}`)).json.doc).toEqual(seed)
   })
 })
 
-describe('API：版本与乐观锁', () => {
-  it('基于过期版本的提交被拒绝（409），提案在 head 变化后接受会变成 stale', async () => {
-    const { req } = setup()
-    const wid = (await req('GET', '/api/works')).json[0].id
-    await req('POST', `/api/works/${wid}/chat`, { message: '贿赂灯塔看守' })
-    const [p] = (await req('GET', `/api/works/${wid}/proposals`)).json
+describe('试玩', () => {
+  it('玩家接口不含 KP 文字与关系表；KP 接口有', async () => {
+    const id = (await req('POST', `/works/${work}/saves`, { investigators: ['lin-zhiyuan'], seed: 'seed-1' })).json.id
+    for (const input of ['出门去青石老街', '去渡口', '和船工聊聊']) expect((await req('POST', `/play/${id}/turn`, { input })).status).toBe(200)
+    const play = await req('GET', `/play/${id}`)
+    const text = JSON.stringify(play.json)
+    for (const n of seed.npcs) expect(text).not.toContain(n.kp.slice(0, 16))
+    expect(text).not.toContain('"relation"')
+    expect(text).not.toContain('"reason"')
+    const kp = (await req('GET', `/play/${id}/kp`)).json
+    expect(kp.relations[0]).toMatchObject({ npc: 'ge-laosi', player: 'p1' })
+  })
+  it('从会话草稿开试玩，存档绑定草稿内容', async () => {
+    const sid = (await req('POST', `/works/${work}/sessions`, { title: '开场改写' })).json.id
+    await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'meta', fields: { opening: '草稿里的开场。' } }] })
+    const id = (await req('POST', `/works/${work}/saves`, { session: sid, investigators: ['su-man'] })).json.id
+    const play = (await req('GET', `/play/${id}`)).json
+    expect(play.turns[0].narration).toBe('草稿里的开场。')
+    expect(play.save.label).toContain('草稿「开场改写」')
+  })
+})
 
-    const edit = await req('POST', `/api/works/${wid}/ops`, { baseVersion: 1, ops: [{ op: 'editNode', id: 'library', patch: { title: '雾港镇图书馆' } }] })
-    expect(edit.json.version).toBe(2)
-    const again = await req('POST', `/api/works/${wid}/ops`, { baseVersion: 1, ops: [{ op: 'editNode', id: 'library', patch: { title: 'x' } }] })
-    expect(again.status).toBe(409)
-    expect(again.json.headVersion).toBe(2)
+describe('试玩：流式、重新生成、编辑、回退、推荐', () => {
+  const fresh = async (seedStr = 'stream-1') => (await req('POST', `/works/${work}/saves`, { investigators: ['lin-zhiyuan'], seed: seedStr })).json.id as string
 
-    const acc = await req('POST', `/api/proposals/${p.id}/accept`)
-    expect(acc.status).toBe(409)
-    expect((await req('GET', `/api/works/${wid}/proposals`)).json[0].status).toBe('stale')
-    // 让 AI 基于新版本重提
-    const re = await req('POST', `/api/works/${wid}/chat`, { message: '贿赂灯塔看守' })
-    expect(re.json.proposals).toHaveLength(1)
-    expect((await req('POST', `/api/proposals/${re.json.proposals[0]}/accept`)).json.version).toBe(3)
+  it('流式回合按协议输出文字和检定卡，结束后回合入库', async () => {
+    const id = await fresh()
+    await chunks(await chat(id, { input: '出门去青石老街' }))
+    await chunks(await chat(id, { input: '去渡口' }))
+    const cs = await chunks(await chat(id, { input: '和船工聊聊' }))
+    expect(cs[0]).toEqual({ type: 'start', messageId: 'turn-3' })
+    expect(cs.some((c) => c.type === 'text-delta')).toBe(true)
+    const roll = cs.find((c) => c.type === 'data-roll')
+    expect(roll.data).toMatchObject({ type: 'check', skill: '说服' })
+    expect(roll.data.reason).toBeUndefined()
+    expect(cs.some((c) => c.type === 'data-status' && c.transient)).toBe(true)
+    expect(cs.at(-1).type).toBe('finish')
+    // 流里不出现关系表、备忘这些 KP 内容
+    expect(JSON.stringify(cs)).not.toContain('"relation"')
+    const play = (await req('GET', `/play/${id}`)).json
+    expect(play.turns).toHaveLength(4)
+    expect(play.turns[3].parts.some((p: any) => p.type === 'data-roll')).toBe(true)
+    expect(play.turns[2].parts.some((p: any) => p.type === 'data-event' && p.data.type === 'move' && p.data.to === '渡口')).toBe(true)
   })
 
-  it('非法的手动编辑返回 422 和诊断', async () => {
-    const { req } = setup()
-    const wid = (await req('GET', '/api/works')).json[0].id
-    const r = await req('POST', `/api/works/${wid}/ops`, { baseVersion: 1, ops: [{ op: 'link', clue: 'keeper-will', rel: 'leads', target: 'nowhere' }] })
+  it('重新生成：从上一回合的快照重来，骰子不重掷，旧回合归档', async () => {
+    const id = await fresh()
+    await req('POST', `/play/${id}/turn`, { input: '出门去青石老街' })
+    await req('POST', `/play/${id}/turn`, { input: '去渡口' })
+    const before = (await req('POST', `/play/${id}/turn`, { input: '和船工聊聊' })).json
+    const roll = (t: any) => t.parts.find((p: any) => p.type === 'data-roll').data.roll
+    const cs = await chunks(await chat(id, { trigger: 'regenerate-message' }))
+    expect(cs[0]).toEqual({ type: 'start', messageId: 'turn-3' })
+    const after = (await req('GET', `/play/${id}`)).json
+    expect(after.turns).toHaveLength(4)
+    expect(after.turns[3].input).toBe('和船工聊聊')
+    expect(roll(after.turns[3])).toBe(roll(before.turns[3]))
+    // 关系表没有因为重来而记两遍
+    expect((await req('GET', `/play/${id}/kp`)).json.relations).toHaveLength(1)
+    expect((await req('POST', `/play/${id}/turn`, { regenerate: true })).status).toBe(200)
+  })
+
+  it('开场不能重新生成', async () => {
+    const id = await fresh()
+    expect((await req('POST', `/play/${id}/turn`, { regenerate: true })).status).toBe(409)
+  })
+
+  it('编辑叙述只改文字，检定卡和状态不动；后续上下文用改过的文字', async () => {
+    const id = await fresh()
+    await req('POST', `/play/${id}/turn`, { input: '出门去青石老街' })
+    await req('POST', `/play/${id}/turn`, { input: '去渡口' })
+    const before = (await req('POST', `/play/${id}/turn`, { input: '和船工聊聊' })).json
+    const r = await req('PATCH', `/play/${id}/turns/3`, { narration: '船工瞪了你一眼。' })
+    expect(r.status).toBe(200)
+    const t = r.json.turns[3]
+    expect(t.edited).toBe(true)
+    expect(t.narration).toBe('船工瞪了你一眼。')
+    expect(t.parts.filter((p: any) => p.type === 'text')).toEqual([{ type: 'text', text: '船工瞪了你一眼。' }])
+    expect(t.parts.filter((p: any) => p.type !== 'text')).toEqual(before.turns[3].parts.filter((p: any) => p.type !== 'text'))
+    expect(r.json.view).toEqual(before.view)
+  })
+
+  it('回到某一回合：状态换成那一回合的快照，之后的回合移走', async () => {
+    const id = await fresh()
+    await req('POST', `/play/${id}/turn`, { input: '出门去青石老街' })
+    await req('POST', `/play/${id}/turn`, { input: '去渡口' })
+    const r = await req('POST', `/play/${id}/rewind`, { idx: 1 })
+    expect(r.json.turns).toHaveLength(2)
+    expect(r.json.view.players[0].scene.id).toBe('old-street')
+    // 回退之后可以接着玩
+    expect((await req('POST', `/play/${id}/turn`, { input: '去渡口' })).json.turns).toHaveLength(3)
+  })
+
+  it('推荐行动只依据玩家视图，同一回合只生成一次', async () => {
+    const id = await fresh()
+    await req('POST', `/play/${id}/turn`, { input: '去老韩的屋子' })
+    const a = (await req('POST', `/play/${id}/suggest`, {})).json.options
+    expect(a[0]).toBe('搜查屋子')
+    expect((await req('POST', `/play/${id}/suggest`, {})).json.options).toEqual(a)
+  })
+
+  it('停止：这一回合作废；进行中再发会被拒绝', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const slow: ChatModel = {
+      name: 'slow',
+      async next(_s, _h, _t, signal): Promise<ModelTurn> {
+        await Promise.race([gate, new Promise((_, rej) => signal?.addEventListener('abort', () => rej(new Error('aborted'))))])
+        return { text: '不该被保存', toolCalls: [] }
+      },
+    }
+    const a2 = createApp({ db: openDb(':memory:'), kpModel: slow })
+    const r2 = async (method: string, path: string, body?: unknown) => {
+      const r = await a2.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+      return { status: r.status, json: (await r.json()) as any }
+    }
+    const w = (await r2('GET', '/works')).json[0].id
+    const id = (await r2('POST', `/works/${w}/saves`, { investigators: ['lin-zhiyuan'] })).json.id
+    const pending = chat(id, { input: '去老韩的屋子' }, a2)
+    await new Promise((r) => setTimeout(r, 20))
+    expect((await r2('POST', `/play/${id}/turn`, { input: '再来' })).status).toBe(409)
+    expect((await r2('GET', `/play/${id}`)).json.running).toBe(true)
+    await r2('POST', `/play/${id}/stop`)
+    const cs = await chunks(await pending)
+    expect(cs.some((c) => c.type === 'abort')).toBe(true)
+    release()
+    const play = (await r2('GET', `/play/${id}`)).json
+    expect(play.turns).toHaveLength(1)
+    expect(play.running).toBe(false)
+  })
+})
+
+describe('创作助手流式', () => {
+  it('流式输出工具活动和文字；停止后记一条「已停止」，消息保持一问一答', async () => {
+    let step = 0
+    const slow: ChatModel = {
+      name: 'slow-assistant',
+      async next(_s, _h, _t, signal): Promise<ModelTurn> {
+        if (step++ === 0) return { text: '先看看船工。', toolCalls: [{ id: 't1', name: 'read_entity', input: { id: 'meta' } }] }
+        await new Promise((_, rej) => signal?.addEventListener('abort', () => rej(new Error('aborted'))))
+        return { text: '不该被保存', toolCalls: [] }
+      },
+    }
+    const a2 = createApp({ db: openDb(':memory:'), assistantModel: slow })
+    const call = (method: string, path: string, body?: unknown) => a2.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+    const w = ((await (await call('GET', '/works')).json()) as any)[0].id
+    const sid = ((await (await call('POST', `/works/${w}/sessions`, { title: 't' })).json()) as any).id
+    const res = await call('POST', `/sessions/${sid}/chat/stream`, { text: '改一下船工' })
+    expect(res.headers.get('content-type')).toContain('ndjson')
+    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+    let buf = ''
+    const events: any[] = []
+    // 读到工具结束后停止
+    while (!events.some((e) => e.type === 'tool' && e.phase === 'end')) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += value
+      const lines = buf.split('\n')
+      buf = lines.pop()!
+      for (const l of lines) if (l.trim()) events.push(JSON.parse(l))
+    }
+    expect(events.some((e) => e.type === 'text' && e.delta === '先看看船工。')).toBe(true)
+    expect(events.find((e) => e.type === 'tool' && e.phase === 'start')).toMatchObject({ name: 'read_entity' })
+    // 进行中再发会被拒绝
+    expect((await call('POST', `/sessions/${sid}/chat`, { text: '再来' })).status).toBe(409)
+    await call('POST', `/sessions/${sid}/stop`)
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += value
+    }
+    for (const l of buf.split('\n')) if (l.trim()) events.push(JSON.parse(l))
+    const done = events.find((e) => e.type === 'done')
+    expect(done).toBeTruthy()
+    const msgs = done.payload.messages
+    expect(msgs.map((m: any) => m.role)).toEqual(['user', 'assistant'])
+    expect(msgs[1].content).toContain('（已停止）')
+    expect(msgs[1].content).not.toContain('不该被保存')
+    expect(msgs[1].reads).toEqual(['meta'])
+  })
+})
+
+describe('模型与服务商设置', () => {
+  it('添加服务商后 key 不会回传；选择模型；删除后角色回退', async () => {
+    const put = await app.request('/api/settings/providers/deepseek', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'openai-compatible', name: 'DeepSeek', baseURL: 'https://api.deepseek.com/v1', apiKey: 'sk-secret-123456', models: ['deepseek-chat'] }),
+    })
+    expect(put.status).toBe(200)
+    const st = (await req('GET', '/settings')).json
+    expect(JSON.stringify(st)).not.toContain('sk-secret-123456')
+    expect(st.providers.find((p: any) => p.id === 'deepseek')).toMatchObject({ hasKey: true, keyPreview: 'sk-…3456' })
+    // 不传 apiKey = 保留原 key
+    await app.request('/api/settings/providers/deepseek', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'openai-compatible', name: 'DeepSeek 2', baseURL: 'https://api.deepseek.com/v1' }) })
+    expect((await req('GET', '/settings')).json.providers.find((p: any) => p.id === 'deepseek')).toMatchObject({ name: 'DeepSeek 2', hasKey: true })
+
+    const bad = await app.request('/api/settings/roles', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kp: 'nope:x' }) })
+    expect(bad.status).toBe(409)
+    const ok = await app.request('/api/settings/roles', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kp: 'deepseek:deepseek-chat' }) })
+    expect(((await ok.json()) as any).roles.kp).toBe('deepseek:deepseek-chat')
+
+    await app.request('/api/settings/providers/deepseek', { method: 'DELETE' })
+    expect((await req('GET', '/settings')).json.roles.kp).not.toContain('deepseek')
+  })
+})
+
+describe('作品的文件夹形式：导入导出', () => {
+  it('版本存为文件；编辑只重写改到的文件；导出 → 导入得到同样的文件夹', async () => {
+    const w = (await req('POST', '/works')).json.id
+    const v1 = (await req('GET', `/works/${w}/files`)).json.files as Record<string, string>
+    expect(v1['reference/设计笔记.md']).toBeTruthy()
+    await req('POST', `/works/${w}/edit`, { base: 1, changes: [{ op: 'patch', kind: 'npcs', id: 'qian-clerk', fields: { public: '戴眼镜的管理员。' } }] })
+    const v2 = (await req('GET', `/works/${w}/files`)).json.files as Record<string, string>
+    expect(Object.keys(v2).filter((p) => v2[p] !== v1[p])).toEqual(['world/characters/qian-clerk.md'])
+
+    const zip = await app.request(`/api/works/${w}/export.zip`)
+    expect(zip.headers.get('content-type')).toBe('application/zip')
+    const imp = await app.request('/api/works/import', { method: 'POST', headers: { 'content-type': 'application/zip' }, body: await zip.arrayBuffer() })
+    const id = ((await imp.json()) as any).id
+    expect((await req('GET', `/works/${id}/files`)).json.files).toEqual(v2)
+  })
+
+  it('压缩包外层多一个文件夹也能导入；错误返回文件和行号；越界路径被拒绝', async () => {
+    const files = (await req('GET', `/works/${work}/files`)).json.files as Record<string, string>
+    const nested = Object.fromEntries(Object.entries(files).map(([p, t]) => [`渡口夜灯/${p}`, t]))
+    expect((await req('POST', '/works/import', { files: nested })).status).toBe(200)
+
+    const bad = { ...files, 'world/places/town-office.md': files['world/places/town-office.md'].replace('## 仅 KP', '## 秘密') }
+    const r = await req('POST', '/works/import', { files: bad })
     expect(r.status).toBe(422)
-    expect(r.json.evaluation.blocking[0].code).toBe('broken-link')
+    expect(r.json.issues).toContainEqual(expect.objectContaining({ level: 'error', path: 'world/places/town-office.md', line: expect.any(Number) }))
+
+    expect((await req('POST', '/works/import', { files: { ...files, '../evil.md': 'x' } })).status).toBe(409)
   })
 
-  it('数据库层面禁止修改旧版本', () => {
-    const { db } = setup()
-    expect(() => db.raw.exec("UPDATE versions SET message = 'hack'")).toThrow(/immutable/)
-    expect(() => db.raw.exec('DELETE FROM versions')).toThrow(/immutable/)
+  it('导入成主线新版本：base 过期时拒绝', async () => {
+    const w = (await req('POST', '/works')).json.id
+    const files = (await req('GET', `/works/${w}/files`)).json.files as Record<string, string>
+    files['world/places/town-office.md'] = files['world/places/town-office.md'].replace('一间旧祠堂改成的办公处', '手改过的图书馆')
+    const r = await req('POST', `/works/${w}/import?base=1`, { files })
+    expect(r.json.version).toBe(2)
+    expect((await req('GET', `/works/${w}/versions/2`)).json.doc.locations.find((l: any) => l.id === 'town-office').public).toContain('手改过的图书馆')
+    expect((await req('POST', `/works/${w}/import?base=1`, { files })).status).toBe(409)
+  })
+})
+
+describe('默认车卡', () => {
+  it('三种模板都能开局，名字可改，属性推导出 HP/MP/理智；作品本身不变', async () => {
+    const r = await req('POST', `/works/${work}/saves`, { investigators: ['tpl-investigator', 'tpl-talker'], names: { 'tpl-investigator': '阿兰' }, seed: 'tpl' })
+    const p = (await req('GET', `/play/${r.json.id}`)).json
+    expect(p.view.players.map((x: any) => x.name)).toEqual(['阿兰', '玛格丽特·温斯洛'])
+    expect(p.view.players[0]).toMatchObject({ hp: 11, san: 60 })
+    expect((await req('POST', `/works/${work}/saves`, { investigators: ['tpl-fighter'] })).status).toBe(200)
+    const head = (await req('GET', `/works/${work}`)).json.work.head
+    expect((await req('GET', `/works/${work}/versions/${head}`)).json.doc.investigators.some((v: any) => v.id.startsWith('tpl-'))).toBe(false)
   })
 })

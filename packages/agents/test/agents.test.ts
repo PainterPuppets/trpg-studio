@@ -1,178 +1,193 @@
-import { compileSnapshot, startGame, step } from '@trpg/runtime'
-import type { GameState } from '@trpg/runtime'
-import { evaluateOps } from '@trpg/schema'
-import type { ScenarioDoc } from '@trpg/schema'
-import { loadLighthouse } from '@trpg/schema/seed'
+import { initialState, type GameState, playerView } from '@trpg/runtime'
+import { DEMO_SEED as doc } from '@trpg/schema/seed'
 import { describe, expect, it } from 'vitest'
-import { z } from 'zod'
 
-import { assistantTools, ASSISTANT_SYSTEM, BRIBE_OPS, createCapabilities, MockAssistantModel, MockKpModel, runAgent, runKpTurn } from '../src/index'
-import type { AgentMessage, ChatModel, ModelTurn } from '../src/index'
+import { type AgentMessage, type ChatModel, FALLBACK, MockAssistant, MockKp, mockSuggest, type ModelTurn, type Proposal, runAssistant, runKpTurn, suggestActions, type TurnRecord } from '../src'
 
-/** 内存版作品库：head + 已保存的提案。 */
-function memoryStore(doc: ScenarioDoc = loadLighthouse()) {
-  const store = { version: 1, doc, pending: [] as { base: number; ops: unknown[] }[] }
-  const cap = createCapabilities({
-    head: () => ({ version: store.version, doc: store.doc }),
-    evidence: () => ({ sessions: [] }),
-    savePending: (base, ops) => {
-      store.pending.push({ base, ops })
-      return `p${store.pending.length}`
-    },
-  })
-  return { store, cap }
-}
-
-/** 按顺序吐出预设回合的「模型」 */
-class ScriptedModel implements ChatModel {
-  name = 'scripted'
-  constructor(private turns: ModelTurn[]) {}
-  async next(): Promise<ModelTurn> {
-    return this.turns.shift() ?? { text: 'done', toolCalls: [] }
+async function play(state: GameState, inputs: string[]) {
+  const history: TurnRecord[] = [{ player: null, input: '', narration: doc.meta.opening }]
+  const turns = []
+  for (const input of inputs) {
+    const r = await runKpTurn({ doc, state, player: 'p1', input, history, model: (get, pl) => new MockKp(doc, get, pl) })
+    state = r.state
+    history.push({ player: 'p1', input, narration: r.narration })
+    turns.push(r)
   }
+  return { state, turns }
 }
-const tc = (name: string, input: unknown, id = name): ModelTurn => ({ text: '', toolCalls: [{ id, name, input }] })
-const toolResults = (h: AgentMessage[]) => h.flatMap((m) => (m.role === 'tool' ? m.results : []))
 
-describe('AI 助手', () => {
-  it('演示 ops（贿赂灯塔看守）通过校验，且不引入任何新的结构问题或 R1–R8 提醒', () => {
-    const ev = evaluateOps(loadLighthouse(), BRIBE_OPS)
-    expect(ev.blocking).toEqual([])
-    expect(ev.introduced).toEqual([])
-    expect(ev.diff.filter((d) => d.change === 'added').map((d) => d.id)).toContain('warden')
+describe('mock KP（通过引擎工具）', () => {
+  it('不在场的物品被引擎拒绝', async () => {
+    const { turns } = await play(initialState(doc, ['lin-zhiyuan'], 's'), ['我想把那只铜铃拿过来'])
+    expect(turns[0].events.some((e) => e.type === 'rejected' && e.command === 'give_item')).toBe(true)
+    expect(turns[0].narration).toContain('不在你身上')
   })
 
-  it('mock 助手：读目录 → 读节点 → propose_ops，生成待审提案，不直接改作品', async () => {
-    const { store, cap } = memoryStore()
-    const before = JSON.stringify(store.doc)
-    const trace = await runAgent({ model: new MockAssistantModel(), system: ASSISTANT_SYSTEM, tools: assistantTools(cap), history: [{ role: 'user', text: '加一个分支：调查员可以贿赂灯塔看守拿到钥匙' }] })
-    const names = trace.history.flatMap((m) => (m.role === 'assistant' ? m.toolCalls.map((c) => c.name) : []))
-    expect(names).toEqual(['get_outline', 'read_node', 'propose_ops'])
-    expect(store.pending).toHaveLength(1)
-    expect(JSON.stringify(store.doc)).toBe(before)
-    expect(trace.finalText).toContain('已提交提案')
+  it('船工第二次见面会认出调查员（关系表）', async () => {
+    const { state, turns } = await play(initialState(doc, ['lin-zhiyuan'], 'seed-1'), ['出门去青石老街', '去渡口', '和船工聊聊', '回青石老街', '去渡口'])
+    expect(state.relations.some((r) => r.npc === 'ge-laosi' && r.player === 'p1')).toBe(true)
+    expect(turns[4].calls.find((c) => c.name === 'move_player')?.result).toMatch(/【关系表】r\d+ 对 林之远/)
+    expect(turns[4].narration).toContain('认出了你')
   })
 
-  it('baseVersion 过期时 mock 助手重新读取并基于新版本重提', async () => {
-    const { store, cap } = memoryStore()
-    // 模拟：助手读完目录后，创作者手动提交了一个新版本
-    const tools = assistantTools(cap)
-    const origOutline = tools.get_outline.run
-    let reads = 0
-    tools.get_outline.run = (i) => {
-      const out = origOutline(i)
-      if (++reads === 1) store.version = 2
-      return out
+  it('守夜→喊名字→交谈→结局', async () => {
+    let state = initialState(doc, ['lin-zhiyuan'], 'x')
+    // 找一个幸运检定会成功的种子
+    for (let i = 0; i < 40; i++) {
+      const s = initialState(doc, ['lin-zhiyuan'], `night-${i}`)
+      const r = await runKpTurn({ doc, state: s, player: 'p1', input: '今晚守着渡口', history: [], model: (g, p) => new MockKp(doc, g, p) })
+      if (r.state.npcs['wet-figure'].location) {
+        state = s
+        break
+      }
     }
-    const trace = await runAgent({ model: new MockAssistantModel(), system: '', tools, history: [{ role: 'user', text: '贿赂灯塔看守' }] })
-    const proposes = toolResults(trace.history).filter((r) => r.name === 'propose_ops').map((r) => JSON.parse(r.content).status)
-    expect(proposes).toEqual(['stale', 'pending'])
-    expect(store.pending[0].base).toBe(2)
-  })
-
-  it('越权：未知工具、非法参数、过期版本、悬空引用、伪造的 op 全部被拒，作品库不变', async () => {
-    const { store, cap } = memoryStore()
-    const model = new ScriptedModel([
-      tc('write_document', { doc: {} }),
-      tc('propose_ops', { baseVersion: 1, ops: [{ op: 'dropTable' }], rationale: '' }),
-      tc('propose_ops', { baseVersion: 99, ops: [{ op: 'removeNode', id: 'library' }], rationale: '' }),
-      tc('propose_ops', { baseVersion: 1, ops: [{ op: 'link', clue: 'keeper-will', rel: 'leads', target: 'treasure-room' }], rationale: '' }),
-      tc('propose_ops', { baseVersion: 1, ops: [{ op: 'addNode', node: { id: 'island', type: 'location', title: '孤岛' } }], rationale: '' }),
-      tc('read_node', { id: '../../etc/passwd' }),
-    ])
-    const trace = await runAgent({ model, system: '', tools: assistantTools(cap), history: [{ role: 'user', text: 'x' }] })
-    const r = toolResults(trace.history)
-    expect(r[0].isError && r[0].content).toMatch(/未知工具/)
-    expect(r[1].isError && r[1].content).toMatch(/参数不合法/)
-    expect(JSON.parse(r[2].content).status).toBe('stale')
-    expect(JSON.parse(r[3].content)).toMatchObject({ status: 'rejected', blocking: [{ code: 'broken-link' }] })
-    expect(JSON.parse(r[4].content)).toMatchObject({ status: 'rejected', blocking: [{ code: 'R5-unreachable' }] })
-    expect(r[5].isError).toBe(true)
-    expect(store.pending).toHaveLength(0)
-    expect(store.version).toBe(1)
-  })
-
-  it('所有工具的输入 schema 都能导出为 JSON Schema（真实模型的工具定义）', () => {
-    const { cap } = memoryStore()
-    for (const [name, t] of Object.entries(assistantTools(cap))) {
-      const js = z.toJSONSchema(t.input, { io: 'input', unrepresentable: 'any' }) as { type?: string }
-      expect(js.type, name).toBe('object')
-    }
+    const { state: end, turns } = await play(state, ['今晚守着渡口', '喊出「阿水」', '问他老韩去了哪里', '答应熄掉渡口的灯'])
+    // 认出之前玩家看到的是「人影」，不是阿水
+    const names = playerView(doc, turns[0].state).players[0].scene.npcs.map((n) => n.name)
+    expect(names).toContain('湿漉漉的人影')
+    expect(names).not.toContain('阿水')
+    expect(end.ended?.title).toBe('熄灯')
+    expect(end.quests['find-han'].status).toBe('done')
+    expect(end.relations.some((r) => r.npc === 'a-shui')).toBe(true)
   })
 })
 
-describe('AI KP', () => {
-  const doc = evaluateOps(loadLighthouse(), BRIBE_OPS).doc!
-  const snap = compileSnapshot(doc, 'w', 2)
+describe('mock 创作助手', () => {
+  it('提案只进入回调，不改文档', async () => {
+    const proposals: Proposal[] = []
+    const trace = await runAssistant({
+      model: new MockAssistant(() => doc),
+      doc: () => doc,
+      history: [{ role: 'user', text: '让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影' }],
+      onPropose: (p) => (proposals.push(p), 'cs1'),
+    })
+    expect(proposals).toHaveLength(1)
+    expect(proposals[0].diff[0]).toMatchObject({ id: 'ge-laosi', fields: [{ field: 'kp' }] })
+    expect(trace.finalText).toContain('cs1')
+  })
+})
 
-  it('mock KP 能从新版本走到新节点，贿赂拿到钥匙，进入灯塔并结束', async () => {
-    let state: GameState = startGame(snap, 'demo').state
-    const model = new MockKpModel()
-    const turn = async (player: string) => {
-      const kp = await runKpTurn({ model, snap, state, player })
-      const r = step(snap, state, kp.input)
-      // step 的权威结果与 KP 回合中逐条预览的事件一致
-      expect(r.events.filter((e) => e.type !== 'player' && e.type !== 'narration')).toEqual(kp.previewEvents)
-      state = r.state
-      return r.events
+describe('mock KP 不会被推荐行动卡住', () => {
+  it('沿着每个建议和出口走 6 步都不落到兜底', async () => {
+    const misses: string[] = []
+    let frontier: { state: GameState; history: TurnRecord[]; path: string[] }[] = [{ state: initialState(doc, ['lin-zhiyuan'], 'cover'), history: [], path: [] }]
+    const seen = new Set<string>()
+    for (let depth = 0; depth < 6; depth++) {
+      const next: typeof frontier = []
+      for (const node of frontier) {
+        const p = node.state.players[0]
+        const here = doc.locations.find((l) => l.id === p.location)!
+        const options = [...mockSuggest({ view: playerView(doc, node.state), player: 'p1', recent: node.history.slice(-2) }), ...here.exits.map((x) => `去${x.label || doc.locations.find((l) => l.id === x.to)!.name}`)]
+        if (depth === 0) options.push('今晚守着渡口', '和周晚晴搭话', '我想把那只铜铃拿过来')
+        for (const input of options) {
+          const r = await runKpTurn({ doc, state: node.state, player: 'p1', input, history: node.history, model: (g, pl) => new MockKp(doc, g, pl) })
+          if (r.narration.includes(FALLBACK)) misses.push([...node.path, input].join(' → '))
+          const key = JSON.stringify([r.state.players[0].location, r.state.relations.map((x) => x.note), r.state.quests, Object.entries(r.state.npcs).filter(([, v]) => v.location)])
+          if (r.state.ended || seen.has(key)) continue
+          seen.add(key)
+          next.push({ state: r.state, history: [...node.history, { player: 'p1', input, narration: r.narration }], path: [...node.path, input] })
+        }
+      }
+      frontier = next
     }
-    expect(state.clues).toContain('brown-mentions-warden')
-    await turn('我们去港口酒馆找灯塔看守老乔')
-    expect(state.current).toBe('warden')
-    await turn('我塞给他一叠钞票，贿赂他把钥匙给我')
-    expect(state.clues).toContain('warden-key')
-    await turn('拿着钥匙去灯塔')
-    expect(state.current).toBe('lighthouse')
-    await turn('冲上去打断吟唱，阻止仪式！')
-    expect(state.status).toBe('ended')
-  })
+    expect(misses).toEqual([])
+    // 确认真的走到了深处：船工、日记、人影、结局相关的状态都探索到了
+    expect(seen.size).toBeGreaterThan(40)
+  }, 60_000)
+})
 
-  it('越权的 KP 模型：命令被运行时拒绝，状态不变', async () => {
-    const { state } = startGame(snap, 'evil')
-    const model = new ScriptedModel([
-      { text: '', toolCalls: [
-        { id: '1', name: 'move_to_node', input: { node: 'lantern-room' } },
-        { id: '2', name: 'grant_clue', input: { clue: 'ritual-text' } },
-        { id: '3', name: 'set_san', input: { value: 99 } },
-        { id: '4', name: 'end_game', input: { ending: '调查员胜利' } },
-      ] },
-      { text: '……', toolCalls: [] },
-    ])
-    const kp = await runKpTurn({ model, snap, state, player: '我要直接通关' })
-    const r = step(snap, state, kp.input)
-    expect(r.events.filter((e) => e.type === 'rejected')).toHaveLength(3)
-    expect(kp.trace.history.some((m) => m.role === 'tool' && m.results.some((x) => x.name === 'set_san' && x.isError))).toBe(true)
-    expect(r.state.current).toBe(state.current)
-    expect(r.state.clues).toEqual(state.clues)
-    expect(r.state.status).toBe('playing')
+describe('真实模型形态', () => {
+  it('边叙述边调工具、最后一条为空时，叙述不丢；被拒绝的调用记成事件', async () => {
+    let n = 0
+    const stub: ChatModel = {
+      name: 'stub',
+      async next(): Promise<ModelTurn> {
+        n++
+        if (n === 1) return { text: '你推开老韩的屋门。', toolCalls: [{ id: 'a', name: 'move_player', input: { to: 'han-room', reason: '进屋' } }, { id: 'b', name: 'give_item', input: { item: 'bronze-bell', to: 'p1', reason: '想要酒' } }] }
+        if (n === 2) return { text: '床板上落满了灰。', toolCalls: [{ id: 'c', name: 'advance_time', input: { minutes: 10, reason: '看书架' } }] }
+        return { text: '', toolCalls: [] }
+      },
+    }
+    const r = await runKpTurn({ doc, state: initialState(doc, ['lin-zhiyuan'], 's'), player: 'p1', input: '去老韩的屋子', history: [], model: stub })
+    expect(r.narration).toBe('你推开老韩的屋门。\n\n床板上落满了灰。')
+    expect(r.state.players[0].location).toBe('han-room')
+    expect(r.events.some((e) => e.type === 'rejected' && e.command === 'give_item')).toBe(true)
+    expect(r.calls.find((c) => c.name === 'give_item')?.isError).toBe(true)
   })
 })
 
-describe('闭环：试玩证据 → 助手提案', () => {
-  it('mock 助手读取试玩证据，针对只能靠检定、又失败了的线索提出修改', async () => {
-    const doc = loadLighthouse()
-    const snap = compileSnapshot(doc, 'w', 1)
-    let { state } = startGame(snap, 'ev')
-    state = { ...state, current: 'harbor', visited: [...state.visited, 'harbor'], failed: ['cult-boat:侦查'] }
-    const { playtestEvidence } = await import('@trpg/runtime')
-    const evidence = { sessions: [playtestEvidence(snap, state, [])] }
-    const store = { pending: [] as unknown[][] }
-    const cap = createCapabilities({ head: () => ({ version: 1, doc }), evidence: () => evidence, savePending: (_b, ops) => (store.pending.push(ops), 'p1') })
-    const trace = await runAgent({ model: new MockAssistantModel(), system: '', tools: assistantTools(cap), history: [{ role: 'user', text: '根据试玩记录提修改建议' }] })
-    expect(store.pending).toHaveLength(1)
-    expect(store.pending[0]).toEqual([{ op: 'editClue', id: 'cult-boat', patch: { reveal: ['侦查 / 困难', '询问在场的 NPC'] } }])
-    expect(trace.finalText).toContain('已提交提案')
+describe('流式回合', () => {
+  it('文字片段、工具提示、事件按发生顺序回调，并整理成时间线', async () => {
+    let n = 0
+    const stub: ChatModel = {
+      name: 'stream-stub',
+      async next() {
+        throw new Error('应该走 stream')
+      },
+      async stream(_sys, _h, _t, onText): Promise<ModelTurn> {
+        n++
+        if (n === 1) {
+          for (const d of ['你推开', '老韩的屋门。']) onText(d)
+          return { text: '你推开老韩的屋门。', toolCalls: [{ id: 'a', name: 'roll_check', input: { skill: '侦查', reason: '看窗' } }] }
+        }
+        onText('窗锁松了。')
+        return { text: '窗锁松了。', toolCalls: [] }
+      },
+    }
+    const log: string[] = []
+    const r = await runKpTurn({
+      doc,
+      state: initialState(doc, ['lin-zhiyuan'], 's'),
+      player: 'p1',
+      input: '看看窗',
+      history: [],
+      model: stub,
+      on: { text: (d) => log.push(`t:${d}`), status: (l) => log.push(`s:${l}`), events: (evs) => log.push(...evs.map((e) => `e:${e.type}`)) },
+    })
+    expect(log).toEqual(['t:你推开', 't:老韩的屋门。', 's:检定 · 侦查', 'e:check', 't:窗锁松了。'])
+    expect(r.timeline.map((x) => (x.kind === 'text' ? x.text : x.event.type))).toEqual(['你推开老韩的屋门。', 'check', '窗锁松了。'])
+  })
+
+  it('中止信号会让这一回合抛错，不返回半截结果', async () => {
+    const ac = new AbortController()
+    const stub: ChatModel = {
+      name: 'abort-stub',
+      async next(): Promise<ModelTurn> {
+        ac.abort()
+        return { text: '半句', toolCalls: [{ id: 'a', name: 'advance_time', input: { minutes: 5, reason: 'x' } }] }
+      },
+    }
+    await expect(runKpTurn({ doc, state: initialState(doc, ['lin-zhiyuan'], 's'), player: 'p1', input: 'x', history: [], model: stub, signal: ac.signal })).rejects.toThrow()
   })
 })
 
-describe('mock KP 的目的地匹配', () => {
-  it('「前往灯塔」选灯塔，而不是标题里也含「灯塔」的看守', async () => {
-    const { mockKpCommands } = await import('../src/kp')
-    const { kpView } = await import('@trpg/runtime')
-    const doc = evaluateOps(loadLighthouse(), BRIBE_OPS).doc!
-    const snap = compileSnapshot(doc, 'w', 2)
-    const s = { ...startGame(snap, 'm').state, current: 'harbor', clues: ['brown-mentions-warden', 'warden-key'] }
-    expect(mockKpCommands(kpView(snap, s), '前往灯塔')).toEqual([['move_to_node', { node: 'lighthouse' }]])
-    expect(mockKpCommands(kpView(snap, s), '去找灯塔看守')).toEqual([['move_to_node', { node: 'warden' }]])
+describe('推荐行动', () => {
+  it('推荐器只拿到玩家视图，看不到「仅 KP」文字', async () => {
+    const seen: string[] = []
+    const stub: ChatModel = {
+      name: 'suggest-stub',
+      async next(system: string, history: AgentMessage[]): Promise<ModelTurn> {
+        seen.push(system, ...history.map((m) => (m.role === 'user' ? m.text : '')))
+        if (history.some((m) => m.role === 'tool')) return { text: '', toolCalls: [] }
+        return { text: '', toolCalls: [{ id: 's', name: 'suggest', input: { options: ['翻翻床底（侦查）', '回前堂找周晚晴'] } }] }
+      },
+    }
+    const state = initialState(doc, ['lin-zhiyuan'], 's')
+    state.players[0].location = 'han-room'
+    const out = await suggestActions({ view: playerView(doc, state), player: 'p1', recent: [{ input: '去老韩的屋子', narration: '你走进老韩的屋子。' }] }, stub)
+    expect(out).toEqual(['翻翻床底', '回前堂找周晚晴'])
+    const all = seen.join('\n')
+    const study = doc.locations.find((l) => l.id === 'han-room')!
+    expect(all).toContain(study.public.slice(0, 10))
+    expect(all).not.toContain(study.kp.slice(0, 10))
+    for (const npc of doc.npcs) if (npc.kp) expect(all).not.toContain(npc.kp.slice(0, 12))
+  })
+
+  it('mock 推荐器在老韩屋里给出就地行动和出口', () => {
+    const state = initialState(doc, ['lin-zhiyuan'], 's')
+    state.players[0].location = 'han-room'
+    const out = mockSuggest({ view: playerView(doc, state), player: 'p1', recent: [] })
+    expect(out[0]).toBe('搜查屋子')
+    expect(out.length).toBeLessThanOrEqual(4)
   })
 })
