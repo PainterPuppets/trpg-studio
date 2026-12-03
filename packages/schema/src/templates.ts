@@ -20,7 +20,7 @@ const tpl = (id: string, label: string, blurb: string, base: { name: string; occ
   id,
   label,
   blurb,
-  make: (name) => ({ id, name: name?.trim() || base.name, occupation: base.occupation, age: base.age, public: base.public, stats: { ...base.stats }, skills: { ...base.skills }, ...derived(base.stats), money: base.money, items: [] }),
+  make: (name) => ({ id, name: name?.trim() || base.name, occupation: base.occupation, age: base.age, public: base.public, values: { ...derived(base.stats), money: base.money, stats: { ...base.stats }, skills: { ...base.skills } }, items: [] }),
 })
 
 export const INVESTIGATOR_TEMPLATES: InvestigatorTemplate[] = [

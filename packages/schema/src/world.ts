@@ -3,7 +3,7 @@
 // 存盘形式是一个文件夹（见 files.ts）；这里是编辑器和引擎用的内部结构。
 import { z } from 'zod'
 
-export const Id = z.string().regex(/^[a-z0-9][a-z0-9-]{0,47}$/, 'id 只能用小写字母、数字和连字符')
+export const Id = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, 'id 只能用小写字母、数字、下划线和连字符')
 
 const prose = z.string().default('')
 
@@ -74,21 +74,94 @@ export const Lore = z.object({
   content: prose,
 })
 
-export const Investigator = z.object({
+/** 角色卡上的数值：键是规则包里角色变量的 id（例如 CoC 的 hp、san、skills），值的类型由变量声明决定 */
+export const VarValue = z.union([z.number(), z.boolean(), z.string(), z.record(z.string(), z.number()), z.array(z.string())])
+export type VarValue = z.infer<typeof VarValue>
+
+/** 旧格式的调查员（数值是固定字段）→ values */
+const LEGACY_SHEET = ['stats', 'skills', 'hp', 'san', 'mp', 'money'] as const
+export const Investigator = z.preprocess(
+  (raw) => {
+    if (!raw || typeof raw !== 'object') return raw
+    const r = raw as Record<string, unknown>
+    if (!LEGACY_SHEET.some((k) => k in r)) return raw
+    // patch 里直接写 hp: 12 这样的旧写法也认：并进 values
+    const values: Record<string, unknown> = { ...((r.values as Record<string, unknown>) ?? {}) }
+    const rest: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(r)) if ((LEGACY_SHEET as readonly string[]).includes(k)) values[k] = v
+    else if (k !== 'values') rest[k] = v
+    return { ...rest, values }
+  },
+  z.object({
+    id: Id,
+    name: z.string().min(1),
+    occupation: z.string().default(''),
+    age: z.number().int().optional(),
+    public: prose,
+    /** 角色卡数值（按规则包的角色变量） */
+    values: z.record(z.string(), VarValue).default({}),
+    /** 随身物品（物品 id） */
+    items: z.array(Id).default([]),
+  }),
+)
+
+// ---------- 规则包：变量与脚本 ----------
+
+/**
+ * 变量：规则包声明，引擎追踪。character = 每个角色一份（角色卡上的值是初值）；npc = 每个 NPC 一份；game = 整局一份。
+ * description 是给 KP 看的更新规则（自然语言）。
+ */
+export const VarDef = z.object({
   id: Id,
   name: z.string().min(1),
-  occupation: z.string().default(''),
-  age: z.number().int().optional(),
-  public: prose,
-  /** 属性：力量 体质 体型 敏捷 外貌 智力 意志 教育 幸运 信用评级 */
-  stats: z.record(z.string(), z.number().int()).default({}),
-  skills: z.record(z.string(), z.number().int()).default({}),
-  hp: z.number().int().default(10),
-  san: z.number().int().default(50),
-  mp: z.number().int().default(10),
-  money: z.number().default(0),
-  /** 随身物品（物品 id） */
-  items: z.array(Id).default([]),
+  scope: z.enum(['character', 'npc', 'game']).default('character'),
+  type: z.enum(['number', 'boolean', 'text', 'numbers', 'tags']).default('number'),
+  /** 没有在角色卡里写时的初值 */
+  initial: VarValue.optional(),
+  /** 初值取自另一个变量的初值（例如 HP 上限 = 开局 HP） */
+  copy: Id.optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  /** 上限取另一个变量的当前值（例如 hp 的上限是 hp_max） */
+  maxVar: Id.optional(),
+  /** player：玩家能看到（状态栏）；kp：只有 KP 知道 */
+  visibility: z.enum(['player', 'kp']).default('player'),
+  /** 每回合给 KP 的上下文里带上当前值 */
+  context: z.boolean().default(false),
+  /** 游玩界面上怎么显示：bar 进度条；value 数字；list 一张表（numbers）；tags 标签；hidden 不显示。不写按类型 */
+  display: z.enum(['bar', 'value', 'list', 'tags', 'hidden']).optional(),
+  /** 进度条的满格：另一个变量的 id 或一个数；不写用 maxVar / max */
+  barMax: z.union([z.number(), Id]).optional(),
+  /** 上下文里的写法，{name} {value} {max} 会被替换；不写就是「名字 值」 */
+  format: z.string().default(''),
+  /** KP 可以用通用的 set_var 直接改（规则包没有专门的工具时） */
+  kpEditable: z.boolean().default(false),
+  description: prose,
+})
+
+/** 脚本：tool = KP 能调用的工具；lib = 所有脚本共用的函数；hook = 在某个时机自动运行 */
+export const ParamDef = z.object({
+  type: z.enum(['string', 'integer', 'number', 'boolean', 'enum', 'numbers']).default('string'),
+  description: z.string().default(''),
+  optional: z.boolean().default(false),
+  default: z.unknown().optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  values: z.array(z.string()).optional(),
+})
+export const Script = z.object({
+  id: Id,
+  name: z.string().min(1),
+  kind: z.enum(['tool', 'lib', 'hook']).default('tool'),
+  /** tool：给 KP 的说明；hook：什么时候运行、做什么 */
+  description: prose,
+  /** tool 的参数 */
+  params: z.record(z.string(), ParamDef).default({}),
+  /** 工具执行时游玩界面上的提示，{参数名} 会被替换，例如「检定 · {skill}」 */
+  label: z.string().default(''),
+  /** hook 的时机：turn_end 每回合结束；time 时间推进后；enter 调查员进入地点后 */
+  on: z.enum(['turn_end', 'time', 'enter']).optional(),
+  code: z.string().default(''),
 })
 
 export const Meta = z.object({
@@ -104,6 +177,10 @@ export const Meta = z.object({
   /** 开局时间：第几天、几点 */
   startDay: z.number().int().default(1),
   startHour: z.number().min(0).max(23.99).default(9),
+  /** 规则包名，例如「克苏鲁的呼唤 7 版」「纯叙事」。没有这个字段的是旧作品（服务端读取时补上 CoC 规则包） */
+  ruleset: z.string().optional(),
+  /** 规则说明：给 KP 的规则（掷骰、理智、孤注一掷……），每轮都给 */
+  rules: prose,
 })
 
 export const WorldDoc = z.object({
@@ -114,6 +191,8 @@ export const WorldDoc = z.object({
   quests: z.array(Quest).default([]),
   lore: z.array(Lore).default([]),
   investigators: z.array(Investigator).default([]),
+  vars: z.array(VarDef).default([]),
+  scripts: z.array(Script).default([]),
 })
 
 export type Exit = z.infer<typeof Exit>
@@ -125,9 +204,15 @@ export type Quest = z.infer<typeof Quest>
 export type Lore = z.infer<typeof Lore>
 export type Investigator = z.infer<typeof Investigator>
 export type Meta = z.infer<typeof Meta>
+export type VarDef = z.infer<typeof VarDef>
+export type ParamDef = z.infer<typeof ParamDef>
+export type Script = z.infer<typeof Script>
 export type WorldDoc = z.infer<typeof WorldDoc>
 
-export const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators'] as const
+export const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators', 'vars', 'scripts'] as const
+/** 世界设定（地图、人物、物品……）和规则（变量、脚本）分开显示 */
+export const WORLD_KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators'] as const
+export const RULE_KINDS = ['vars', 'scripts'] as const
 export type Kind = (typeof KINDS)[number]
 export const KIND_LABEL: Record<Kind | 'meta', string> = {
   meta: '模组总览',
@@ -137,6 +222,8 @@ export const KIND_LABEL: Record<Kind | 'meta', string> = {
   quests: '任务',
   lore: '世界书',
   investigators: '调查员',
+  vars: '变量',
+  scripts: '脚本',
 }
 export const ENTITY_SCHEMA = {
   locations: Location,
@@ -145,9 +232,11 @@ export const ENTITY_SCHEMA = {
   quests: Quest,
   lore: Lore,
   investigators: Investigator,
+  vars: VarDef,
+  scripts: Script,
 } as const
 
-export type Entity = Location | Npc | Item | Quest | Lore | Investigator
+export type Entity = Location | Npc | Item | Quest | Lore | Investigator | VarDef | Script
 export const entityName = (e: Entity): string => ('name' in e ? e.name : e.title)
 
 export function findEntity(doc: WorldDoc, kind: Kind, id: string): Entity | undefined {

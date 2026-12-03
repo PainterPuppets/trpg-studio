@@ -5,7 +5,7 @@ import { KIND_LABEL as KIND_NAME, references } from '@trpg/schema'
 
 import type { Change, Issue, WorldDoc } from './api'
 
-type Kind = 'locations' | 'npcs' | 'items' | 'quests' | 'lore' | 'investigators'
+type Kind = 'locations' | 'npcs' | 'items' | 'quests' | 'lore' | 'investigators' | 'vars' | 'scripts'
 type Rec = Record<string, any>
 
 export function EntityForm(props: {
@@ -108,6 +108,8 @@ export function EntityForm(props: {
           {text('premise', '前情 · 玩家可见', '开局前告诉玩家的委托与背景', 5)}
           {text('opening', '开场叙述', '试玩开始时的第一段文字', 4)}
           {kpText('kp', '模组总览 · 仅 KP（每轮都给 AI）', '真相、模组流程、高潮与结局、主持要点。用自然语言写，AI 会自己理解。', 16)}
+          {line('ruleset', '规则包')}
+          {kpText('rules', '规则说明 · 仅 KP（每轮都给 AI）', '这套规则怎么用：什么时候检定、难度怎么定、孤注一掷的后果从哪来……接在平台的主持协议后面。', 10)}
           <div className="grid2">
             <label className="field">
               <span className="label">开局地点</span>
@@ -279,19 +281,117 @@ export function EntityForm(props: {
             {line('occupation', '职业')}
           </div>
           {text('public', '背景', '', 3)}
+          <SheetFields defs={doc.vars.filter((v) => v.scope === 'character' && !v.copy)} values={d.values ?? {}} onChange={(v) => set('values', v)} readOnly={ro} />
+          <span className="hint mute">角色卡上有哪些数值由规则包的「变量」决定（只列开局要填的；HP 上限这类按别的变量算出来的不用填）。</span>
+        </>
+      )}
+
+      {kind === 'vars' && (
+        <>
           <div className="grid2">
-            <StatsField label="属性" value={d.stats} onChange={(v) => set('stats', v)} readOnly={ro} />
-            <StatsField label="技能" value={d.skills} onChange={(v) => set('skills', v)} readOnly={ro} />
-          </div>
-          <div className="row">
-            {(['hp', 'san', 'mp', 'money'] as const).map((k) => (
-              <label className="field" key={k} style={{ width: 110 }}>
-                <span className="label">{{ hp: 'HP', san: '理智', mp: 'MP', money: '金钱 $' }[k]}</span>
-                <input type="number" value={d[k]} onChange={(e) => set(k, Number(e.target.value))} readOnly={ro} />
+            {line('name', '名字')}
+            <div className="grid2">
+              <label className="field">
+                <span className="label">属于</span>
+                <select value={d.scope} onChange={(e) => set('scope', e.target.value)} disabled={ro} aria-label="属于">
+                  <option value="character">每个调查员</option>
+                  <option value="npc">每个 NPC</option>
+                  <option value="game">整局</option>
+                </select>
               </label>
-            ))}
+              <label className="field">
+                <span className="label">类型</span>
+                <select value={d.type} onChange={(e) => set('type', e.target.value)} disabled={ro} aria-label="类型">
+                  <option value="number">数字</option>
+                  <option value="numbers">一组数字（技能表）</option>
+                  <option value="tags">标签</option>
+                  <option value="text">文字</option>
+                  <option value="boolean">是 / 否</option>
+                </select>
+              </label>
+            </div>
           </div>
-          <span className="hint mute">预设调查员的数值为演示用，可以按需要改。</span>
+          {text('description', '更新规则 · 给 KP 看', '什么时候变、怎么变。KP 每轮都能看到。', 4)}
+          <div className="grid2">
+            <JsonField label="初值" value={d.initial} onChange={(v) => set('initial', v)} readOnly={ro} />
+            <div className="grid2">
+              <NumField label="下限" value={d.min} onChange={(v) => set('min', v)} readOnly={ro} />
+              <NumField label="上限" value={d.max} onChange={(v) => set('max', v)} readOnly={ro} />
+            </div>
+          </div>
+          <div className="grid2">
+            <label className="field">
+              <span className="label">谁能看到</span>
+              <select value={d.visibility} onChange={(e) => set('visibility', e.target.value)} disabled={ro} aria-label="谁能看到">
+                <option value="player">玩家（显示在角色卡上）</option>
+                <option value="kp">只有 KP</option>
+              </select>
+            </label>
+            <label className="field">
+              <span className="label">显示成</span>
+              <select value={d.display ?? ''} onChange={(e) => set('display', e.target.value || undefined)} disabled={ro} aria-label="显示成">
+                <option value="">按类型</option>
+                <option value="bar">进度条</option>
+                <option value="value">数字</option>
+                <option value="list">表</option>
+                <option value="tags">标签</option>
+                <option value="hidden">不显示</option>
+              </select>
+            </label>
+          </div>
+          <div className="grid2">
+            {line('format', '上下文里的写法（{name} {value} {max}）')}
+            <div className="row">
+              <label className="row" style={{ gap: 6 }}>
+                <input type="checkbox" checked={!!d.context} onChange={(e) => set('context', e.target.checked)} disabled={ro} />
+                <span>每轮给 KP 看当前值</span>
+              </label>
+              <label className="row" style={{ gap: 6 }}>
+                <input type="checkbox" checked={!!d.kpEditable} onChange={(e) => set('kpEditable', e.target.checked)} disabled={ro} />
+                <span>KP 可以直接改（set_var）</span>
+              </label>
+            </div>
+          </div>
+        </>
+      )}
+
+      {kind === 'scripts' && (
+        <>
+          <div className="grid2">
+            {line('name', '名字')}
+            <div className="grid2">
+              <label className="field">
+                <span className="label">种类</span>
+                <select value={d.kind} onChange={(e) => set('kind', e.target.value)} disabled={ro} aria-label="种类">
+                  <option value="tool">工具（KP 调用）</option>
+                  <option value="hook">自动运行</option>
+                  <option value="lib">共用函数</option>
+                </select>
+              </label>
+              {d.kind === 'hook' ? (
+                <label className="field">
+                  <span className="label">什么时候</span>
+                  <select value={d.on ?? ''} onChange={(e) => set('on', e.target.value || undefined)} disabled={ro} aria-label="什么时候">
+                    <option value="">（未设置）</option>
+                    <option value="turn_end">每回合结束</option>
+                    <option value="time">时间推进后</option>
+                    <option value="enter">调查员进入地点后</option>
+                  </select>
+                </label>
+              ) : (
+                line('label', '执行时的提示（{参数}）')
+              )}
+            </div>
+          </div>
+          {text('description', d.kind === 'tool' ? '说明 · 给 KP 看（什么时候用）' : '说明', '', 3)}
+          {d.kind === 'tool' && <JsonField label="参数（JSON：名字 → { type, description, optional, default, min, max, values }）" value={d.params} onChange={(v) => set('params', v ?? {})} readOnly={ro} rows={6} />}
+          <label className="field">
+            <span className="label">代码（JavaScript）</span>
+            <textarea className="code" rows={18} spellCheck={false} value={d.code ?? ''} onChange={(e) => set('code', e.target.value)} readOnly={ro} aria-label="代码" />
+            <span className="hint">
+              在沙箱里运行。能用：input、player(id)、players()、npc(id)、get / set(主人, 变量, 值)、die(n)、roll('1d6')、emit(事件)、reject(原因)、console.log。工具用 return 返回给 KP 的结果文字。
+            </span>
+          </label>
         </>
       )}
 
@@ -355,6 +455,93 @@ function StatsField({ label, value, onChange, readOnly }: { label: string; value
           onChange(out)
         }}
       />
+    </label>
+  )
+}
+
+/** 角色卡数值：按规则包的角色变量逐项填 */
+function SheetFields({ defs, values, onChange, readOnly }: { defs: { id: string; name: string; type: string; initial?: unknown }[]; values: Record<string, any>; onChange: (v: Record<string, any>) => void; readOnly?: boolean }) {
+  if (!defs.length) return <span className="hint mute">这套规则没有角色数值。</span>
+  const put = (k: string, v: unknown) => onChange({ ...values, [k]: v })
+  const lists = defs.filter((x) => x.type === 'numbers')
+  const rest = defs.filter((x) => x.type !== 'numbers')
+  return (
+    <>
+      {lists.length > 0 && (
+        <div className="grid2">
+          {lists.map((x) => (
+            <StatsField key={x.id} label={x.name} value={values[x.id] ?? (x.initial as Record<string, number>) ?? {}} onChange={(v) => put(x.id, v)} readOnly={readOnly} />
+          ))}
+        </div>
+      )}
+      <div className="row">
+        {rest.map((x) => {
+          const v = values[x.id] ?? x.initial
+          if (x.type === 'boolean')
+            return (
+              <label className="row" key={x.id} style={{ gap: 6 }}>
+                <input type="checkbox" checked={!!v} onChange={(e) => put(x.id, e.target.checked)} disabled={readOnly} />
+                <span>{x.name}</span>
+              </label>
+            )
+          return (
+            <label className="field" key={x.id} style={{ width: x.type === 'number' ? 110 : 220 }}>
+              <span className="label">{x.name}</span>
+              <input
+                type={x.type === 'number' ? 'number' : 'text'}
+                aria-label={x.name}
+                value={x.type === 'tags' ? ((v as string[]) ?? []).join('，') : String(v ?? '')}
+                readOnly={readOnly}
+                onChange={(e) => put(x.id, x.type === 'number' ? Number(e.target.value) : x.type === 'tags' ? e.target.value.split(/[,，、]\s*/).filter(Boolean) : e.target.value)}
+              />
+            </label>
+          )
+        })}
+      </div>
+    </>
+  )
+}
+
+function NumField({ label, value, onChange, readOnly }: { label: string; value: number | undefined; onChange: (v: number | undefined) => void; readOnly?: boolean }) {
+  return (
+    <label className="field">
+      <span className="label">{label}</span>
+      <input type="number" aria-label={label} value={value ?? ''} readOnly={readOnly} onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))} />
+    </label>
+  )
+}
+
+/** JSON 值：失焦时解析，不合法就标红、不提交 */
+function JsonField({ label, value, onChange, readOnly, rows = 2 }: { label: string; value: unknown; onChange: (v: unknown) => void; readOnly?: boolean; rows?: number }) {
+  const show = (v: unknown) => (v === undefined ? '' : JSON.stringify(v, null, rows > 2 ? 2 : undefined))
+  const [t, setT] = useState(() => show(value))
+  const [bad, setBad] = useState(false)
+  useEffect(() => {
+    setT(show(value))
+    setBad(false)
+  }, [JSON.stringify(value)])
+  return (
+    <label className="field">
+      <span className="label">{label}</span>
+      <textarea
+        className="code"
+        rows={rows}
+        aria-label={label}
+        value={t}
+        readOnly={readOnly}
+        style={bad ? { borderColor: '#b5483b' } : undefined}
+        onChange={(e) => setT(e.target.value)}
+        onBlur={() => {
+          if (!t.trim()) return onChange(undefined)
+          try {
+            onChange(JSON.parse(t))
+            setBad(false)
+          } catch {
+            setBad(true)
+          }
+        }}
+      />
+      {bad && <span className="hint">不是合法的 JSON</span>}
     </label>
   )
 }

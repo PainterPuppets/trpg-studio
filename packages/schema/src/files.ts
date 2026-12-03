@@ -6,7 +6,12 @@
 //   world/items/<id>.md           type: item       at = 地点或 NPC 的 id，或 player；## 玩家可见 / ## 仅 KP
 //   quests/<id>.md                type: quest      ## 玩家可见 / ## 步骤 / ## 仅 KP
 //   lore/<id>.md                  type: lore       正文就是内容
-//   investigators/<id>.md         type: investigator 数值在 frontmatter，正文是背景
+//   investigators/<id>.md         type: investigator 数值在 frontmatter（键是规则包的角色变量），正文是背景
+//   rules/rules.md                type: rules      规则包名在 frontmatter（name），正文是给 KP 的规则说明
+//   rules/vars/<id>.md            type: var        变量声明在 frontmatter，正文是更新规则（给 KP 看）
+//   rules/tools/<id>.js           /*--- type: tool ---*/   KP 能调用的工具：开头的注释块是 YAML（说明、参数），其余是代码
+//   rules/hooks/<id>.js           /*--- type: hook ---*/   自动运行的脚本（on: turn_end / time / enter）
+//   rules/lib/<id>.js             /*--- type: lib ---*/    所有脚本共用的函数
 //   .studio/layout.json           编辑器地图坐标，只影响显示
 //
 // 解析器只看 frontmatter 的 type，目录名只是惯例。其他文件（reference/、以 _ 或 . 开头的、没有 frontmatter 的）原样保留。
@@ -15,7 +20,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { z } from 'zod'
 
 import { validate } from './changes'
-import { ENTITY_SCHEMA, type Entity, type Kind, KINDS, Meta, WorldDoc } from './world'
+import { ENTITY_SCHEMA, type Entity, type Kind, KINDS, Meta, type Script, VarDef, WorldDoc } from './world'
 
 /** 路径（相对模组根目录，用 /）→ 文本 */
 export type FileTree = Record<string, string>
@@ -27,11 +32,14 @@ export interface FileIssue {
   message: string
 }
 
-const TYPE_OF: Record<Kind, string> = { locations: 'place', npcs: 'character', items: 'item', quests: 'quest', lore: 'lore', investigators: 'investigator' }
-const KIND_OF: Record<string, Kind> = Object.fromEntries(Object.entries(TYPE_OF).map(([k, t]) => [t, k as Kind]))
-const DIR: Record<Kind, string> = { locations: 'world/places', npcs: 'world/characters', items: 'world/items', quests: 'quests', lore: 'lore', investigators: 'investigators' }
+const TYPE_OF: Record<Kind, string> = { locations: 'place', npcs: 'character', items: 'item', quests: 'quest', lore: 'lore', investigators: 'investigator', vars: 'var', scripts: 'script' }
+const KIND_OF: Record<string, Kind> = { ...Object.fromEntries(Object.entries(TYPE_OF).map(([k, t]) => [t, k as Kind])), tool: 'scripts', hook: 'scripts', lib: 'scripts' }
+const DIR: Record<Kind, string> = { locations: 'world/places', npcs: 'world/characters', items: 'world/items', quests: 'quests', lore: 'lore', investigators: 'investigators', vars: 'rules/vars', scripts: 'rules/tools' }
+const SCRIPT_DIR = { tool: 'rules/tools', hook: 'rules/hooks', lib: 'rules/lib' } as const
 export const LAYOUT_PATH = '.studio/layout.json'
-export const defaultPath = (kind: Kind | 'meta', id: string) => (kind === 'meta' ? 'module.md' : `${DIR[kind]}/${id}.md`)
+export const RULES_PATH = 'rules/rules.md'
+export const defaultPath = (kind: Kind | 'meta', id: string, scriptKind?: keyof typeof SCRIPT_DIR) =>
+  kind === 'meta' ? 'module.md' : kind === 'scripts' ? `${SCRIPT_DIR[scriptKind ?? 'tool']}/${id}.js` : `${DIR[kind]}/${id}.md`
 
 /** 各类型正文里允许的二级标题 → 字段 */
 const SECTIONS: Partial<Record<Kind | 'meta', Record<string, string>>> = {
@@ -68,6 +76,25 @@ function splitFrontmatter(text: string): Parsed | null | { error: string; line: 
   } catch (e) {
     const line = (e as { linePos?: { line: number }[] }).linePos?.[0]?.line
     return { error: `frontmatter 不是合法的 YAML：${(e as Error).message.split('\n')[0]}`, line: line ? line + 1 : 2 }
+  }
+}
+
+// 脚本文件：开头一个 /*--- … ---*\/ 注释块是 YAML，其余是代码
+function splitJsHeader(text: string): Parsed | null | { error: string; line: number } {
+  const src = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  if (!src.startsWith('/*---\n')) return null
+  const end = src.indexOf('\n---*/')
+  if (end < 0) return { error: '开头的 /*--- 注释块没有结束的 ---*/', line: 1 }
+  const yamlText = src.slice(6, end + 1)
+  try {
+    const fm = parseYaml(yamlText) ?? {}
+    if (typeof fm !== 'object' || Array.isArray(fm)) return { error: '开头的注释块必须是「键: 值」的形式', line: 2 }
+    const after = src.indexOf('\n', end + 6)
+    const body = after < 0 ? '' : src.slice(after + 1).replace(/^\n/, '')
+    return { fm: fm as Record<string, unknown>, body, bodyLine: src.slice(0, after + 1).split('\n').length }
+  } catch (e) {
+    const line = (e as { linePos?: { line: number }[] }).linePos?.[0]?.line
+    return { error: `开头的注释块不是合法的 YAML：${(e as Error).message.split('\n')[0]}`, line: line ? line + 1 : 2 }
   }
 }
 
@@ -122,15 +149,20 @@ export interface ParseResult {
 export function parseModule(files: FileTree): ParseResult {
   const issues: FileIssue[] = []
   const sources: Record<string, string> = {}
-  const raw: Record<Kind, Record<string, unknown>[]> = { locations: [], npcs: [], items: [], quests: [], lore: [], investigators: [] }
+  const raw: Record<Kind, Record<string, unknown>[]> = { locations: [], npcs: [], items: [], quests: [], lore: [], investigators: [], vars: [], scripts: [] }
   let meta: Record<string, unknown> | null = null
+  let rules: { ruleset: string; rules: string } | null = null
   const itemAt: { path: string; rec: Record<string, unknown>; at: string }[] = []
   const seen = new Map<string, string>()
-  const paths = Object.keys(files).filter((p) => p.endsWith('.md') && !skipped(p)).sort((a, b) => a.localeCompare(b))
+  const paths = Object.keys(files).filter((p) => (p.endsWith('.md') || p.endsWith('.js')) && !skipped(p)).sort((a, b) => a.localeCompare(b))
 
   for (const path of paths) {
-    const sp = splitFrontmatter(files[path])
-    if (sp === null) continue
+    const isJs = path.endsWith('.js')
+    const sp = isJs ? splitJsHeader(files[path]) : splitFrontmatter(files[path])
+    if (sp === null) {
+      if (isJs) issues.push({ level: 'warn', path, line: 1, message: '脚本文件开头没有 /*--- … ---*/ 说明块，这个文件会被忽略' })
+      continue
+    }
     if ('error' in sp) {
       issues.push({ level: 'error', path, line: sp.line, message: sp.error })
       continue
@@ -142,7 +174,20 @@ export function parseModule(files: FileTree): ParseResult {
       continue
     }
     if (type === 'reference') continue
+    if (type === 'rules') {
+      if (rules) {
+        issues.push({ level: 'error', path, line: 1, message: `模组只能有一个 type: rules 的文件（已经有 ${sources['rules/rules']}）` })
+        continue
+      }
+      sources['rules/rules'] = path
+      rules = { ruleset: str(fm.name) ?? '', rules: body.trim() }
+      continue
+    }
     const kind: Kind | 'meta' | undefined = type === 'module' ? 'meta' : KIND_OF[type]
+    if (kind === 'scripts' && !isJs) {
+      issues.push({ level: 'error', path, line: 1, message: '脚本要写成 .js 文件（开头用 /*--- … ---*/ 写说明）' })
+      continue
+    }
     if (!kind) {
       issues.push({ level: 'warn', path, line: 1, message: `不认识的 type「${type}」，这个文件会被忽略` })
       continue
@@ -158,7 +203,7 @@ export function parseModule(files: FileTree): ParseResult {
         continue
       }
       seen.set(id, path)
-      const base = path.split('/').pop()!.replace(/\.md$/, '')
+      const base = path.split('/').pop()!.replace(/\.(md|js)$/, '')
       if (base !== id && base !== 'index') issues.push({ level: 'warn', path, line: 1, message: `文件名「${base}」和 id「${id}」不一致（不影响使用）` })
     }
     const sec = SECTIONS[kind] ? sections(body, bodyLine, SECTIONS[kind]!, path, issues) : {}
@@ -196,21 +241,39 @@ export function parseModule(files: FileTree): ParseResult {
       else if (at) itemAt.push({ path, rec, at })
     } else if (kind === 'quests') rec = { id, name: title, public: sec.public ?? '', kp: sec.kp ?? '', steps: listItems(sec.steps ?? ''), startActive: fm.start_active ?? false }
     else if (kind === 'lore') rec = { id, title, keys: fm.keys ?? [], always: fm.always ?? false, visibility: fm.visibility ?? 'kp', content: body.trim() }
-    else
+    else if (kind === 'vars')
+      rec = {
+        id,
+        name: title,
+        scope: fm.scope,
+        type: fm.value_type,
+        initial: fm.initial,
+        copy: fm.copy,
+        min: fm.min,
+        max: fm.max,
+        maxVar: fm.max_var,
+        visibility: fm.visibility,
+        display: fm.display,
+        barMax: fm.bar_max,
+        context: fm.context,
+        format: fm.format,
+        kpEditable: fm.kp_editable,
+        description: body.trim(),
+      }
+    else if (kind === 'scripts')
+      rec = { id, name: title, kind: type === 'script' ? fm.kind : type, description: str(fm.description)?.trim() ?? '', params: fm.params ?? {}, label: fm.label, on: fm.on, code: body.replace(/\s+$/, '') }
+    else {
+      const RESERVED = new Set(['id', 'type', 'title', 'occupation', 'age', 'items'])
       rec = {
         id,
         name: title,
         occupation: str(fm.occupation) ?? '',
         age: fm.age,
         public: body.trim(),
-        stats: fm.stats ?? {},
-        skills: fm.skills ?? {},
-        hp: fm.hp ?? 10,
-        san: fm.san ?? 50,
-        mp: fm.mp ?? 10,
-        money: fm.money ?? 0,
+        values: Object.fromEntries(Object.entries(fm).filter(([k]) => !RESERVED.has(k))),
         items: fm.items ?? [],
       }
+    }
     const parsed = (ENTITY_SCHEMA[kind] as z.ZodType).safeParse(rec)
     if (!parsed.success) {
       for (const i of parsed.error.issues) issues.push({ level: 'error', path, line: 1, message: `${fieldName(kind, i.path)}：${i.message}` })
@@ -245,6 +308,7 @@ export function parseModule(files: FileTree): ParseResult {
 
   if (!meta) issues.push({ level: 'error', path: 'module.md', message: '缺少 type: module 的文件（通常是 module.md）' })
   else {
+    if (rules) Object.assign(meta, rules)
     const m = Meta.safeParse(meta)
     if (!m.success) for (const i of m.error.issues) issues.push({ level: 'error', path: sources['meta/meta'], line: 1, message: `${META_FIELD[String(i.path[0])] ?? i.path.join('.')}：${i.message}` })
   }
@@ -261,7 +325,7 @@ export function parseModule(files: FileTree): ParseResult {
 const META_FIELD: Record<string, string> = { title: 'title', startLocation: 'start', startDay: 'start_day', startHour: 'start_hour' }
 function fieldName(kind: Kind, path: PropertyKey[]): string {
   const f = String(path[0] ?? '')
-  const map: Record<string, string> = { name: 'title', title: kind === 'npcs' ? 'role' : 'title', location: 'at', startActive: 'start_active' }
+  const map: Record<string, string> = { name: 'title', title: kind === 'npcs' ? 'role' : 'title', location: 'at', startActive: 'start_active', type: kind === 'vars' ? 'value_type' : 'type', maxVar: 'max_var', kpEditable: 'kp_editable', barMax: 'bar_max' }
   return [map[f] ?? f, ...path.slice(1).map(String)].join('.')
 }
 
@@ -270,6 +334,11 @@ function fieldName(kind: Kind, path: PropertyKey[]): string {
 const yaml = (o: Record<string, unknown>) => stringifyYaml(o, { lineWidth: 0 }).trimEnd()
 const section = (name: string, text: string) => (text.trim() ? `## ${name}\n\n${text.trim()}\n` : '')
 const file = (fm: Record<string, unknown>, body: string) => `---\n${yaml(fm)}\n---\n${body.trim() ? `\n${body.trim()}\n` : ''}`
+
+export function renderRules(m: Meta): string {
+  return file({ type: 'rules', name: m.ruleset ?? '' }, m.rules)
+}
+const jsFile = (fm: Record<string, unknown>, code: string) => `/*---\n${yaml(fm)}\n---*/\n${code.trim() ? `\n${code.replace(/\s+$/, '')}\n` : ''}`
 
 export function renderMeta(m: Meta): string {
   return file(
@@ -303,7 +372,49 @@ export function renderEntity(kind: Kind, e: Entity): string {
     const x = e as Extract<Entity, { keys: unknown }>
     return file({ id: x.id, type, title: x.title, ...(x.keys.length ? { keys: x.keys } : {}), ...(x.always ? { always: true } : {}), ...(x.visibility !== 'kp' ? { visibility: x.visibility } : {}) }, x.content)
   }
+  if (kind === 'vars') {
+    const v = e as VarDef
+    const def = VarDef.parse({ id: v.id, name: v.name })
+    const opt = (k: keyof VarDef, key: string) => (v[k] !== undefined && JSON.stringify(v[k]) !== JSON.stringify(def[k]) ? { [key]: v[k] } : {})
+    return file(
+      {
+        id: v.id,
+        type,
+        title: v.name,
+        scope: v.scope,
+        value_type: v.type,
+        ...opt('initial', 'initial'),
+        ...opt('copy', 'copy'),
+        ...opt('min', 'min'),
+        ...opt('max', 'max'),
+        ...opt('maxVar', 'max_var'),
+        ...opt('visibility', 'visibility'),
+        ...opt('display', 'display'),
+        ...opt('barMax', 'bar_max'),
+        ...opt('context', 'context'),
+        ...opt('format', 'format'),
+        ...opt('kpEditable', 'kp_editable'),
+      },
+      v.description,
+    )
+  }
+  if (kind === 'scripts') {
+    const x = e as Script
+    return jsFile(
+      {
+        id: x.id,
+        type: x.kind,
+        title: x.name,
+        ...(x.on ? { on: x.on } : {}),
+        ...(x.label ? { label: x.label } : {}),
+        ...(x.description ? { description: x.description } : {}),
+        ...(Object.keys(x.params).length ? { params: Object.fromEntries(Object.entries(x.params).map(([k, p]) => [k, Object.fromEntries(Object.entries(p).filter(([f, v]) => v !== undefined && !(f === 'description' && v === '') && !(f === 'optional' && v === false)))])) } : {}),
+      },
+      x.code,
+    )
+  }
   const v = e as Extract<Entity, { occupation: unknown }>
+  // 角色卡数值直接写在 frontmatter（hp、san、skills……），和旧格式一致
   return file(
     {
       id: v.id,
@@ -311,13 +422,8 @@ export function renderEntity(kind: Kind, e: Entity): string {
       title: v.name,
       ...(v.occupation ? { occupation: v.occupation } : {}),
       ...(v.age !== undefined ? { age: v.age } : {}),
-      hp: v.hp,
-      san: v.san,
-      mp: v.mp,
-      money: v.money,
       ...(v.items.length ? { items: v.items } : {}),
-      stats: v.stats,
-      skills: v.skills,
+      ...v.values,
     },
     v.public,
   )
@@ -345,11 +451,18 @@ export function serializeModule(doc: WorldDoc, prev?: FileTree): FileTree {
       out[oldPath] = prev![oldPath]
       return
     }
-    let path = oldPath ?? defaultPath(kind, id)
-    for (let n = 2; !oldPath && path in out; n++) path = defaultPath(kind, `${id}-${n}`)
+    const sk = kind === 'scripts' ? (doc.scripts.find((x) => x.id === id)?.kind ?? 'tool') : undefined
+    let path = oldPath ?? defaultPath(kind, id, sk)
+    for (let n = 2; !oldPath && path in out; n++) path = defaultPath(kind, `${id}-${n}`, sk)
     out[path] = render()
   }
-  place('meta/meta', 'meta', 'meta', !!old?.doc && same(old.doc.meta, doc.meta), () => renderMeta(doc.meta))
+  const metaOnly = (m: Meta) => ({ ...m, ruleset: undefined, rules: undefined })
+  place('meta/meta', 'meta', 'meta', !!old?.doc && same(metaOnly(old.doc.meta), metaOnly(doc.meta)), () => renderMeta(doc.meta))
+  if (doc.meta.ruleset !== undefined) {
+    const oldPath = old?.sources['rules/rules']
+    const unchanged = !!old?.doc && old.doc.meta.ruleset === doc.meta.ruleset && old.doc.meta.rules === doc.meta.rules
+    out[oldPath ?? RULES_PATH] = oldPath && unchanged ? prev![oldPath] : renderRules(doc.meta)
+  }
   for (const kind of KINDS) {
     for (const e of doc[kind] as Entity[]) {
       const before = old?.doc ? (old.doc[kind] as Entity[]).find((x) => x.id === e.id) : undefined
@@ -369,5 +482,5 @@ export function serializeModule(doc: WorldDoc, prev?: FileTree): FileTree {
 /** 只比较实体集合（不看数组顺序）：文件夹里的顺序由路径决定 */
 export function normalizeDoc(doc: WorldDoc): WorldDoc {
   const by = <T extends { id: string }>(xs: T[]) => [...xs].sort((a, b) => a.id.localeCompare(b.id))
-  return { ...doc, locations: by(doc.locations), npcs: by(doc.npcs), items: by(doc.items), quests: by(doc.quests), lore: by(doc.lore), investigators: by(doc.investigators) }
+  return { ...doc, locations: by(doc.locations), npcs: by(doc.npcs), items: by(doc.items), quests: by(doc.quests), lore: by(doc.lore), investigators: by(doc.investigators), vars: by(doc.vars), scripts: by(doc.scripts) }
 }

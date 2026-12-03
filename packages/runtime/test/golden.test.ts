@@ -17,9 +17,9 @@ export function project(s: GameState, full: boolean) {
     rng: s.rng,
     players: anyS.players.map((p) => {
       const v = (p.vars ?? p) as Record<string, unknown>
-      return { hp: v.hp, hpMax: v.hpMax, san: v.san, sanStart: v.sanStart, mp: v.mp, money: v.money, conditions: v.conditions, ...(full ? { skills: v.skills, stats: v.stats } : {}) }
+      return { hp: v.hp, hpMax: v.hpMax ?? v.hp_max, san: v.san, sanStart: v.sanStart ?? v.san_start, mp: v.mp, money: v.money, conditions: v.conditions, ...(full ? { skills: v.skills, stats: v.stats } : {}) }
     }),
-    npcDamage: Object.fromEntries(Object.entries(anyS.npcs).map(([k, n]) => [k, (n as { vars?: { damage?: number }; damage?: number }).vars?.damage ?? n.damage ?? 0])),
+    npcDamage: Object.fromEntries(Object.entries(anyS.npcs).map(([k, n]) => [k, (n as { vars?: { wounds?: number }; damage?: number }).vars?.wounds ?? n.damage ?? 0])),
   }
 }
 

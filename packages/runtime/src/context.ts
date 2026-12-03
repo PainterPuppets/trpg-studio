@@ -3,7 +3,20 @@
 import type { WorldDoc } from '@trpg/schema'
 
 import { placeLabel } from './commands'
-import { clockLabel, exitOpen, type GameState, isNight } from './state'
+import { clockLabel, exitOpen, type GameState, isNight, type Vars } from './state'
+import { formatVar, isEmptyVar } from './vars'
+
+/** 规则包里标了 context 的变量，按 format 写成一行；空的跳过 */
+export function varLine(doc: WorldDoc, scope: 'character' | 'npc' | 'game', vars: Vars): string {
+  return doc.vars
+    .filter((d) => d.scope === scope && d.context && !isEmptyVar(vars[d.id]) && !(d.type === 'number' && scope === 'npc' && vars[d.id] === 0))
+    .map((d) => formatVar(d, vars[d.id], vars))
+    .join(' ')
+}
+const npcVars = (doc: WorldDoc, vars: Vars) => {
+  const t = varLine(doc, 'npc', vars ?? {})
+  return t ? ` · ${t}` : ''
+}
 
 export interface ContextInfo {
   text: string
@@ -16,14 +29,15 @@ export function buildKpContext(doc: WorldDoc, s: GameState, recentText: string):
   const inj: ContextInfo['injected'] = { locations: [], npcs: [], items: [], quests: [], lore: [], relations: 0 }
   out.push(`# 模组：${doc.meta.title}`, doc.meta.kp.trim())
   out.push(`\n# 现在\n${clockLabel(s)}${isNight(s) ? '（夜间）' : ''}`)
+  const gameVars = varLine(doc, 'game', s.vars)
+  if (gameVars) out.push(gameVars)
 
   out.push('\n# 调查员')
   for (const p of s.players) {
     const inv = s.players.length ? doc.investigators.find((v) => v.id === p.investigatorId) : undefined
     const items = Object.entries(s.items).filter(([, pl]) => pl.kind === 'player' && pl.id === p.id).map(([id]) => doc.items.find((x) => x.id === id)?.name ?? id)
-    out.push(
-      `- ${p.id} ${p.name}（${inv?.occupation ?? ''}）在 ${doc.locations.find((l) => l.id === p.location)?.name ?? p.location}｜HP ${p.hp}/${p.hpMax} 理智 ${p.san} $${p.money}${p.conditions.length ? `｜状态：${p.conditions.join('、')}` : ''}${items.length ? `｜携带：${items.join('、')}` : ''}`,
-    )
+    const vars = varLine(doc, 'character', p.vars)
+    out.push(`- ${p.id} ${p.name}（${inv?.occupation ?? ''}）在 ${doc.locations.find((l) => l.id === p.location)?.name ?? p.location}${vars ? `｜${vars}` : ''}${items.length ? `｜携带：${items.join('、')}` : ''}`)
   }
 
   const here = [...new Set(s.players.map((p) => p.location))]
@@ -84,7 +98,7 @@ export function renderLocation(doc: WorldDoc, s: GameState, lid: string, inj: Co
     for (const n of npcs) {
       const st = s.npcs[n.id]
       inj.npcs.push(n.id)
-      out.push(`\n## 在场 NPC：${n.name}（${n.id}）· ${n.title}${st.status ? ` ·【状态】${st.status}` : ''}${st.damage ? ` ·【已受伤】${st.damage}` : ''}`, `【玩家可见】${n.public}`)
+      out.push(`\n## 在场 NPC：${n.name}（${n.id}）· ${n.title}${st.status ? ` ·【状态】${st.status}` : ''}${npcVars(doc, st.vars)}`, `【玩家可见】${n.public}`)
       if (n.kp.trim()) out.push(`【仅 KP】${n.kp}`)
       const present = s.players.filter((p) => p.location === l.id)
       const rel = s.relations.filter((r) => r.npc === n.id && present.some((p) => p.id === r.player))

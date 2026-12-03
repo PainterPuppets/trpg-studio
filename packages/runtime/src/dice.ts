@@ -20,6 +20,12 @@ export class Dice {
     this.state = s
     return 1 + Math.floor(r * sides)
   }
+  /** [0, 1) 的随机数（给脚本里的 Math.random） */
+  random(): number {
+    const [r, s] = nextRandom(this.state)
+    this.state = s
+    return r
+  }
   d100(): number {
     return this.die(100)
   }

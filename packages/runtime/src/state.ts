@@ -3,6 +3,7 @@
 import type { WorldDoc } from '@trpg/schema'
 
 import { seedFrom } from './dice'
+import { initialVars } from './vars'
 
 export type Place =
   | { kind: 'location'; id: string }
@@ -10,29 +11,25 @@ export type Place =
   | { kind: 'player'; id: string }
   | { kind: 'nowhere' }
 
+/** 变量的值：由规则包的变量声明决定类型（数字、开关、文字、一组数字、一组标签） */
+export type VarValue = number | boolean | string | Record<string, number> | string[]
+export type Vars = Record<string, VarValue>
+
 export interface PlayerState {
   id: string
   investigatorId: string
   name: string
   location: string
-  hp: number
-  hpMax: number
-  san: number
-  sanStart: number
-  mp: number
-  money: number
-  stats: Record<string, number>
-  skills: Record<string, number>
-  /** 文字状态，例如「临时性疯狂」「昏迷」 */
-  conditions: string[]
+  /** 规则包声明的角色变量（CoC：hp、san、skills……） */
+  vars: Vars
 }
 
 export interface NpcState {
   location: string | null
   /** 一句话状态，例如「昏迷」「已离开」；空串表示正常 */
   status: string
-  /** 受到的伤害累计（NPC 的 HP 写在 KP 文字里，由 AI 判断后果） */
-  damage: number
+  /** 规则包声明的 NPC 变量 */
+  vars: Vars
 }
 
 export interface QuestState {
@@ -71,6 +68,8 @@ export interface GameState {
   facts: Fact[]
   /** 已被发现的隐藏出口（`从>到`）。旧存档没有这个字段，按空处理 */
   revealed?: string[]
+  /** 规则包声明的整局变量 */
+  vars: Vars
   rng: number
   seq: number
   ended: { title: string; epilogue: string } | null
@@ -81,21 +80,7 @@ export function initialState(doc: WorldDoc, investigatorIds: string[], seed: str
   const players: PlayerState[] = investigatorIds.map((iid, i) => {
     const inv = doc.investigators.find((v) => v.id === iid)
     if (!inv) throw new Error(`调查员 ${iid} 不存在`)
-    return {
-      id: `p${i + 1}`,
-      investigatorId: inv.id,
-      name: inv.name,
-      location: doc.meta.startLocation,
-      hp: inv.hp,
-      hpMax: inv.hp,
-      san: inv.san,
-      sanStart: inv.san,
-      mp: inv.mp,
-      money: inv.money,
-      stats: { ...inv.stats },
-      skills: { ...inv.skills },
-      conditions: [],
-    }
+    return { id: `p${i + 1}`, investigatorId: inv.id, name: inv.name, location: doc.meta.startLocation, vars: initialVars(doc.vars, 'character', inv.values) }
   })
   const items: Record<string, Place> = {}
   for (const it of doc.items) {
@@ -112,12 +97,13 @@ export function initialState(doc: WorldDoc, investigatorIds: string[], seed: str
     day: doc.meta.startDay,
     minute: Math.round(doc.meta.startHour * 60),
     players,
-    npcs: Object.fromEntries(doc.npcs.map((n) => [n.id, { location: n.location, status: '', damage: 0 }])),
+    npcs: Object.fromEntries(doc.npcs.map((n) => [n.id, { location: n.location, status: '', vars: initialVars(doc.vars, 'npc') }])),
     items,
     quests: Object.fromEntries(doc.quests.map((q) => [q.id, { status: q.startActive ? 'active' : 'hidden', done: 0 }])),
     relations: [],
     facts: [],
     revealed: [],
+    vars: initialVars(doc.vars, 'game'),
     rng: seedFrom(seed),
     seq: 0,
     ended: null,

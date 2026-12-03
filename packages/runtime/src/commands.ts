@@ -1,60 +1,21 @@
-// KP 白名单命令：AI 想改变世界只能调这些。每条命令先校验，不合法就拒绝并说明原因（不会改状态）。
-// 骰子由引擎掷，AI 只负责「请求检定」和「叙述结果」。
-import type { WorldDoc } from '@trpg/schema'
+// KP 能用的命令 = 平台的世界命令（移动、物品、任务、关系、时间……） + 规则包的工具脚本（检定、理智、伤害……）。
+// 每条命令先校验，不合法就拒绝并说明原因（不改状态）。骰子由引擎掷，AI 只负责「请求」和「叙述结果」。
+import type { ParamDef, Script, WorldDoc } from '@trpg/schema'
 import { z } from 'zod'
 
-import { DIFFICULTY_LABEL, type Difficulty, LEVEL_LABEL, levelOf, needed, rollD100, skillValue, target } from './checks'
 import { Dice, parseDice } from './dice'
+import { Rejected } from './errors'
+import { compileError, runSandboxed, ScriptError } from './sandbox'
 import { clockLabel, exitKey, exitOpen, type GameState, type Place, type PlayerState } from './state'
+import { coerce, defOf, migrateState, ownerOf, writeVar } from './vars'
+
+export { Rejected } from './errors'
+export { ScriptError } from './sandbox'
 
 const player = z.string().optional().describe('调查员 id（p1、p2…）。只有一名调查员时可省略')
 const reason = z.string().describe('为什么要这样做（一句话，只显示在 KP 记录里，玩家看不到）')
 
 export const COMMANDS = {
-  roll_check: {
-    description: '请求一次技能或属性检定（引擎掷骰并判定成功等级）。用于玩家行动结果不确定、且失败会有意义时。',
-    input: z.object({
-      player,
-      skill: z.string().describe('技能或属性名，例如 侦查、说服、图书馆使用、外貌、信用评级、力量、幸运'),
-      difficulty: z.enum(['regular', 'hard', 'extreme']).default('regular'),
-      bonus: z.number().int().min(-2).max(2).default(0).describe('奖励骰（正）或惩罚骰（负）个数'),
-      pushed: z.boolean().default(false).describe('是否为孤注一掷（重骰前必须已向玩家说明失败后果）'),
-      reason,
-    }),
-  },
-  opposed_check: {
-    description: '对抗检定：调查员与 NPC 各掷一次，比较成功等级。同等级时防守方胜（调查员攻击时 NPC 是防守方；调查员闪避/反击时调查员是防守方）。',
-    input: z.object({
-      player,
-      skill: z.string(),
-      npc: z.string().describe('NPC id'),
-      npcSkill: z.string().describe('NPC 使用的技能名，例如 闪避'),
-      npcValue: z.number().int().min(1).max(100).describe('NPC 的技能值（从 NPC 的 KP 说明里读）'),
-      defender: z.enum(['npc', 'player']).default('npc').describe('防守方，平局时获胜'),
-      reason,
-    }),
-  },
-  sanity_check: {
-    description: '理智检定。成功损失 success，失败损失 fail（可为骰子表达式，如 1d4、1d6、0）。单次损失 ≥5 时引擎自动追加智力检定。',
-    input: z.object({ player, success: z.string().default('0'), fail: z.string(), reason }),
-  },
-  damage: {
-    description: '对调查员或 NPC 造成伤害（骰子表达式或数字）。',
-    input: z.object({ target: z.string().describe('调查员 id 或 NPC id'), amount: z.string(), reason }),
-  },
-  adjust_player: {
-    description: '调整调查员的数值：理智、生命、金钱、技能成长（增量，可为负）。用于奖励、扣钱、治疗等。',
-    input: z.object({
-      player,
-      san: z.string().optional().describe('理智增量，可为骰子表达式，如 1d6 或 -1'),
-      hp: z.number().int().optional(),
-      money: z.number().optional(),
-      skills: z.record(z.string(), z.number().int()).optional().describe('技能增量，例如 {"克苏鲁神话": 3}'),
-      condition: z.string().optional().describe('添加一个文字状态，例如「临时性疯狂」'),
-      clearCondition: z.string().optional(),
-      reason,
-    }),
-  },
   move_player: {
     description: '把调查员移动到相邻地点（必须是当前地点的出口）。剧情需要瞬移时（昏迷后醒在别处）设 force=true。',
     input: z.object({ player, to: z.string().describe('地点 id'), force: z.boolean().default(false), reason }),
@@ -91,13 +52,23 @@ export const COMMANDS = {
     description: '模组结束：给出结局标题和尾声。',
     input: z.object({ title: z.string(), epilogue: z.string() }),
   },
+  set_var: {
+    description: '改一个变量（只能改规则里标明「KP 可以直接改」的变量）。',
+    input: z.object({
+      owner: z.string().optional().describe('调查员 id（p1…）、NPC id，或 game（整局变量）。只有一名调查员时改角色变量可省略'),
+      var: z.string().describe('变量 id'),
+      value: z.unknown().describe('新的值（数字、true/false、文字、{"名字": 数字} 或 ["标签"]），类型要和变量一致'),
+      reason,
+    }),
+  },
 } as const
 
 export type CommandName = keyof typeof COMMANDS
 export type CommandInput<N extends CommandName> = z.infer<(typeof COMMANDS)[N]['input']>
 
+/** 事件：引擎命令产生的，和规则包脚本 emit 的（check、opposed、sanity、damage、adjust 是 CoC 规则包沿用的旧格式，界面认得） */
 export type GameEvent =
-  | { type: 'check'; player: string; skill: string; value: number; difficulty: Difficulty; target: number; roll: number; bonus: number; pushed: boolean; level: string; success: boolean; reason: string }
+  | { type: 'check'; player: string; skill: string; value: number; difficulty: 'regular' | 'hard' | 'extreme'; target: number; roll: number; bonus: number; pushed: boolean; level: string; success: boolean; reason: string }
   | { type: 'opposed'; player: string; skill: string; value: number; roll: number; level: string; npc: string; npcSkill: string; npcValue: number; npcRoll: number; npcLevel: string; winner: 'player' | 'npc'; reason: string }
   | { type: 'sanity'; player: string; roll: number; san: number; success: boolean; loss: number; after: number; intRoll?: number; insane?: boolean; reason: string }
   | { type: 'damage'; target: string; amount: number; after: string; reason: string }
@@ -112,8 +83,10 @@ export type GameEvent =
   | { type: 'reveal'; from: string; to: string; label: string; reason: string }
   | { type: 'end'; title: string; epilogue: string }
   | { type: 'rejected'; command: string; message: string }
-
-export class Rejected extends Error {}
+  /** set_var 改了变量 */
+  | { type: 'var'; owner: string; var: string; name: string; before: unknown; after: unknown; reason: string }
+  /** 规则包脚本给玩家看的一条提示（例如「获得 1 点灵感」） */
+  | { type: 'chip'; text: string; tone?: 'red' | 'teal' | 'gold' }
 
 export interface ExecResult {
   state: GameState
@@ -122,19 +95,207 @@ export interface ExecResult {
   result: string
 }
 
+/** 规则包脚本不能冒充这些引擎自己的事件 */
+const ENGINE_EVENTS = new Set(['move', 'npc', 'item', 'quest', 'relation', 'note', 'time', 'reveal', 'end', 'rejected', 'var'])
+
+/** KP 能调用的一个工具 */
+export interface ToolDef {
+  name: string
+  description: string
+  input: z.ZodType
+  /** 执行中给玩家看的提示，例如「检定 · 侦查」 */
+  label?: (input: Record<string, unknown>) => string
+  source: 'engine' | 'rules'
+}
+
+const LABEL: Partial<Record<CommandName, (i: Record<string, unknown>) => string>> = {
+  reveal_exit: () => '发现了什么',
+  move_player: () => '移动中',
+  advance_time: () => '时间流逝',
+}
+/** 保留给引擎的名字：规则包的工具不能用 */
+export const RESERVED_TOOLS = new Set<string>([...Object.keys(COMMANDS), 'inspect', 'suggest_actions'])
+
+export function paramsSchema(params: Record<string, ParamDef>): z.ZodObject {
+  const shape: Record<string, z.ZodType> = {}
+  for (const [k, p] of Object.entries(params)) {
+    let t: z.ZodType
+    if (p.type === 'string') t = z.string()
+    else if (p.type === 'boolean') t = z.boolean()
+    else if (p.type === 'enum') t = z.enum((p.values?.length ? p.values : ['']) as [string, ...string[]])
+    else if (p.type === 'numbers') t = z.record(z.string(), z.number().int())
+    else {
+      let n = p.type === 'integer' ? z.number().int() : z.number()
+      if (p.min !== undefined) n = n.min(p.min)
+      if (p.max !== undefined) n = n.max(p.max)
+      t = n
+    }
+    if (p.description) t = t.describe(p.description)
+    if (p.default !== undefined) t = t.default(p.default as never)
+    else if (p.optional) t = t.optional()
+    shape[k] = t
+  }
+  return z.object(shape)
+}
+
+const fill = (tpl: string, i: Record<string, unknown>) => tpl.replace(/\{(\w+)\}/g, (_, k: string) => (i[k] === undefined ? '' : String(i[k])))
+
+/** 这个作品里 KP 能用的工具：引擎命令 + 规则包的工具脚本 */
+export function toolsFor(doc: WorldDoc): ToolDef[] {
+  const editable = doc.vars.filter((v) => v.kpEditable)
+  const engine = (Object.keys(COMMANDS) as CommandName[])
+    .filter((n) => n !== 'set_var' || editable.length)
+    .map((n): ToolDef => ({
+      name: n,
+      description: n === 'set_var' ? `${COMMANDS[n].description}可以改的：${editable.map((v) => `${v.id}（${v.name}，${v.scope === 'game' ? '整局' : v.scope === 'npc' ? '每个 NPC' : '每个调查员'}）`).join('、')}` : COMMANDS[n].description,
+      input: COMMANDS[n].input as z.ZodType,
+      label: LABEL[n],
+      source: 'engine',
+    }))
+  const rules = ruleTools(doc).map((t): ToolDef => ({ name: t.id, description: t.description || t.name, input: paramsSchema(t.params), label: t.label ? (i) => fill(t.label, i) : undefined, source: 'rules' }))
+  return [...engine, ...rules]
+}
+
+const ruleTools = (doc: WorldDoc) => doc.scripts.filter((x) => x.kind === 'tool' && !RESERVED_TOOLS.has(x.id))
+
+/** 规则包脚本的问题（语法错误、和引擎命令重名）。保存作品时给作者看 */
+export function scriptIssues(doc: WorldDoc): { id: string; level: 'error' | 'warn'; message: string }[] {
+  const out: { id: string; level: 'error' | 'warn'; message: string }[] = []
+  for (const x of doc.scripts) {
+    if (x.kind === 'tool' && RESERVED_TOOLS.has(x.id)) out.push({ id: x.id, level: 'error', message: `工具「${x.id}」和引擎自带的命令重名，不会生效；换一个 id` })
+    if (x.kind === 'hook' && !x.on) out.push({ id: x.id, level: 'warn', message: `自动脚本「${x.name}」没有写 on（turn_end / time / enter），不会运行` })
+    const err = compileError(x.code, x.id, x.kind !== 'lib')
+    if (err) out.push({ id: x.id, level: 'error', message: `脚本「${x.name}」有语法错误：${err}` })
+  }
+  return out
+}
+
 /** 执行一条命令。不修改传入的 state；被拒绝时抛 Rejected（调用方记一条 rejected 事件）。 */
-export function execute(doc: WorldDoc, state: GameState, name: CommandName, rawInput: unknown): ExecResult {
-  const spec = COMMANDS[name]
-  if (!spec) throw new Rejected(`未知命令 ${name}`)
-  const parsed = spec.input.safeParse(rawInput)
-  if (!parsed.success) throw new Rejected(`参数不合法：${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
-  const s: GameState = structuredClone(state)
+export function execute(doc: WorldDoc, state: GameState, name: string, rawInput: unknown): ExecResult {
+  const s = migrateState(doc, state)
   if (s.ended) throw new Rejected('游戏已经结束')
   const dice = new Dice(s.rng)
   const events: GameEvent[] = []
-  const result = RUN[name](doc, s, parsed.data as never, dice, events)
+  let result: string
+  if (name in COMMANDS) {
+    const spec = COMMANDS[name as CommandName]
+    const parsed = spec.input.safeParse(rawInput)
+    if (!parsed.success) throw new Rejected(`参数不合法：${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
+    result = RUN[name as CommandName](doc, s, parsed.data as never, dice, events)
+  } else {
+    const t = ruleTools(doc).find((x) => x.id === name)
+    if (!t) throw new Rejected(`未知命令 ${name}`)
+    const parsed = paramsSchema(t.params).safeParse(rawInput ?? {})
+    if (!parsed.success) throw new Rejected(`参数不合法：${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
+    const out = runScript(doc, s, dice, events, t, parsed.data)
+    result = typeof out === 'string' ? out : JSON.stringify(out ?? '完成')
+  }
+  // 自动脚本：调查员进入地点、时间推进之后
+  for (const e of [...events]) {
+    if (e.type === 'move' && s.players.some((p) => p.id === e.who)) runHooks(doc, s, dice, events, 'enter', { player: e.who, from: e.from, to: e.to })
+    if (e.type === 'time') runHooks(doc, s, dice, events, 'time', { from: e.from, to: e.to })
+  }
   s.rng = dice.state
   return { state: s, events, result }
+}
+
+/** 回合结束时的自动脚本 */
+export function endOfTurn(doc: WorldDoc, state: GameState): { state: GameState; events: GameEvent[] } {
+  const s = migrateState(doc, state)
+  const dice = new Dice(s.rng)
+  const events: GameEvent[] = []
+  runHooks(doc, s, dice, events, 'turn_end', { turn: s.turn })
+  s.rng = dice.state
+  return { state: s, events }
+}
+
+function runHooks(doc: WorldDoc, s: GameState, dice: Dice, events: GameEvent[], on: NonNullable<Script['on']>, input: Record<string, unknown>) {
+  for (const h of doc.scripts.filter((x) => x.kind === 'hook' && x.on === on)) {
+    // 每个自动脚本单独原子：出错只丢掉它自己的改动
+    const before = structuredClone({ players: s.players, npcs: s.npcs, vars: s.vars, rng: dice.state })
+    const n = events.length
+    try {
+      runScript(doc, s, dice, events, h, input)
+    } catch (e) {
+      if (!(e instanceof Rejected) && !(e instanceof ScriptError)) throw e
+      Object.assign(s, { players: before.players, npcs: before.npcs, vars: before.vars })
+      dice.state = before.rng
+      events.splice(n)
+      events.push({ type: 'rejected', command: `自动脚本 ${h.id}`, message: e.message })
+    }
+  }
+}
+
+/** 在沙箱里跑一个规则包脚本：直接改 s（execute 已经复制过），事件追加到 events */
+function runScript(doc: WorldDoc, s: GameState, dice: Dice, events: GameEvent[], script: Script, input: unknown, log?: string[]): unknown {
+  const playerSnap = (p: PlayerState) => structuredClone({ id: p.id, investigatorId: p.investigatorId, name: p.name, location: p.location, vars: p.vars })
+  return runSandboxed({
+    libs: doc.scripts.filter((x) => x.kind === 'lib'),
+    body: script.code,
+    name: script.id,
+    globals: { input, game: { turn: s.turn, day: s.day, minute: s.minute } },
+    host: {
+      call(op, a) {
+        switch (op) {
+          case 'die': {
+            const n = Number(a[0])
+            if (!Number.isInteger(n) || n < 1 || n > 1000) throw new Rejected(`die(${String(a[0])})：骰子面数要是 1–1000 的整数`)
+            return dice.die(n)
+          }
+          case 'roll':
+            return rollExpr(dice, String(a[0]))
+          case 'random':
+            return dice.random()
+          case 'player':
+            return playerSnap(getPlayer(s, (a[0] as string | null) ?? undefined))
+          case 'players':
+            return s.players.map(playerSnap)
+          case 'npc': {
+            const n = npcOf(doc, String(a[0]))
+            const st = s.npcs[n.id]
+            return structuredClone({ id: n.id, name: n.name, location: st.location, status: st.status, vars: st.vars })
+          }
+          case 'get': {
+            const o = ownerOf(doc, s, String(a[0]))
+            defOf(doc, o, String(a[1]))
+            return o.vars[String(a[1])]
+          }
+          case 'set':
+            return writeVar(doc, s, String(a[0]), String(a[1]), a[2])
+          case 'emit': {
+            const ev = a[0] as { type?: unknown } | null
+            if (!ev || typeof ev !== 'object' || typeof ev.type !== 'string' || !ev.type) throw new ScriptError('emit 的事件要是对象，并且有 type')
+            if (ENGINE_EVENTS.has(ev.type)) throw new ScriptError(`事件类型「${ev.type}」是引擎自己的，脚本不能发`)
+            events.push(ev as GameEvent)
+            return undefined
+          }
+          case 'reject':
+            throw new Rejected(String(a[0]))
+          case 'log':
+            log?.push(String(a[0]).slice(0, 1000))
+            return undefined
+          default:
+            throw new ScriptError(`未知的引擎函数 ${op}`)
+        }
+      },
+    },
+  })
+}
+
+/** 试运行：在当前状态的副本上跑一段代码（编辑器里的「试一下」、测试用），不影响存档 */
+export function trialRun(doc: WorldDoc, state: GameState, code: string, input: unknown = {}): { ok: boolean; result: unknown; events: GameEvent[]; logs: string[]; state: GameState; error?: string } {
+  const s = migrateState(doc, state)
+  const dice = new Dice(s.rng)
+  const events: GameEvent[] = []
+  const logs: string[] = []
+  try {
+    const result = runScript(doc, s, dice, events, { id: 'trial', name: '试运行', kind: 'tool', description: '', params: {}, label: '', code }, input, logs)
+    s.rng = dice.state
+    return { ok: true, result, events, logs, state: s }
+  } catch (e) {
+    if (!(e instanceof Rejected) && !(e instanceof ScriptError)) throw e
+    return { ok: false, result: null, events, logs, state, error: `${e instanceof Rejected ? '拒绝' : '出错'}：${e.message}` }
+  }
 }
 
 type Runner<N extends CommandName> = (doc: WorldDoc, s: GameState, input: CommandInput<N>, dice: Dice, events: GameEvent[]) => string
@@ -176,98 +337,6 @@ export function placeLabel(doc: WorldDoc, s: GameState, p: Place): string {
 }
 
 const RUN: { [N in CommandName]: Runner<N> } = {
-  roll_check(_doc, s, i, dice, events) {
-    const p = getPlayer(s, i.player)
-    const sk = skillValue(p, i.skill)
-    if (!sk) throw new Rejected(`${p.name} 没有「${i.skill}」这项技能或属性。可用：${[...Object.keys(p.stats), ...Object.keys(p.skills)].join('、')}`)
-    const { roll } = rollD100(dice, i.bonus)
-    const lv = levelOf(roll, sk.value)
-    const success = lv >= needed[i.difficulty]
-    const t = target(sk.value, i.difficulty)
-    events.push({ type: 'check', player: p.id, skill: sk.name, value: sk.value, difficulty: i.difficulty, target: t, roll, bonus: i.bonus, pushed: i.pushed, level: LEVEL_LABEL[lv], success, reason: i.reason })
-    return `${p.name} ${sk.name}（${sk.value}）${DIFFICULTY_LABEL[i.difficulty]}难度${i.pushed ? '·孤注一掷' : ''}：掷出 ${roll}，目标 ≤${t}，${LEVEL_LABEL[lv]} → ${success ? '检定成功' : '检定失败'}`
-  },
-  opposed_check(doc, s, i, dice, events) {
-    const p = getPlayer(s, i.player)
-    const n = npcOf(doc, i.npc)
-    const sk = skillValue(p, i.skill)
-    if (!sk) throw new Rejected(`${p.name} 没有「${i.skill}」`)
-    const a = rollD100(dice).roll
-    const b = rollD100(dice).roll
-    const la = levelOf(a, sk.value)
-    const lb = levelOf(b, i.npcValue)
-    // 双方都失败：防守方守住；同等级成功：防守方胜
-    const winner = la > lb ? 'player' : la < lb ? 'npc' : i.defender
-    events.push({ type: 'opposed', player: p.id, skill: sk.name, value: sk.value, roll: a, level: LEVEL_LABEL[la], npc: n.id, npcSkill: i.npcSkill, npcValue: i.npcValue, npcRoll: b, npcLevel: LEVEL_LABEL[lb], winner, reason: i.reason })
-    return `对抗：${p.name} ${sk.name}（${sk.value}）掷 ${a} ${LEVEL_LABEL[la]}；${n.name} ${i.npcSkill}（${i.npcValue}）掷 ${b} ${LEVEL_LABEL[lb]} → ${winner === 'player' ? p.name : n.name} 胜`
-  },
-  sanity_check(_doc, s, i, dice, events) {
-    const p = getPlayer(s, i.player)
-    const roll = rollD100(dice).roll
-    const success = roll <= p.san && roll !== 100
-    const loss = Math.max(0, rollExpr(dice, success ? i.success : i.fail))
-    p.san = Math.max(0, p.san - loss)
-    const ev: Extract<GameEvent, { type: 'sanity' }> = { type: 'sanity', player: p.id, roll, san: p.san + loss, success, loss, after: p.san, reason: i.reason }
-    let extra = ''
-    if (loss >= 5) {
-      const int = p.stats['智力'] ?? 50
-      ev.intRoll = rollD100(dice).roll
-      ev.insane = ev.intRoll <= int
-      if (ev.insane && !p.conditions.includes('临时性疯狂')) p.conditions.push('临时性疯狂')
-      extra = `；单次损失 ≥5，智力检定掷 ${ev.intRoll}/${int} → ${ev.insane ? '理解了所见之物，陷入临时性疯狂' : '震惊但保持理智'}`
-    }
-    if (p.san === 0 && !p.conditions.includes('永久疯狂')) p.conditions.push('永久疯狂')
-    events.push(ev)
-    return `${p.name} 理智检定：掷 ${roll}/${ev.san} ${success ? '成功' : '失败'}，损失 ${loss}，剩余 ${p.san}${extra}`
-  },
-  damage(doc, s, i, dice, events) {
-    const amount = Math.max(0, rollExpr(dice, i.amount))
-    const p = s.players.find((x) => x.id === i.target)
-    if (p) {
-      p.hp = Math.max(0, p.hp - amount)
-      if (p.hp === 0 && !p.conditions.includes('濒死')) p.conditions.push('濒死')
-      events.push({ type: 'damage', target: p.id, amount, after: `${p.hp}/${p.hpMax}`, reason: i.reason })
-      return `${p.name} 受到 ${amount} 点伤害，HP ${p.hp}/${p.hpMax}${p.hp === 0 ? '，倒地濒死' : ''}`
-    }
-    const n = npcOf(doc, i.target)
-    const st = s.npcs[n.id]
-    st.damage += amount
-    events.push({ type: 'damage', target: n.id, amount, after: `累计 ${st.damage}`, reason: i.reason })
-    return `${n.name} 受到 ${amount} 点伤害（累计 ${st.damage}）。请对照 KP 说明里的 HP 判断后果，必要时用 set_npc 改状态。`
-  },
-  adjust_player(_doc, s, i, dice, events) {
-    const p = getPlayer(s, i.player)
-    const parts: string[] = []
-    if (i.san) {
-      const d = rollExpr(dice, i.san)
-      p.san = Math.max(0, Math.min(99, p.san + d))
-      parts.push(`理智 ${d >= 0 ? '+' : ''}${d} → ${p.san}`)
-    }
-    if (i.hp) {
-      p.hp = Math.max(0, Math.min(p.hpMax, p.hp + i.hp))
-      parts.push(`HP ${i.hp >= 0 ? '+' : ''}${i.hp} → ${p.hp}`)
-    }
-    if (i.money) {
-      p.money = Math.round((p.money + i.money) * 100) / 100
-      parts.push(`金钱 ${i.money >= 0 ? '+' : ''}${i.money} → $${p.money}`)
-    }
-    for (const [k, d] of Object.entries(i.skills ?? {})) {
-      const cur = skillValue(p, k)?.value ?? 0
-      p.skills[k] = Math.max(0, Math.min(99, cur + d))
-      parts.push(`${k} ${d >= 0 ? '+' : ''}${d} → ${p.skills[k]}`)
-    }
-    if (i.condition && !p.conditions.includes(i.condition)) {
-      p.conditions.push(i.condition)
-      parts.push(`状态：${i.condition}`)
-    }
-    if (i.clearCondition) {
-      p.conditions = p.conditions.filter((c) => c !== i.clearCondition)
-      parts.push(`解除：${i.clearCondition}`)
-    }
-    if (!parts.length) throw new Rejected('没有要调整的内容')
-    events.push({ type: 'adjust', player: p.id, summary: parts.join('，'), reason: i.reason })
-    return `${p.name}：${parts.join('，')}`
-  },
   move_player(doc, s, i, _dice, events) {
     const p = getPlayer(s, i.player)
     const to = locOf(doc, i.to)
@@ -405,5 +474,16 @@ const RUN: { [N in CommandName]: Runner<N> } = {
     s.ended = { title: i.title, epilogue: i.epilogue }
     events.push({ type: 'end', title: i.title, epilogue: i.epilogue })
     return '游戏结束'
+  },
+  set_var(doc, s, i, _dice, events) {
+    const ownerId = i.owner ?? (doc.vars.some((v) => v.id === i.var && v.scope === 'character') ? getPlayer(s, undefined).id : 'game')
+    const o = ownerOf(doc, s, ownerId === 'game' ? 'game' : (s.players.find((p) => p.id === ownerId || p.investigatorId === ownerId || p.name === ownerId)?.id ?? ownerId))
+    const d = defOf(doc, o, i.var)
+    if (!d.kpEditable) throw new Rejected(`「${d.name}」不能直接改，要通过规则工具（${doc.scripts.filter((x) => x.kind === 'tool').map((x) => x.id).join('、') || '无'}）`)
+    const before = o.vars[d.id]
+    const after = coerce(d, i.value, o.vars)
+    o.vars[d.id] = after
+    events.push({ type: 'var', owner: o.id, var: d.id, name: d.name, before, after, reason: i.reason })
+    return `${d.name}：${JSON.stringify(before)} → ${JSON.stringify(after)}`
   },
 }

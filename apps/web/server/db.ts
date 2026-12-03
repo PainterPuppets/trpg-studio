@@ -3,7 +3,12 @@ import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
+import { migrateState } from '@trpg/runtime'
 import { applyChanges, type Change, ChangeError, conflictKey, diffDocs, type EntityDiff, type FileIssue, type FileTree, merge3, parseModule, type Resolution, serializeModule, WorldDoc } from '@trpg/schema'
+import { ensureRules } from '@trpg/schema/seed'
+
+/** 读出来的文档：旧作品（规则写死在引擎里的时候存的）补上 CoC 7 版规则包 */
+const loadDoc = (json: string): WorldDoc => ensureRules(WorldDoc.parse(JSON.parse(json)))
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS works (id TEXT PRIMARY KEY, title TEXT NOT NULL, head INTEGER NOT NULL, created_at TEXT NOT NULL);
@@ -212,12 +217,15 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
   const versionDoc = (workId: string, v: number): WorldDoc => {
     const r = one<{ doc: string }>('SELECT doc FROM versions WHERE work_id = ? AND version = ?', workId, v)
     if (!r) throw new NotFound(`版本 v${v} 不存在`)
-    return WorldDoc.parse(JSON.parse(r.doc))
+    return loadDoc(r.doc)
   }
   const versionFiles = (workId: string, v: number): FileTree => {
     const r = one<{ files: string | null; doc: string }>('SELECT files, doc FROM versions WHERE work_id = ? AND version = ?', workId, v)
     if (!r) throw new NotFound(`版本 v${v} 不存在`)
-    return r.files ? JSON.parse(r.files) : serializeModule(WorldDoc.parse(JSON.parse(r.doc)))
+    if (!r.files) return serializeModule(loadDoc(r.doc))
+    const tree = JSON.parse(r.files) as FileTree
+    // 旧作品的文件夹里没有 rules/：按补上规则包的文档补出规则文件，其余文件原样
+    return parseModule(tree).doc?.meta.ruleset === undefined ? serializeModule(loadDoc(r.doc), tree) : tree
   }
   /** files 不给时：从上一版的文件出发，只重写改到的实体文件 */
   const insertVersion = (workId: string, parent: number | null, doc: WorldDoc, author: string, message: string, files?: FileTree) => {
@@ -234,7 +242,7 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     if (!s) throw new NotFound(`会话 ${id} 不存在`)
     return s
   }
-  const sessionDoc = (s: SessionRow) => (s.draft ? WorldDoc.parse(JSON.parse(s.draft)) : versionDoc(s.work_id, s.base_version))
+  const sessionDoc = (s: SessionRow) => (s.draft ? loadDoc(s.draft) : versionDoc(s.work_id, s.base_version))
   const parseCs = (r: Record<string, string>): ChangesetRow => ({
     ...(r as unknown as ChangesetRow),
     changes: JSON.parse(r.changes),
@@ -505,7 +513,9 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     save(id: string) {
       const r = one<{ id: string; work_id: string; label: string; version: number; session_id: string | null; doc: string; state: string; created_at: string }>('SELECT * FROM saves WHERE id = ?', id)
       if (!r) throw new NotFound(`存档 ${id} 不存在`)
-      return { ...r, doc: WorldDoc.parse(JSON.parse(r.doc)), state: JSON.parse(r.state) }
+      const doc = loadDoc(r.doc)
+      // 旧存档的调查员数值是固定字段：换成规则包的变量
+      return { ...r, doc, state: migrateState(doc, JSON.parse(r.state)) }
     },
     saves: (workId: string) => all<{ id: string; label: string; version: number; session_id: string | null; created_at: string; updated_at: string }>('SELECT id, label, version, session_id, created_at, updated_at FROM saves WHERE work_id = ? ORDER BY updated_at DESC', workId),
     appendTurn(saveId: string, t: TurnInput, state: unknown) {

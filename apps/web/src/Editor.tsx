@@ -9,13 +9,14 @@ import { type Change, type Changeset, type Conflict, get, post, type Resolution,
 import { EntityForm } from './EntityForm'
 import { Header, navigate, StartPlay, useToast } from './shell'
 
-type Kind = 'locations' | 'npcs' | 'items' | 'quests' | 'lore' | 'investigators'
+type Kind = 'locations' | 'npcs' | 'items' | 'quests' | 'lore' | 'investigators' | 'vars' | 'scripts'
 type Sel = { kind: Kind | 'meta'; id: string }
 const GROUPS: { label: string; kinds: (Kind | 'meta')[] }[] = [
   { label: '模组', kinds: ['meta'] },
   { label: '世界', kinds: ['locations', 'npcs', 'items'] },
   { label: '流程', kinds: ['quests', 'lore'] },
   { label: '调查员', kinds: ['investigators'] },
+  { label: '规则', kinds: ['vars', 'scripts'] },
 ]
 
 export function Editor({ workId }: { workId: string }) {
@@ -152,13 +153,13 @@ export function Editor({ workId }: { workId: string }) {
   const create = async (kind: Kind) => {
     const list = doc[kind] as { id: string }[]
     let n = list.length + 1
-    const prefix = { locations: 'place', npcs: 'npc', items: 'item', quests: 'quest', lore: 'lore', investigators: 'inv' }[kind]
+    const prefix = { locations: 'place', npcs: 'npc', items: 'item', quests: 'quest', lore: 'lore', investigators: 'inv', vars: 'var', scripts: 'tool' }[kind]
     while (JSON.stringify(doc).includes(`"${prefix}-${n}"`)) n++
     const id = `${prefix}-${n}`
     const entity: Record<string, unknown> =
-      kind === 'lore' ? { id, title: '新条目' } : kind === 'locations' ? { id, name: '新地点', map: { x: 120, y: 80 } } : kind === 'investigators' ? { id, name: '新调查员', stats: { 幸运: 50 }, skills: {} } : { id, name: `新${KIND_LABEL[kind]}` }
+      kind === 'lore' ? { id, title: '新条目' } : kind === 'locations' ? { id, name: '新地点', map: { x: 120, y: 80 } } : kind === 'investigators' ? { id, name: '新调查员', values: {} } : kind === 'scripts' ? { id: id.replace(/-/g, '_'), name: '新工具', kind: 'tool', description: '什么时候用这个工具', params: { reason: { type: 'string', description: '为什么（只给 KP 记录）' } }, code: "const p = player()\nreturn `${p.name}：……`" } : kind === 'vars' ? { id: id.replace(/-/g, '_'), name: '新变量', scope: 'character', type: 'number', initial: 0 } : { id, name: `新${KIND_LABEL[kind]}` }
     await save([{ op: 'upsert', kind, entity }], `新建${KIND_LABEL[kind]}`)
-    setSel({ kind, id })
+    setSel({ kind, id: String(entity.id) })
   }
   const onPayload = (p: SessionPayload) => {
     // 后台跑完的另一段对话的结果：不覆盖正在看的这段

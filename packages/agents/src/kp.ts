@@ -1,6 +1,7 @@
 // AI KP：每轮拿到「此刻相关」的上下文，通过白名单命令改世界，最后用文字叙述。
-// 骰子、位置、物品、关系表都在引擎里；AI 请求 → 引擎执行（可能拒绝）→ AI 根据结果叙述。
-import { buildKpContext, COMMANDS, renderLocation, type CommandName, type ContextInfo, execute, type GameEvent, type GameState, Rejected } from '@trpg/runtime'
+// 骰子、位置、物品、关系表、变量都在引擎里；AI 请求 → 引擎执行（可能拒绝）→ AI 根据结果叙述。
+// 工具 = 平台的世界命令 + 作品规则包里的工具脚本；系统提示 = 平台的主持协议 + 规则包的规则说明。
+import { buildKpContext, type ContextInfo, endOfTurn, execute, type GameEvent, type GameState, migrateState, Rejected, renderLocation, ScriptError, toolsFor } from '@trpg/runtime'
 import type { WorldDoc } from '@trpg/schema'
 import { locate } from '@trpg/schema'
 import { z } from 'zod'
@@ -37,21 +38,12 @@ export interface KpHandlers {
   events?(events: GameEvent[], state: GameState): void
 }
 
-const STATUS: Partial<Record<string, (i: Record<string, unknown>) => string>> = {
-  reveal_exit: () => '发现了什么',
-  roll_check: (i) => `检定 · ${String(i.skill ?? '')}`,
-  opposed_check: (i) => `对抗 · ${String(i.skill ?? '')}`,
-  sanity_check: () => '理智检定',
-  damage: () => '结算伤害',
-  move_player: () => '移动中',
-  advance_time: () => '时间流逝',
-}
+/** 平台的主持协议：和规则无关，作品改不了（规则包的规则说明接在后面） */
+export const KP_PROTOCOL = `你是这场文字跑团的主持人（KP），用中文主持。
 
-const SYSTEM = `你是《克苏鲁的呼唤》的守秘人（KP），用中文主持一场文字跑团。
-
-规则：
-- 世界状态由引擎掌握。任何改变（移动、物品、检定、理智、伤害、时间、任务、NPC 态度）都必须调用工具；不要只在叙述里假装发生了。
-- 不要自己编骰子结果。需要检定时调用 roll_check / opposed_check / sanity_check，拿到结果后再叙述。
+主持协议：
+- 世界状态由引擎掌握。任何改变（移动、物品、检定、数值、时间、任务、NPC 态度）都必须调用工具；不要只在叙述里假装发生了。
+- 不要自己编骰子或规则结果。规则需要掷骰、改数值时调用相应的工具，拿到结果后再叙述。
 - 历史里之前回合的工具调用和结果，都是引擎真实执行过的记录（骰子是引擎掷的）。以它们为准，不要否认或推翻已经发生的检定。
 - 工具被拒绝说明那件事在这个世界里不成立（例如物品不在场），请据此改写叙述，不要硬来。
 - 「仅 KP」的内容是秘密：只有在调查员通过行动发现时才透露，并且用叙述呈现，不要照抄。
@@ -61,16 +53,21 @@ const SYSTEM = `你是《克苏鲁的呼唤》的守秘人（KP），用中文�
 - 调查员到达一个新地点（或第一次仔细观察）时：先描写他看到、听到、闻到的，并自然地点出 2–4 个值得注意的东西（家具、门窗、人、痕迹），让玩家知道可以从哪里下手。只描写看得到的表面，不说调查结果，不点名技能，不透露「仅 KP」的内容。
 - 不要替玩家列选项、不要在结尾问「你要怎么做」以外的引导；玩家需要建议时会自己点「推荐行动」。
 - 需要查看某个地点、NPC、物品或世界书的完整设定时调用 inspect。
-
-以下是本轮的上下文（每轮重新生成）：
 `
+
+/** 最终的系统提示：协议 + 规则包的规则说明 + 本轮上下文 */
+export function kpSystem(doc: WorldDoc, context: string): string {
+  const rules = doc.meta.rules.trim()
+  return `${KP_PROTOCOL}${rules ? `\n# 规则：${doc.meta.ruleset || '本作品'}\n${rules}\n` : ''}\n以下是本轮的上下文（每轮重新生成）：\n${context}`
+}
 
 function kpTools(doc: WorldDoc, get: () => GameState, set: (s: GameState) => void, events: GameEvent[], emit: (evs: GameEvent[], s: GameState) => void = () => {}): ToolSet {
   const tools: ToolSet = {}
-  for (const name of Object.keys(COMMANDS) as CommandName[]) {
+  for (const def of toolsFor(doc)) {
+    const name = def.name
     tools[name] = tool({
-      description: COMMANDS[name].description,
-      input: COMMANDS[name].input as z.ZodType,
+      description: def.description,
+      input: def.input,
       run: (input) => {
         try {
           const r = execute(doc, get(), name, input)
@@ -84,11 +81,11 @@ function kpTools(doc: WorldDoc, get: () => GameState, set: (s: GameState) => voi
           }
           return r.result
         } catch (e) {
-          if (e instanceof Rejected) {
+          if (e instanceof Rejected || e instanceof ScriptError) {
             const ev: GameEvent = { type: 'rejected', command: name, message: e.message }
             events.push(ev)
             emit([ev], get())
-            throw new Error(`拒绝：${e.message}`)
+            throw new Error(`${e instanceof ScriptError ? "规则脚本出错" : "拒绝"}：${e.message}`)
           }
           throw e
         }
@@ -122,7 +119,8 @@ export async function runKpTurn(opts: {
 }): Promise<KpTurnResult> {
   const { doc } = opts
   const on = opts.on ?? {}
-  let cur: GameState = { ...structuredClone(opts.state), turn: opts.state.turn + 1 }
+  let cur: GameState = { ...migrateState(doc, opts.state), turn: opts.state.turn + 1 }
+  const labels = new Map(toolsFor(doc).flatMap((t) => (t.label ? [[t.name, t.label] as const] : [])))
   const events: GameEvent[] = []
   const timeline: TimelineItem[] = []
   let newSegment = true
@@ -157,7 +155,7 @@ export async function runKpTurn(opts: {
   const model = typeof opts.model === 'function' ? opts.model(() => cur, opts.player) : opts.model
   const trace = await runAgent({
     model,
-    system: SYSTEM + context.text,
+    system: kpSystem(doc, context.text),
     tools,
     history,
     maxSteps: 10,
@@ -168,11 +166,19 @@ export async function runKpTurn(opts: {
       },
       text: pushText,
       toolStart: (c) => {
-        const label = STATUS[c.name]?.((c.input ?? {}) as Record<string, unknown>)
+        const label = labels.get(c.name)?.((c.input ?? {}) as Record<string, unknown>)
         if (label) on.status?.(label)
       },
     },
   })
+  // 回合结束的自动脚本（规则包的 hook）
+  if (!cur.ended && doc.scripts.some((x) => x.kind === 'hook' && x.on === 'turn_end')) {
+    const r = endOfTurn(doc, cur)
+    cur = r.state
+    events.push(...r.events)
+    for (const e of r.events) timeline.push({ kind: 'event', event: e })
+    if (r.events.length) on.events?.(r.events, cur)
+  }
   const calls: KpTurnResult['calls'] = []
   for (const m of trace.history.slice(history.length)) {
     if (m.role === 'assistant') for (const c of m.toolCalls) calls.push({ name: c.name, input: c.input, result: '', isError: false })

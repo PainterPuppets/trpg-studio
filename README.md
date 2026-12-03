@@ -16,6 +16,7 @@
 ## 设计原则：设定用文字，状态用结构
 
 - **设定（作者写的）以文字为主。** 地点、NPC、物品、任务各有两段文字：「玩家可见」和「仅 KP 与 AI 可见」。检定建议、开口条件、秘密都直接写成句子，不拆成字段。结构化字段只保留引擎必须追踪的几项：地点出口（可以先隐藏）、NPC 和物品的开局位置、任务步骤、世界书触发词，以及调查员数值。
+- **平台是基座，规则在剧本里。** 引擎只管世界：地点和出口、NPC、物品、任务、时间、关系表、备忘，加上种子骰子和变量。检定、理智、伤害这些规则是一个**规则包**：剧本里的 `rules/` 文件夹，包括给 KP 的规则说明、变量声明（HP、理智、技能……）和 JavaScript 工具脚本（`roll_check`、`sanity_check`……）。脚本在 QuickJS 沙箱里运行，骰子和随机数都向引擎要，改变量要经过引擎的类型检查和上下限，出错或被拒绝时什么都不改。新建剧本时把规则包整份复制进去，之后剧本自己改。平台自带「克苏鲁的呼唤 7 版」（默认）和「纯叙事」两个规则包；旧剧本没有规则包，读取时按 CoC 7 版补上。
 - **状态（玩的过程中变化的）由引擎持有。** 位置、背包、HP/理智/金钱、时间、任务进度、已发现的出口，还有按「NPC × 调查员」逐条记一句话的**关系表**（例如「被林之远逼问过，厌恶他；再沟通需困难成功」）。AI KP 只能通过白名单命令修改这些状态，骰子由引擎来掷。
 
 ## 启动
@@ -76,7 +77,12 @@ world/characters/<id>.md   type: character     at = 开局地点
 world/items/<id>.md        type: item          at = 地点/NPC 的 id，或 player
 quests/<id>.md             type: quest         ## 玩家可见 / ## 步骤 / ## 仅 KP
 lore/<id>.md               type: lore          keys / always / visibility
-investigators/<id>.md      type: investigator  数值在 frontmatter
+investigators/<id>.md      type: investigator  角色卡数值在 frontmatter（键是规则包的角色变量）
+rules/rules.md             type: rules         name = 规则包名；正文是给 KP 的规则说明
+rules/vars/<id>.md         type: var           变量：scope、value_type、初值、上下限、谁能看到；正文是更新规则
+rules/tools/<id>.js        /*--- type: tool ---*/  KP 能调用的工具：开头注释块是 YAML（说明、参数），其余是代码
+rules/hooks/<id>.js        /*--- type: hook ---*/  自动运行（on: turn_end / time / enter）
+rules/lib/<id>.js          /*--- type: lib ---*/   脚本共用的函数
 .studio/layout.json        编辑器地图坐标
 reference/、_开头的文件     原样保留，不解析
 ```
@@ -88,8 +94,8 @@ reference/、_开头的文件     原样保留，不解析
 ## 结构
 
 ```
-packages/schema    作品文档（zod）· Change（实体 + 字段级修改）· 校验/级联删除/diff/三路合并 · 文件夹格式 · 默认车卡 · 演示模组与空白作品
-packages/runtime   运行时状态 · CoC 检定（成功等级、奖励/惩罚骰、对抗、理智）· KP 白名单命令 · 上下文组装 · 玩家视图
+packages/schema    作品文档（zod）· Change（实体 + 字段级修改）· 校验/级联删除/diff/三路合并 · 文件夹格式 · 默认车卡 · 演示模组与空白作品 · rulesets/ 平台自带的规则包（coc7、narrative）
+packages/runtime   运行时状态与变量 · 世界命令 · 规则包脚本的沙箱和工具注册 · 自动脚本 · 上下文组装 · 玩家视图（角色卡按变量声明生成）
 packages/agents    工具循环 · AI KP · 创作助手 · 推荐行动 · AI SDK 适配与服务商；testing/ 是测试用的脚本模型
 apps/web/server    Hono + SQLite：版本（不可变）、编辑中的工作区、提案、保存（三路合并）、试玩存档
 apps/web/test-server  e2e 用的服务端入口（注入脚本模型）
@@ -102,6 +108,6 @@ docs/              接口与数据边界、演示 GIF
 - **写剧本只有一个入口**：`Change`。手改和 AI 提案共用同一套校验、diff 和合并。已保存的版本不可变（数据库触发器保证），保存时做三路合并。
 - **AI 助手只能提案**：能读编辑中的内容（工具：`list_entities`、`read_entity`、`search`），写只有 `propose_changes`。提案先校验，再进待审列表；作者接受后才进编辑中，点「保存」后才成为新版本。
 - **没有假模型**：没选模型时接口返回 503 `no-model`，界面置灰提示「未连接」。
-- **运行时只读剧本快照**：开局时把某个已保存的版本、或编辑中的内容复制进存档，之后只改 `GameState`。AI KP 只能调白名单命令（`roll_check`、`move_player`、`give_item`、`relation`……），非法调用被拒绝，原因回给模型，状态不变。
+- **运行时只读剧本快照**：开局时把某个已保存的版本、或编辑中的内容复制进存档，之后只改 `GameState`。AI KP 只能调白名单命令：平台的世界命令（`move_player`、`give_item`、`relation`……）加上剧本规则包里的工具（`roll_check`……），非法调用被拒绝，原因回给模型，状态不变。
 - **玩家只拿玩家视图**：`GET /api/play/:id` 不含 KP 文字、关系表、备忘，也不含被拒绝的命令或幕后的物品移动。KP 视角单独走 `/api/play/:id/kp`，只在创作者试玩时显示（本地单用户工具，没有鉴权）。
 - **多人**：状态里的 `players[]` 和关系表都按调查员分开记。命令都带 `player` 参数：多名调查员时必须指明是谁，只有一名时可以省略。

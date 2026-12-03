@@ -1,13 +1,15 @@
 import { DEMO_SEED as doc } from '@trpg/schema/seed'
 import { describe, expect, it } from 'vitest'
 
-import { buildKpContext, execute, initialState, levelOf, playerView, Rejected } from '../src'
+import { buildKpContext, execute, initialState, playerView, Rejected, trialRun } from '../src'
 
 const start = (ids = ['lin-zhiyuan'], seed = 'test') => initialState(doc, ids, seed)
 
 describe('检定', () => {
   it('成功等级', () => {
-    expect([levelOf(1, 50), levelOf(10, 50), levelOf(25, 50), levelOf(50, 50), levelOf(51, 50), levelOf(100, 50), levelOf(97, 40)]).toEqual([5, 4, 3, 2, 1, 0, 0])
+    // 成功等级现在在 CoC 规则包的 lib 脚本里
+    const r = trialRun(doc, start(), 'return [levelOf(1, 50), levelOf(10, 50), levelOf(25, 50), levelOf(50, 50), levelOf(51, 50), levelOf(100, 50), levelOf(97, 40)]')
+    expect(r.result).toEqual([5, 4, 3, 2, 1, 0, 0])
   })
   it('同一种子掷出同样的结果', () => {
     const a = execute(doc, start(), 'roll_check', { skill: '侦查', reason: 't' })

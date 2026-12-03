@@ -101,6 +101,8 @@ export function Header(props: { title: string; info?: WorkInfo; right?: ReactNod
 
 export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; workId: string; source: { version: number } | { session: string }; onClose: () => void }) {
   const [picked, setPicked] = useState<string[]>(doc.investigators[0] ? [doc.investigators[0].id] : [])
+  // 默认车卡是 CoC 的角色卡：规则包有这些变量时才提供
+  const templatesFit = ['hp', 'san', 'skills'].every((id) => doc.vars.some((x) => x.id === id && x.scope === 'character'))
   const [seed, setSeed] = useState('')
   const [names, setNames] = useState<Record<string, string>>({})
   const toggle = (id: string, on: boolean) => setPicked(on ? [...picked, id].slice(-2) : picked.filter((x) => x !== id))
@@ -137,17 +139,18 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
             </span>
           </label>
         ))}
-        <span className="label">默认车卡</span>
-        {INVESTIGATOR_TEMPLATES.map((t) => {
+        {templatesFit && <span className="label">默认车卡</span>}
+        {(templatesFit ? INVESTIGATOR_TEMPLATES : []).map((t) => {
           const v = t.make(names[t.id])
+          const vals = v.values as { hp: number; san: number; mp: number; skills: Record<string, number> }
           const on = picked.includes(t.id)
-          const top = Object.entries(v.skills).sort((a, b) => b[1] - a[1]).slice(0, 4)
+          const top = Object.entries(vals.skills).sort((a, b) => b[1] - a[1]).slice(0, 4)
           return (
             <div key={t.id} className={`pick ${on ? 'on' : ''}`} data-testid={`tpl-${t.label}`}>
               <input type="checkbox" aria-label={t.label} checked={on} onChange={(e) => toggle(t.id, e.target.checked)} />
               <span style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
                 <strong style={{ fontWeight: 500 }}>
-                  {t.label} <span className="dim">· {v.occupation} · HP {v.hp} · SAN {v.san} · MP {v.mp}</span>
+                  {t.label} <span className="dim">· {v.occupation} · HP {vals.hp} · SAN {vals.san} · MP {vals.mp}</span>
                 </strong>
                 <span className="dim" style={{ fontSize: 12 }}>
                   {t.blurb} 擅长：{top.map(([k, n]) => `${k} ${n}`).join('、')}

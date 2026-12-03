@@ -519,7 +519,9 @@ describe('默认车卡', () => {
     const r = await req('POST', `/works/${work}/saves`, { investigators: ['tpl-investigator', 'tpl-talker'], names: { 'tpl-investigator': '阿兰' }, seed: 'tpl' })
     const p = (await req('GET', `/play/${r.json.id}`)).json
     expect(p.view.players.map((x: any) => x.name)).toEqual(['阿兰', '玛格丽特·温斯洛'])
-    expect(p.view.players[0]).toMatchObject({ hp: 11, san: 60 })
+    // 角色卡现在按规则包的变量生成（sheet），数值不变
+    const val = (id: string) => p.view.players[0].sheet.find((e: any) => e.id === id)?.value
+    expect({ hp: val('hp'), san: val('san') }).toEqual({ hp: 11, san: 60 })
     expect((await req('POST', `/works/${work}/saves`, { investigators: ['tpl-fighter'] })).status).toBe(200)
     const head = (await req('GET', `/works/${work}`)).json.work.head
     expect((await req('GET', `/works/${work}/versions/${head}`)).json.doc.investigators.some((v: any) => v.id.startsWith('tpl-'))).toBe(false)

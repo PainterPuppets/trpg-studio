@@ -1,2 +1,13 @@
-{ "name": "@trpg/runtime", "private": true, "type": "module", "exports": { ".": "./src/index.ts" },
-  "dependencies": { "@trpg/schema": "workspace:*", "zod": "^4.6.7" } }
+{
+  "name": "@trpg/runtime",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@trpg/schema": "workspace:*",
+    "quickjs-emscripten": "^0.32.0",
+    "zod": "^4.6.7"
+  }
+}

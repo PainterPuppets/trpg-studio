@@ -130,6 +130,14 @@ export function Play({ saveId }: { saveId: string }) {
   if (!p) return <div style={{ padding: 40 }} className="dim">加载中…</div>
   const v: View = p.view
   const me = v.players.find((x) => x.id === who) ?? v.players[0]
+  // 角色卡由规则包的变量决定：进度条、数字、表（技能）、标签（状态）
+  const card = me.sheet ?? []
+  const bars = card.filter((e) => e.display === 'bar')
+  const lists = card.filter((e) => e.display === 'list')
+  const headline = bars
+    .slice(0, 2)
+    .map((e) => `${e.name} ${String(e.value)}`)
+    .join(' · ')
   const scene = me.scene
   const turnsByIdx = new Map(p.turns.map((t) => [t.idx, t]))
   const lastIdx = p.turns.at(-1)?.idx ?? 0
@@ -281,25 +289,29 @@ export function Play({ saveId }: { saveId: string }) {
             <span style={{ fontFamily: 'var(--serif)', fontSize: 16, color: 'var(--cream)' }}>{me.name}</span>
             <span className="dim" style={{ fontSize: 12 }}>
               {me.occupation}
-              {me.age ? ` · ${me.age} 岁` : ''} · ${me.money}
+              {me.age ? ` · ${me.age} 岁` : ''}
             </span>
           </div>
         </div>
-        <div className="grid2 keep" style={{ gap: '10px 14px', fontSize: 12 }}>
-          <Stat label="HP" v={me.hp} max={me.hpMax} color="#b5483b" />
-          <Stat label="理智" v={me.san} max={me.sanStart} color="#4fb6a0" testId="san" />
-          <Stat label="MP" v={me.mp} max={me.mp} color="#6f86c9" />
-          <Stat label="幸运" v={me.luck} max={99} color="#c9a45c" />
-        </div>
-        {me.conditions.length > 0 && (
-          <div className="row">
-            {me.conditions.map((c) => (
-              <span key={c} className="chip red">
-                {c}
-              </span>
-            ))}
+        {card.some((e) => e.display === 'bar' || e.display === 'value') && (
+          <div className="grid2 keep" style={{ gap: '10px 14px', fontSize: 12 }} data-testid="sheet">
+            {[...bars, ...card.filter((e) => e.display === 'value')]
+              .map((e, i) => (
+                <Stat key={e.id} label={e.name} v={e.value} max={e.max} color={BAR_COLORS[i % BAR_COLORS.length]} testId={`var-${e.id}`} />
+              ))}
           </div>
         )}
+        {card
+          .filter((e) => e.display === 'tags' && Array.isArray(e.value) && e.value.length)
+          .map((e) => (
+            <div key={e.id} className="row" aria-label={e.name}>
+              {(e.value as string[]).map((c) => (
+                <span key={c} className="chip red">
+                  {c}
+                </span>
+              ))}
+            </div>
+          ))}
       </section>
       <section className="panel">
         <div className="tabs" role="tablist">
@@ -307,7 +319,7 @@ export function Play({ saveId }: { saveId: string }) {
             [
               ['inv', '背包'],
               ['quest', '任务'],
-              ['skill', '技能'],
+              ...(lists.length ? ([['skill', lists.length === 1 ? lists[0].name : lists.map((x) => x.name).join(' · ')]] as const) : []),
             ] as const
           ).map(([k, l]) => (
             <button key={k} role="tab" aria-selected={tab === k} type="button" onClick={() => setTab(k)}>
@@ -349,7 +361,7 @@ export function Play({ saveId }: { saveId: string }) {
         )}
         {tab === 'skill' && (
           <ul className="list">
-            {Object.entries({ ...me.stats, ...me.skills })
+            {Object.entries(Object.assign({}, ...lists.map((x) => x.value as Record<string, number>)) as Record<string, number>)
               .sort((a, b) => b[1] - a[1])
               .map(([k, val]) => (
                 <li key={k}>
@@ -648,9 +660,7 @@ export function Play({ saveId }: { saveId: string }) {
           </div>
           <button className="mchar" type="button" onClick={() => toggleSheet('right')} aria-label="调查员、背包、任务" aria-expanded={sheet === 'right'}>
             <span className="mchar-a">{me.name[0]}</span>
-            <span className="mono">
-              HP {me.hp} · SAN {me.san}
-            </span>
+            <span className="mono">{headline}</span>
           </button>
           <button className="iconbtn" type="button" onClick={() => toggleSheet('menu')} aria-label="更多" aria-expanded={sheet === 'menu'}>
             ⋯
@@ -751,8 +761,11 @@ export function Play({ saveId }: { saveId: string }) {
               «
             </button>
             <span className="railtxt">{me.name}</span>
-            <span className="railtxt mono">HP {me.hp}</span>
-            <span className="railtxt mono">SAN {me.san}</span>
+            {bars.slice(0, 2).map((e) => (
+              <span key={e.id} className="railtxt mono">
+                {e.name} {String(e.value)}
+              </span>
+            ))}
           </aside>
         ) : (
           <aside>{rightPanel}</aside>
@@ -823,6 +836,8 @@ function Chip({ e }: { e: PubEvent }) {
   if (e.type === 'damage') return <span className="chip red">受到 {String(e.amount)} 点伤害</span>
   if (e.type === 'reveal') return <span className="chip gold">发现出口 · {String(e.label)}</span>
   if (e.type === 'adjust') return <span className="chip">{String(e.summary)}</span>
+  if (e.type === 'var') return <span className="chip">{String(e.name)} → {Array.isArray(e.after) ? e.after.join('、') : typeof e.after === 'object' ? '已更新' : String(e.after)}</span>
+  if (e.type === 'chip') return <span className={`chip ${['red', 'teal', 'gold'].includes(String(e.tone)) ? String(e.tone) : ''}`}>{String(e.text)}</span>
   return null
 }
 
@@ -831,19 +846,24 @@ function RelBadge({ kp, npc, players }: { kp: KpPayload; npc: string; players: s
   return n ? <span className="chip teal" title="关系表里有记录">认识 · {n}</span> : null
 }
 
-function Stat({ label, v, max, color, testId }: { label: string; v: number; max: number; color: string; testId?: string }) {
+const BAR_COLORS = ['#b5483b', '#4fb6a0', '#6f86c9', '#c9a45c']
+/** 角色卡上的一项：有满格的画进度条，其余只写数 */
+function Stat({ label, v, max, color, testId }: { label: string; v: unknown; max?: number; color: string; testId?: string }) {
+  const n = typeof v === 'number' ? v : null
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }} data-testid={testId}>
       <span style={{ display: 'flex', justifyContent: 'space-between' }}>
         <span>{label}</span>
         <span className="mono">
-          {v}
-          {label === '幸运' ? '' : `/${max}`}
+          {typeof v === 'boolean' ? (v ? '是' : '否') : String(v ?? '')}
+          {max !== undefined ? `/${max}` : ''}
         </span>
       </span>
-      <div className="bar">
-        <div style={{ width: `${Math.max(0, Math.min(100, (v / Math.max(1, max)) * 100))}%`, background: color }} />
-      </div>
+      {n !== null && max !== undefined && (
+        <div className="bar">
+          <div style={{ width: `${Math.max(0, Math.min(100, (n / Math.max(1, max)) * 100))}%`, background: color }} />
+        </div>
+      )}
     </div>
   )
 }

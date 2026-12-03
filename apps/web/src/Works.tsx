@@ -232,12 +232,17 @@ function NewWork({ onClose }: { onClose: () => void }) {
   const [title, setTitle] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [rulesets, setRulesets] = useState<{ id: string; label: string; blurb: string }[]>([])
+  const [ruleset, setRuleset] = useState('coc7')
+  useEffect(() => {
+    get<{ id: string; label: string; blurb: string }[]>('/rulesets').then(setRulesets, () => {})
+  }, [])
 
   const create = async () => {
     setBusy(true)
     setErr(null)
     try {
-      const { id } = await post<{ id: string }>('/works', { starter, title: title.trim() || undefined })
+      const { id } = await post<{ id: string }>('/works', { starter, title: title.trim() || undefined, ...(starter === 'blank' ? { ruleset } : {}) })
       navigate(`/w/${id}`)
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e))
@@ -267,10 +272,25 @@ function NewWork({ onClose }: { onClose: () => void }) {
           ))}
         </div>
         {starter === 'blank' && (
-          <label className="field">
-            <span className="label">标题（可选）</span>
-            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="未命名剧本" maxLength={40} />
-          </label>
+          <>
+            <label className="field">
+              <span className="label">标题（可选）</span>
+              <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="未命名剧本" maxLength={40} />
+            </label>
+            {rulesets.length > 0 && (
+              <label className="field">
+                <span className="label">规则</span>
+                <select value={ruleset} onChange={(e) => setRuleset(e.target.value)} aria-label="规则">
+                  {rulesets.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.label} —— {r.blurb}
+                    </option>
+                  ))}
+                </select>
+                <span className="hint">规则包整份复制进剧本（「规则」一栏），之后可以随意改。</span>
+              </label>
+            )}
+          </>
         )}
         <p className="hint">想让 AI 起草？用剧本列表上方的输入框：写一句设想，或者直接拖进设定集。</p>
         {err && (

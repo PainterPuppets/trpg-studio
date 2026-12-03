@@ -1,8 +1,8 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
 import { type AgentHandlers, type AgentMessage, type ChatModel, chatModelFor, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
-import { type GameEvent, type GameState, initialState, playerView } from '@trpg/runtime'
+import { type GameEvent, type GameState, initialState, playerView, scriptIssues } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, INVESTIGATOR_TEMPLATES, isTemplateId, references, validate, type WorldDoc } from '@trpg/schema'
-import { STARTERS } from '@trpg/schema/seed'
+import { RULESETS, STARTERS } from '@trpg/schema/seed'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
 import { Hono } from 'hono'
@@ -14,6 +14,10 @@ import { ExtractError, extract, MAX_UPLOAD } from './extract'
 import { eventParts, legacyParts, type Part, type PlayMessage, replaceText, timelineParts } from './parts'
 
 type KpFactory = (get: () => GameState, player: string | null) => ChatModel
+
+/** 校验 + 规则包脚本的检查（语法错误、和引擎命令重名）：保存时就让作者看到，不等到试玩时才出错 */
+const issuesOf = (doc: WorldDoc) => [...validate(doc), ...scriptIssues(doc).map((x) => ({ level: x.level, ref: { kind: 'scripts' as const, id: x.id }, message: x.message }))]
+
 export interface AppOptions {
   db: Db
   /**
@@ -136,12 +140,13 @@ export function createApp(opts: AppOptions) {
 
   // ---------- 作品 ----------
   api.get('/works', (c) => c.json(db.listWorks()))
+  api.get('/rulesets', (c) => c.json(RULESETS.map(({ id, label, blurb }) => ({ id, label, blurb }))))
   // 新建作品：从示例模组或空白作品开始。「用一句话让 AI 起草」= 空白作品 + 一个会话，前端把设想发给创作助手（走同一条提案 → 草稿 → 合并的路）
   api.post('/works', async (c) => {
-    const body = z.object({ starter: z.enum(['demo', 'blank']).default('demo'), title: z.string().trim().max(40).optional() }).parse(await c.req.json().catch(() => ({})))
+    const body = z.object({ starter: z.enum(['demo', 'blank']).default('demo'), title: z.string().trim().max(40).optional(), ruleset: z.string().optional() }).parse(await c.req.json().catch(() => ({})))
     const st = STARTERS[body.starter]
     const title = body.title || undefined
-    if (body.starter === 'blank') return c.json({ id: db.createWork(STARTERS.blank.doc(title), '新建空白作品', STARTERS.blank.files(title)) })
+    if (body.starter === 'blank') return c.json({ id: db.createWork(STARTERS.blank.doc(title, body.ruleset), '新建空白作品', STARTERS.blank.files(title, body.ruleset)) })
     return c.json({ id: db.createWork(st.doc(), `从${st.label}创建`, st.files()) })
   })
   /**
@@ -207,7 +212,7 @@ export function createApp(opts: AppOptions) {
   })
   api.get('/works/:id/versions/:v', (c) => {
     const doc = db.versionDoc(c.req.param('id'), Number(c.req.param('v')))
-    return c.json({ doc, issues: validate(doc) })
+    return c.json({ doc, issues: issuesOf(doc) })
   })
   api.get('/works/:id/diff', (c) => {
     const id = c.req.param('id')
@@ -236,7 +241,7 @@ export function createApp(opts: AppOptions) {
     return {
       session: { ...meta, behind: w.head - s.base_version, dirty: !!s.draft && diffDocs(db.versionDoc(s.work_id, s.base_version), doc).length > 0 },
       doc,
-      issues: validate(doc),
+      issues: issuesOf(doc),
       draftDiff: diffDocs(db.versionDoc(s.work_id, s.base_version), doc),
       messages: db.messages(sid, thread),
       changesets: db.changesets(sid),
@@ -736,7 +741,7 @@ export function createApp(opts: AppOptions) {
 }
 
 // ---------- 导入的文件夹：只收文本文件，路径必须在模组内 ----------
-const TEXT_FILE = /\.(md|json|txt|ya?ml)$/i
+const TEXT_FILE = /\.(md|json|txt|ya?ml|js)$/i
 const MAX_FILES = 2000
 const MAX_BYTES = 8 * 1024 * 1024
 

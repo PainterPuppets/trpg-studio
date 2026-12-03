@@ -396,3 +396,6 @@ a.att-chip[href]:hover { border-color: var(--brass); }
 .toolpre.out { color: var(--dim); }
 .tooldetail > summary > span:first-child { width: 14px; display: inline-flex; justify-content: center; color: var(--teal); }
 .tooldetail.err > summary > span:first-child { color: var(--red); }
+
+/* 规则包脚本、JSON 字段 */
+textarea.code { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; line-height: 1.55; tab-size: 2; white-space: pre; }

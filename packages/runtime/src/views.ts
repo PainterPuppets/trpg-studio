@@ -1,7 +1,20 @@
 // 玩家视图：只含玩家可见文字。服务端只把这个发给试玩界面的玩家侧，KP 文字和关系表永远不在这里。
-import type { WorldDoc } from '@trpg/schema'
+// 角色卡按规则包的变量声明生成：只有 visibility 是 player 的变量才在这里。
+import type { VarDef, WorldDoc } from '@trpg/schema'
 
-import { clockLabel, exitOpen, type GameState } from './state'
+import { clockLabel, exitOpen, type GameState, type VarValue, type Vars } from './state'
+import { migrateState } from './vars'
+
+export interface SheetEntry {
+  id: string
+  name: string
+  type: VarDef['type']
+  /** bar 进度条 · value 数字 · list 表 · tags 标签 */
+  display: 'bar' | 'value' | 'list' | 'tags'
+  value: VarValue
+  /** 进度条的满格 */
+  max?: number
+}
 
 export interface PlayerView {
   title: string
@@ -9,21 +22,13 @@ export interface PlayerView {
   premise: string
   clock: string
   ended: GameState['ended']
+  ruleset: string
   players: {
     id: string
     name: string
     occupation: string
     age?: number
-    hp: number
-    hpMax: number
-    san: number
-    sanStart: number
-    mp: number
-    luck: number
-    money: number
-    conditions: string[]
-    stats: Record<string, number>
-    skills: Record<string, number>
+    sheet: SheetEntry[]
     inventory: { id: string; name: string; public: string }[]
     scene: {
       id: string
@@ -37,13 +42,28 @@ export interface PlayerView {
   quests: { id: string; name: string; public: string; status: string; steps: string[]; done: number; hiddenSteps: number }[]
 }
 
-export function playerView(doc: WorldDoc, s: GameState): PlayerView {
+const DEFAULT_DISPLAY: Record<VarDef['type'], SheetEntry['display']> = { number: 'value', boolean: 'value', text: 'value', numbers: 'list', tags: 'tags' }
+
+export function sheetOf(doc: WorldDoc, vars: Vars): SheetEntry[] {
+  return doc.vars
+    .filter((d) => d.scope === 'character' && d.visibility === 'player' && d.display !== 'hidden')
+    .map((d): SheetEntry => {
+      const display = (d.display ?? DEFAULT_DISPLAY[d.type]) as SheetEntry['display']
+      const mx = d.barMax ?? d.maxVar ?? d.max
+      const max = typeof mx === 'number' ? mx : typeof mx === 'string' && typeof vars[mx] === 'number' ? (vars[mx] as number) : undefined
+      return { id: d.id, name: d.name, type: d.type, display, value: vars[d.id], ...(display === 'bar' ? { max } : {}) }
+    })
+}
+
+export function playerView(doc: WorldDoc, state: GameState): PlayerView {
+  const s = migrateState(doc, state)
   return {
     title: doc.meta.title,
     subtitle: doc.meta.subtitle,
     premise: doc.meta.premise,
     clock: clockLabel(s),
     ended: s.ended,
+    ruleset: doc.meta.ruleset ?? '',
     players: s.players.map((p) => {
       const inv = doc.investigators.find((v) => v.id === p.investigatorId)
       const l = doc.locations.find((x) => x.id === p.location)
@@ -52,16 +72,7 @@ export function playerView(doc: WorldDoc, s: GameState): PlayerView {
         name: p.name,
         occupation: inv?.occupation ?? '',
         age: inv?.age,
-        hp: p.hp,
-        hpMax: p.hpMax,
-        san: p.san,
-        sanStart: p.sanStart,
-        mp: p.mp,
-        luck: p.stats['幸运'] ?? 0,
-        money: p.money,
-        conditions: p.conditions,
-        stats: p.stats,
-        skills: p.skills,
+        sheet: sheetOf(doc, p.vars),
         inventory: doc.items.filter((it) => s.items[it.id]?.kind === 'player' && (s.items[it.id] as { id: string }).id === p.id).map((it) => ({ id: it.id, name: it.name, public: it.public })),
         scene: {
           id: p.location,

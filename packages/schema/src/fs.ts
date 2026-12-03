@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import type { FileTree } from './files'
 
-const TEXT = /\.(md|json|txt|ya?ml)$/i
+const TEXT = /\.(md|json|txt|ya?ml|js)$/i
 
 export function readTree(dir: string): FileTree {
   const out: FileTree = {}

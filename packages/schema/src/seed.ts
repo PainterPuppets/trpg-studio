@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import { type FileTree, parseModule, serializeModule } from './files'
 import { readTree } from './fs'
+import { DEFAULT_RULESET, type Ruleset, RULESETS } from './rulesets'
 import { INVESTIGATOR_TEMPLATES } from './templates'
 import type { WorldDoc } from './world'
 
@@ -21,22 +22,35 @@ const demo = load(DEMO_DIR)
 export const DEMO_SEED: WorldDoc = demo.doc
 export const demoFiles = (): FileTree => ({ ...demo.files })
 
-/** 空白作品：一个起始地点 + 一名默认调查员，刚好能通过校验、能开局试玩 */
-export function blankDoc(title = '未命名作品'): WorldDoc {
+const rulesetOf = (id?: string): Ruleset => RULESETS.find((r) => r.id === id) ?? DEFAULT_RULESET
+
+/** 空白作品：一个起始地点 + 一名默认调查员，刚好能通过校验、能开局试玩。规则包整份复制进来 */
+export function blankDoc(title = '未命名作品', ruleset?: string): WorldDoc {
+  const rs = rulesetOf(ruleset)
+  return { ...bare(title, rs.id === 'coc7'), meta: { ...bare(title, true).meta, ruleset: rs.part.ruleset, rules: rs.part.rules }, vars: structuredClone(rs.part.vars), scripts: structuredClone(rs.part.scripts) }
+}
+function bare(title: string, investigator: boolean): WorldDoc {
   return {
-    meta: { title, subtitle: '', premise: '', kp: '', opening: '（这是第一段叙述。在「模组总览 → 开场」里改写它。）', startLocation: 'start', startDay: 1, startHour: 9 },
+    meta: { title, subtitle: '', premise: '', kp: '', opening: '（这是第一段叙述。在「模组总览 → 开场」里改写它。）', startLocation: 'start', startDay: 1, startHour: 9, rules: '' },
     locations: [{ id: 'start', name: '起点', public: '（玩家在这里看到的场景。在地点「起点」里改写它。）', kp: '', exits: [] }],
     npcs: [],
     items: [],
     quests: [],
     lore: [],
-    investigators: [{ ...INVESTIGATOR_TEMPLATES[0].make(), id: 'investigator' }],
+    investigators: investigator ? [{ ...INVESTIGATOR_TEMPLATES[0].make(), id: 'investigator' }] : [{ id: 'investigator', name: '主角', occupation: '', public: '', values: {}, items: [] }],
+    vars: [],
+    scripts: [],
   }
 }
-export const blankFiles = (title?: string): FileTree => serializeModule(blankDoc(title))
+/** 规则包的文件原样复制（保留作者能读的排版和注释），其余由序列化生成 */
+export const blankFiles = (title?: string, ruleset?: string): FileTree => {
+  const rs = rulesetOf(ruleset)
+  return Object.fromEntries(Object.entries({ ...serializeModule(bare(title ?? '未命名作品', rs.id === 'coc7')), ...rs.files }).sort(([a], [b]) => a.localeCompare(b)))
+}
 
 export const STARTERS = {
   demo: { label: '示例模组「渡口夜灯」', doc: () => DEMO_SEED, files: demoFiles },
   blank: { label: '空白作品', doc: blankDoc, files: blankFiles },
 } as const
 export type StarterId = keyof typeof STARTERS
+export { DEFAULT_RULESET, ensureRules, type Ruleset, RULESETS, withRuleset } from './rulesets'

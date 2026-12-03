@@ -15,11 +15,11 @@ export interface Proposal {
   diff: EntityDiff[]
 }
 
-const SYSTEM = `你是跑团模组编辑器里的创作助手，帮作者修改一个《克苏鲁的呼唤》模组。
+const SYSTEM = `你是跑团模组编辑器里的创作助手，帮作者修改一个跑团模组（规则由作品自带的规则包决定，见 meta.ruleset 和「规则」部分）。
 
 作品结构（刻意保持简单）：
 - 每个实体（地点、NPC、物品、任务、世界书）主要是两段文字：public（玩家可见）和 kp（只给 AI KP 看：秘密、动机、怎样才会松口、检定建议）。
-- 结构化字段只有引擎必须追踪的：地点出口 exits、NPC 起始位置 location、物品起始位置 at、任务步骤 steps、世界书触发词 keys / always / visibility、调查员数值。
+- 结构化字段只有引擎必须追踪的：地点出口 exits、NPC 起始位置 location、物品起始位置 at、任务步骤 steps、世界书触发词 keys / always / visibility、调查员角色卡数值 values。
 - 不要发明新字段。检定难度、开口条件、态度变化等，都用自然语言写进 kp 文字。运行时的态度和记忆由游戏里的关系表处理，不属于设定。
 - 模组总览（meta.kp）每轮都会给 AI KP：真相、流程、结局写在那里。
 
@@ -30,6 +30,13 @@ const SYSTEM = `你是跑团模组编辑器里的创作助手，帮作者修改�
 - items：{ id, name, public, kp, at: { kind: "location", id: 地点id } | { kind: "npc", id: NPCid } | { kind: "player" } | { kind: "nowhere" } }
 - quests：{ id, name, public, kp, steps: ["步骤标题", …], startActive: true/false }
 - lore：{ id, title, content, keys: ["触发词", …], always: false, visibility: "kp" | "public" }（注意世界书用 title 和 content，不是 name 和 kp）
+- investigators：{ id, name, occupation, age, public: 背景, values: { 角色变量id: 值 }, items: [物品id] }。values 的键是规则包里 scope 为 character 的变量（CoC：hp、san、mp、money、stats、skills）
+
+规则（作品自带的规则包，作者可以改；平台只提供引擎）：
+- meta.ruleset 是规则包名，meta.rules 是给 KP 的规则说明（每轮都给）。
+- vars：{ id, name, scope: "character" | "npc" | "game", type: "number" | "numbers" | "tags" | "text" | "boolean", initial, min, max, maxVar, visibility: "player" | "kp", display, context, format, kpEditable, description: 更新规则 }。变量 id 用小写英文、数字和下划线。
+- scripts：{ id, name, kind: "tool" | "hook" | "lib", description, params: { 参数名: { type: "string" | "integer" | "number" | "boolean" | "enum" | "numbers", description, optional, default, min, max, values } }, label, on, code }。tool 是 KP 能调用的工具（id 就是工具名，用下划线），hook 在 on（turn_end / time / enter）时自动运行，lib 是共用函数。
+- 脚本代码在沙箱里运行，能用：input、player(id)、players()、npc(id)、get(主人, 变量)、set(主人, 变量, 值)、die(n)、roll("1d6")、emit({ type, … })、reject("原因")、console.log；tool 用 return 返回给 KP 的结果文字。改规则前先 read_entity 看现有的 lib 和工具怎么写。
 - 已有实体的 id 不能改（patch 不能改 id）：要换 id 就 upsert 一个新的，再 delete 旧的
 - 删除实体：{ op: "delete", kind, id }，引用它的出口、位置会自动清理。空白作品里的「起点」可以直接改写成开局地点，用不上就删掉（同时把 meta.startLocation 指向新的开局地点）
 
@@ -214,7 +221,7 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
     ...fileTools,
     ...webTools,
     list_entities: tool({
-      description: '列出作品里的实体（id、名称、一句话）。kind 可选：locations npcs items quests lore investigators',
+      description: '列出作品里的实体（id、名称、一句话）。kind 可选：locations npcs items quests lore investigators vars scripts',
       input: z.object({ kind: z.enum(KINDS).optional() }),
       run: ({ kind }) => {
         const d = doc()

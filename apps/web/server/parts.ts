@@ -8,9 +8,10 @@ import type { Part, PlayMessage, PubEvent } from '../src/play-types'
 export type { Part, PlayMessage }
 
 const ROLL = new Set(['check', 'opposed', 'sanity'])
-const CHIP = new Set(['item', 'quest', 'time', 'damage', 'adjust', 'move', 'reveal'])
+const CHIP = new Set(['item', 'quest', 'time', 'damage', 'adjust', 'move', 'reveal', 'var', 'chip'])
 
-/** 玩家能看到的事件（关系表、备忘、被拒绝的命令、NPC 的幕后动作都不给；reason 和 NPC 技能值去掉） */
+/** 玩家能看到的事件（关系表、备忘、被拒绝的命令、NPC 的幕后动作都不给；reason 和 NPC 技能值去掉）。
+ * 规则包脚本发的事件默认不给，除非是认得的格式（检定卡、伤害、调整）或 chip；变量变化只给玩家看得到的调查员变量 */
 export function publicEvent(doc: WorldDoc, e: GameEvent, s: GameState): PubEvent | null {
   if (!ROLL.has(e.type) && !CHIP.has(e.type)) return null
   if (e.type === 'item' && !s.players.some((p) => p.name === e.to)) return null
@@ -21,6 +22,12 @@ export function publicEvent(doc: WorldDoc, e: GameEvent, s: GameState): PubEvent
     return { type: 'move', who: p.name, to: doc.locations.find((l) => l.id === e.to)?.name ?? e.to }
   }
   if (e.type === 'reveal') return { type: 'reveal', label: e.label }
+  if (e.type === 'var') {
+    const def = doc.vars.find((v) => v.id === e.var && v.scope === 'character')
+    if (!def || def.visibility !== 'player' || !s.players.some((p) => p.id === e.owner)) return null
+    return { type: 'var', name: e.name, after: e.after }
+  }
+  if (e.type === 'chip') return { type: 'chip', text: String(e.text ?? ''), ...(e.tone ? { tone: e.tone } : {}) }
   const { reason: _r, ...rest } = e as GameEvent & { reason?: string }
   if (e.type === 'opposed') {
     const { npcValue: _v, ...r2 } = rest as Extract<GameEvent, { type: 'opposed' }>
