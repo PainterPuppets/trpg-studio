@@ -700,7 +700,7 @@ export function Play({ saveId }: { saveId: string }) {
   return (
     <div className="play-page">
       <Header
-        title={`${v.title} · ${v.subtitle}`}
+        title={v.subtitle ? `${v.title} · ${v.subtitle}` : v.title}
         center={
           <nav aria-label="当前位置" className="row dim" style={{ fontSize: 13 }}>
             <strong style={{ color: 'var(--gold)', fontWeight: 600 }}>{scene.name}</strong>

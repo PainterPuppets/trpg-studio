@@ -59,6 +59,7 @@ export class AiSdkModel implements ChatModel {
     })
     if (res.finishReason === 'content-filter') return { text: '（模型拒绝了这个请求）', toolCalls: [] }
     const toolCalls = res.toolCalls.map((c) => ({ id: c.toolCallId, name: c.toolName, input: c.input }))
+    truncated(res.finishReason, toolCalls.length, this.opts.maxOutputTokens)
     const raw = res.responseMessages.find((m) => m.role === 'assistant')
     return { text: res.text, toolCalls, raw }
   }
@@ -87,7 +88,13 @@ export class AiSdkModel implements ChatModel {
     signal?.throwIfAborted()
     if ((await res.finishReason) === 'content-filter') return { text: '（模型拒绝了这个请求）', toolCalls: [] }
     const toolCalls = (await res.toolCalls).map((c) => ({ id: c.toolCallId, name: c.toolName, input: c.input }))
+    truncated(await res.finishReason, toolCalls.length, this.opts.maxOutputTokens)
     const raw = (await res.responseMessages).find((m) => m.role === 'assistant')
     return { text: await res.text, toolCalls, raw }
   }
+}
+
+/** 输出被长度上限截断、又没有完整的工具调用：半截的工具调用会被丢掉，不报错的话用户只会看到「没有回复」 */
+function truncated(reason: string, calls: number, max?: number) {
+  if (reason === 'length' && calls === 0) throw new Error(`输出超过长度上限${max ? `（${max} tokens）` : ''}被截断，工具调用没有生成完。可以把要求拆小一点再试`)
 }

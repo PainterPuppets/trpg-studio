@@ -24,8 +24,8 @@ export const demoFiles = (): FileTree => ({ ...demo.files })
 /** 空白作品：一个起始地点 + 一名默认调查员，刚好能通过校验、能开局试玩 */
 export function blankDoc(title = '未命名作品'): WorldDoc {
   return {
-    meta: { title, subtitle: '', premise: '', kp: '', opening: '', startLocation: 'start', startDay: 1, startHour: 9 },
-    locations: [{ id: 'start', name: '起点', public: '', kp: '', exits: [] }],
+    meta: { title, subtitle: '', premise: '', kp: '', opening: '（这是第一段叙述。在「模组总览 → 开场」里改写它。）', startLocation: 'start', startDay: 1, startHour: 9 },
+    locations: [{ id: 'start', name: '起点', public: '（玩家在这里看到的场景。在地点「起点」里改写它。）', kp: '', exits: [] }],
     npcs: [],
     items: [],
     quests: [],

@@ -250,11 +250,17 @@ export class MockKp implements ChatModel {
       const far = ['reed-marsh', 'river-shrine'].includes(exit.to) || ['reed-marsh', 'river-shrine'].includes(here.id)
       return [
         () => ({ calls: [['move_player', { to: exit.to, reason: '玩家前往' }], ['advance_time', { minutes: far ? 20 : 5, reason: '路上' }]] }),
-        () => {
-          const npcs = doc.npcs.filter((n) => this.get().npcs[n.id]?.location === exit.to)
-          return { calls: [sugg([...npcs.slice(0, 2).map((n) => `和${n.name}搭话`), ...(LOCAL_ACTIONS[exit.to] ?? []), ...nav(exit.to)])] }
+        ({ last }) => {
+          // 被引擎拒绝（例如还没发现的后窗）：留在原地
+          const at = this.get().players.find((x) => x.id === p.id)!.location
+          if (!ok(last, 'move_player')) return { calls: [sugg(nav())] }
+          const npcs = doc.npcs.filter((n) => this.get().npcs[n.id]?.location === at)
+          return { calls: [sugg([...npcs.slice(0, 2).map((n) => `和${n.name}搭话`), ...(LOCAL_ACTIONS[at] ?? []), ...nav(at)])] }
         },
-        () => ({ text: this.describe(this.get(), p, exit.to) }),
+        () => {
+          const at = this.get().players.find((x) => x.id === p.id)!.location
+          return { text: at === exit.to ? this.describe(this.get(), p, exit.to) : `你看了看${exit.label || '那边'}——现在还过不去。` }
+        },
       ]
     }
 

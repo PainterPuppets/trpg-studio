@@ -78,7 +78,7 @@ function NewWork({ onClose }: { onClose: () => void }) {
   }
 
   const options: { id: Starter; label: string; hint: string }[] = [
-    { id: 'demo', label: '示例模组「渡口夜灯」', hint: '原创的入门模组：7 个地点、6 个 NPC、两条任务，mock 模式下有完整的演示路径。' },
+    { id: 'demo', label: '示例模组「渡口夜灯」', hint: '原创的入门模组：7 个地点、5 个 NPC、两条任务，mock 模式下有完整的演示路径。' },
     { id: 'blank', label: '空白作品', hint: '只有一个起始地点和一名默认调查员，从头自己写。' },
     { id: 'ai', label: '用一句话让 AI 起草', hint: '新建空白作品，把你的设想交给创作助手。它的提案进入会话草稿，你审阅、试玩草稿，满意了再合并到主线。' },
   ]

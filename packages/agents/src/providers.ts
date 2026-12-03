@@ -85,7 +85,8 @@ function modelOptions(p: ProviderConfig, modelId: string): ConstructorParameters
   if (p.type === 'anthropic') {
     // Anthropic 必须给 max_tokens；新模型开自适应思考
     const adaptive = /claude-(opus|sonnet|fable)-([5-9]|4-[6-9])/.test(modelId)
-    return { maxOutputTokens: 16000, providerOptions: adaptive ? { anthropic: { thinking: { type: 'adaptive' }, effort: 'medium' } } : undefined }
+    // 上限给足：从零起草时一次提案就是整个模组（几千字的 JSON），加上思考很容易超过 16k
+    return { maxOutputTokens: 32000, providerOptions: adaptive ? { anthropic: { thinking: { type: 'adaptive' }, effort: 'medium' } } : undefined }
   }
   if (p.type === 'openai') return { providerOptions: { openai: { strictJsonSchema: false } } }
   return {}

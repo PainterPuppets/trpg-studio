@@ -50,6 +50,23 @@ describe('AI SDK 适配', () => {
     expect(second).toContain('error-text')
   })
 
+  it('输出被长度上限截断、工具调用没生成完时报错，而不是静默返回空回复', async () => {
+    const model = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'stream-start' as const, warnings: [] },
+            { type: 'tool-input-start' as const, id: 't1', toolName: 'propose_changes' },
+            { type: 'tool-input-delta' as const, id: 't1', delta: '{"summary":"起草","changes":[{"op":"meta","fie' },
+            { type: 'finish' as const, finishReason: { unified: 'length' as const, raw: undefined }, usage },
+          ] as never[],
+        }),
+      }),
+    })
+    const m = new AiSdkModel(model, 'mock:x', { maxOutputTokens: 100 })
+    await expect(m.stream('sys', [{ role: 'user', text: 'hi' }], {}, () => {})).rejects.toThrow(/长度上限（100 tokens）/)
+  })
+
   it('未知服务商给出可读的错误', () => {
     expect(() => chatModelFor('nope:x', [])).toThrow(/找不到模型/)
   })

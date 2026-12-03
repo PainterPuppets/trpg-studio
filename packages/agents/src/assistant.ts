@@ -27,6 +27,8 @@ const SYSTEM = `你是跑团模组编辑器里的创作助手，帮作者修改�
 从零起草（作者消息以「（从零起草）」开头，作品是空白的，只有一个「起点」地点和一名默认调查员）：
 - 按作者的一句话设想，一次提出一份能直接开玩的骨架：meta（title、subtitle、premise、opening、kp，kp 里写清真相、流程和至少两种结局，startLocation 指向开局地点）；4–6 个地点，出口要双向连通；3–5 个 NPC（每人写清 public 和 kp：秘密、怎样才会松口）；1–2 个任务（3 个步骤）；2–3 条世界书（至少一条 always 的时代背景）。
 - 「起点」可以用 patch 改名改写成开局地点，不必删除。调查员保留默认的那一个。
+- 全部内容放进**一次** propose_changes（还没接受的提案不会进草稿，分几次提的话，后面的提案引用不到前面新建的地点）。所以要写得紧凑：每段 public 一两句，每段 kp 两三句，meta.kp 不超过四百字。作者之后会让你逐个扩写。
+- 不要先读其他实体，作品是空的；直接提案。
 - 先提案，再用三五句话说明这个模组怎么玩、作者接下来最值得补什么。`
 
 export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => string): ToolSet {

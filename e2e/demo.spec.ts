@@ -311,7 +311,12 @@ test('新建作品：空白作品能开局；一句话让 AI 起草 → 审阅�
   await dlg.getByRole('radio', { name: '空白作品' }).check()
   await dlg.getByLabel('标题（可选）').fill('我的空白模组')
   await dlg.getByRole('button', { name: '新建', exact: true }).click()
-  await expect(page.getByRole('button', { name: '起点', exact: true })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: '实体' }).getByRole('button', { name: '起点' })).toBeVisible()
+  // 空白作品也能直接开局试玩
+  await page.getByRole('button', { name: /▶ 试玩/ }).click()
+  await page.getByRole('button', { name: '开始' }).click()
+  await expect(page.getByTestId('scene-name')).toHaveText('起点')
+  await page.screenshot({ path: 'test-results/blank-play.png' })
   await page.goto('/')
   await expect(page.getByRole('link', { name: /^我的空白模组/ })).toBeVisible()
 
