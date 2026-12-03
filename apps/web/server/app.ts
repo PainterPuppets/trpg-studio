@@ -567,7 +567,7 @@ export function createApp(opts: AppOptions) {
       state: base,
       player,
       input,
-      history: history.map((t) => ({ player: t.player, input: t.input, narration: t.narration })),
+      history: history.map((t) => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls })),
       model,
       on,
       signal,

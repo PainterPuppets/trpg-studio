@@ -11,7 +11,12 @@ export interface TurnRecord {
   player: string | null
   input: string
   narration: string
+  /** 这回合引擎实际执行过的工具调用。回放进历史，KP 才知道之前真的掷过骰、移动过 */
+  calls?: { name: string; input: unknown; result: string; isError: boolean }[]
 }
+/** 只读的查看不回放（结果可能已经过时，也占地方） */
+const REPLAY_SKIP = new Set(['inspect'])
+const REPLAY_MAX = 300
 
 /** 一回合里按发生顺序排列的叙述片段和事件（服务端据此生成玩家看到的消息分片） */
 export type TimelineItem = { kind: 'text'; text: string } | { kind: 'event'; event: GameEvent }
@@ -47,6 +52,7 @@ const SYSTEM = `你是《克苏鲁的呼唤》的守秘人（KP），用中文�
 规则：
 - 世界状态由引擎掌握。任何改变（移动、物品、检定、理智、伤害、时间、任务、NPC 态度）都必须调用工具；不要只在叙述里假装发生了。
 - 不要自己编骰子结果。需要检定时调用 roll_check / opposed_check / sanity_check，拿到结果后再叙述。
+- 历史里之前回合的工具调用和结果，都是引擎真实执行过的记录（骰子是引擎掷的）。以它们为准，不要否认或推翻已经发生的检定。
 - 工具被拒绝说明那件事在这个世界里不成立（例如物品不在场），请据此改写叙述，不要硬来。
 - 「仅 KP」的内容是秘密：只有在调查员通过行动发现时才透露，并且用叙述呈现，不要照抄。
 - NPC 对调查员的态度和记忆写进关系表（relation）。见面时先看关系表：有记录就要体现出「认得你」。多名调查员时分别记。
@@ -136,10 +142,17 @@ export async function runKpTurn(opts: {
   const context = buildKpContext(doc, cur, recent)
   const who = opts.player ? cur.players.find((p) => p.id === opts.player) : undefined
   const history: AgentMessage[] = []
-  for (const h of opts.history.slice(-8)) {
+  opts.history.slice(-8).forEach((h, t) => {
     history.push({ role: 'user', text: h.input || '（开场）' })
+    // 回放这回合的工具调用：之前只回放叙述，模型看不到自己掷过骰，会以为「没有真正掷骰」
+    const calls = (h.calls ?? []).filter((c) => !REPLAY_SKIP.has(c.name))
+    if (calls.length) {
+      const ids = calls.map((_, i) => `past_${t}_${i}`)
+      history.push({ role: 'assistant', text: '', toolCalls: calls.map((c, i) => ({ id: ids[i], name: c.name, input: c.input })) })
+      history.push({ role: 'tool', results: calls.map((c, i) => ({ id: ids[i], name: c.name, content: c.result.length > REPLAY_MAX ? `${c.result.slice(0, REPLAY_MAX)}…` : c.result, isError: c.isError })) })
+    }
     history.push({ role: 'assistant', text: h.narration, toolCalls: [] })
-  }
+  })
   history.push({ role: 'user', text: who ? `[${who.id} ${who.name}] ${opts.input}` : opts.input })
   const model = typeof opts.model === 'function' ? opts.model(() => cur, opts.player) : opts.model
   const trace = await runAgent({

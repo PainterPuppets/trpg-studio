@@ -117,6 +117,37 @@ describe('真实模型形态', () => {
   })
 })
 
+describe('历史回放', () => {
+  it('之前回合的工具调用（掷骰等）连同结果回放给 KP；只读的 inspect 不回放', async () => {
+    let seen: AgentMessage[] = []
+    const stub: ChatModel = {
+      name: 'stub',
+      async next(_s, h): Promise<ModelTurn> {
+        seen = h
+        return { text: '好。', toolCalls: [] }
+      },
+    }
+    const history: TurnRecord[] = [
+      { player: null, input: '', narration: doc.meta.opening },
+      {
+        player: 'p1',
+        input: '看看窗边的痕迹',
+        narration: '你没看出什么。（检定失败）',
+        calls: [
+          { name: 'inspect', input: { id: 'han-room' }, result: '{…}', isError: false },
+          { name: 'roll_check', input: { skill: '侦查' }, result: '林知远 侦查（60）常规难度：掷出 93，目标 ≤60，失败', isError: false },
+        ],
+      },
+    ]
+    await runKpTurn({ doc, state: initialState(doc, ['lin-zhiyuan'], 's'), player: 'p1', input: '刚才那次算不算？', history, model: stub })
+    const i = seen.findIndex((m) => m.role === 'user' && m.text === '看看窗边的痕迹')
+    expect(seen[i + 1]).toMatchObject({ role: 'assistant', toolCalls: [{ name: 'roll_check' }] })
+    expect(seen[i + 2]).toMatchObject({ role: 'tool', results: [{ name: 'roll_check', content: expect.stringContaining('掷出 93') }] })
+    expect(seen[i + 3]).toMatchObject({ role: 'assistant', text: '你没看出什么。（检定失败）' })
+    expect(JSON.stringify(seen)).not.toContain('"inspect"')
+  })
+})
+
 describe('流式回合', () => {
   it('文字片段、工具提示、事件按发生顺序回调，并整理成时间线', async () => {
     let n = 0
