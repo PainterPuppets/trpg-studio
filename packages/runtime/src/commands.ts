@@ -12,24 +12,24 @@ import { coerce, defOf, migrateState, ownerOf, writeVar } from './vars'
 export { Rejected } from './errors'
 export { ScriptError } from './sandbox'
 
-const player = z.string().optional().describe('调查员 id（p1、p2…）。只有一名调查员时可省略')
-const reason = z.string().describe('为什么要这样做（一句话，只显示在 KP 记录里，玩家看不到）')
+const player = z.string().optional().describe('玩家角色 id（p1、p2…）。只有一名玩家角色时可省略')
+const reason = z.string().describe('为什么要这样做（一句话，只显示在 主持人记录里，玩家看不到）')
 
 export const COMMANDS = {
   move_player: {
-    description: '把调查员移动到相邻地点（必须是当前地点的出口）。剧情需要瞬移时（昏迷后醒在别处）设 force=true。',
+    description: '把玩家角色移动到相邻地点（必须是当前地点的出口）。剧情需要瞬移时（昏迷后醒在别处）设 force=true。',
     input: z.object({ player, to: z.string().describe('地点 id'), force: z.boolean().default(false), reason }),
   },
   reveal_exit: {
-    description: '揭示一个隐藏出口（例如调查员发现窗锁松动、找到暗门）。揭示之前玩家看不到它，也不能走。只在调查员确实发现了它时调用。',
-    input: z.object({ to: z.string().describe('出口通往的地点 id'), from: z.string().optional().describe('出口所在地点 id，默认是调查员当前所在地点'), player, reason }),
+    description: '揭示一个隐藏出口（例如玩家角色发现窗锁松动、找到暗门）。揭示之前玩家看不到它，也不能走。只在玩家角色确实发现了它时调用。',
+    input: z.object({ to: z.string().describe('出口通往的地点 id'), from: z.string().optional().describe('出口所在地点 id，默认是玩家角色当前所在地点'), player, reason }),
   },
   set_npc: {
     description: '改变 NPC 的位置或状态。location=null 表示离场。',
     input: z.object({ npc: z.string(), location: z.string().nullable().optional(), status: z.string().optional().describe('玩家能看到的一句话状态，例如「昏迷」「正在除草」；不要写秘密。空串表示正常'), reason }),
   },
   give_item: {
-    description: '转移物品。给调查员时物品必须在场（在同一地点、或在场 NPC 身上、或在调查员身上）。to 可以是调查员 id、NPC id、地点 id 或 nowhere。',
+    description: '转移物品。给玩家角色时物品必须在场（在同一地点、或在场 NPC 身上、或在玩家角色身上）。to 可以是玩家角色 id、NPC id、地点 id 或 nowhere。',
     input: z.object({ item: z.string(), to: z.string(), reason }),
   },
   update_quest: {
@@ -37,11 +37,11 @@ export const COMMANDS = {
     input: z.object({ quest: z.string(), status: z.enum(['active', 'done', 'failed']).optional(), done: z.number().int().min(0).optional(), reason }),
   },
   relation: {
-    description: '关系表：记下某个 NPC 对某个调查员的态度或记忆（一句话），下次见面要体现。add 新增、update 改写（需 id）、remove 删除（需 id）。',
+    description: '关系表：记下某个 NPC 对某个玩家角色的态度或记忆（一句话），下次见面要体现。add 新增、update 改写（需 id）、remove 删除（需 id）。',
     input: z.object({ op: z.enum(['add', 'update', 'remove']), npc: z.string(), player, id: z.string().optional(), note: z.string().optional() }),
   },
   note: {
-    description: 'KP 备忘：记下世界里发生的、之后需要记住的事（例如「老韩屋子的后窗已被钉死」）。add 或 remove（需 id）。',
+    description: '主持人备忘：记下世界里发生的、之后需要记住的事（例如「老韩屋子的后窗已被钉死」）。add 或 remove（需 id）。',
     input: z.object({ op: z.enum(['add', 'remove']), id: z.string().optional(), text: z.string().optional() }),
   },
   advance_time: {
@@ -49,13 +49,13 @@ export const COMMANDS = {
     input: z.object({ minutes: z.number().int().min(1).max(60 * 24 * 7).optional(), toHour: z.number().min(0).max(23.99).optional(), reason }),
   },
   end_game: {
-    description: '模组结束：给出结局标题和尾声。',
+    description: '剧本结束：给出结局标题和尾声。',
     input: z.object({ title: z.string(), epilogue: z.string() }),
   },
   set_var: {
-    description: '改一个变量（只能改规则里标明「KP 可以直接改」的变量）。',
+    description: '改一个变量（只能改规则里标明「主持人可以直接改」的变量）。',
     input: z.object({
-      owner: z.string().optional().describe('调查员 id（p1…）、NPC id，或 game（整局变量）。只有一名调查员时改角色变量可省略'),
+      owner: z.string().optional().describe('玩家角色 id（p1…）、NPC id，或 game（整局变量）。只有一名玩家角色时改角色变量可省略'),
       var: z.string().describe('变量 id'),
       value: z.unknown().describe('新的值（数字、true/false、文字、{"名字": 数字} 或 ["标签"]），类型要和变量一致'),
       reason,
@@ -147,7 +147,7 @@ export function toolsFor(doc: WorldDoc): ToolDef[] {
     .filter((n) => n !== 'set_var' || editable.length)
     .map((n): ToolDef => ({
       name: n,
-      description: n === 'set_var' ? `${COMMANDS[n].description}可以改的：${editable.map((v) => `${v.id}（${v.name}，${v.scope === 'game' ? '整局' : v.scope === 'npc' ? '每个 NPC' : '每个调查员'}）`).join('、')}` : COMMANDS[n].description,
+      description: n === 'set_var' ? `${COMMANDS[n].description}可以改的：${editable.map((v) => `${v.id}（${v.name}，${v.scope === 'game' ? '整局' : v.scope === 'npc' ? '每个 NPC' : '每个玩家角色'}）`).join('、')}` : COMMANDS[n].description,
       input: COMMANDS[n].input as z.ZodType,
       label: LABEL[n],
       source: 'engine',
@@ -190,7 +190,7 @@ export function execute(doc: WorldDoc, state: GameState, name: string, rawInput:
     const out = runScript(doc, s, dice, events, t, parsed.data)
     result = typeof out === 'string' ? out : JSON.stringify(out ?? '完成')
   }
-  // 自动脚本：调查员进入地点、时间推进之后
+  // 自动脚本：玩家角色进入地点、时间推进之后
   for (const e of [...events]) {
     if (e.type === 'move' && s.players.some((p) => p.id === e.who)) runHooks(doc, s, dice, events, 'enter', { player: e.who, from: e.from, to: e.to })
     if (e.type === 'time') runHooks(doc, s, dice, events, 'time', { from: e.from, to: e.to })
@@ -304,11 +304,11 @@ const nextId = (s: GameState, prefix: string) => `${prefix}${++s.seq}`
 
 function getPlayer(s: GameState, id: string | undefined): PlayerState {
   if (!id) {
-    if (s.players.length > 1) throw new Rejected(`有 ${s.players.length} 名调查员，请指定 player（${s.players.map((p) => `${p.id}=${p.name}`).join('，')}）`)
+    if (s.players.length > 1) throw new Rejected(`有 ${s.players.length} 名玩家角色，请指定 player（${s.players.map((p) => `${p.id}=${p.name}`).join('，')}）`)
     return s.players[0]
   }
   const p = s.players.find((x) => x.id === id || x.investigatorId === id || x.name === id)
-  if (!p) throw new Rejected(`没有调查员「${id}」。现有：${s.players.map((p) => `${p.id}=${p.name}`).join('，')}`)
+  if (!p) throw new Rejected(`没有玩家角色「${id}」。现有：${s.players.map((p) => `${p.id}=${p.name}`).join('，')}`)
   return p
 }
 const npcOf = (doc: WorldDoc, id: string) => {
@@ -344,7 +344,7 @@ const RUN: { [N in CommandName]: Runner<N> } = {
     if (to.id === here.id) throw new Rejected(`${p.name} 已经在${to.name}`)
     const open = here.exits.filter((x) => exitOpen(s, here.id, x))
     if (!i.force && here.exits.some((x) => x.to === to.id && !exitOpen(s, here.id, x)))
-      throw new Rejected(`通往 ${to.name} 的出口还没被发现。调查员确实发现它时先调用 reveal_exit`)
+      throw new Rejected(`通往 ${to.name} 的出口还没被发现。玩家角色确实发现它时先调用 reveal_exit`)
     if (!i.force && !open.some((x) => x.to === to.id))
       throw new Rejected(`${here.name} 没有通往 ${to.name} 的出口。可去：${open.map((x) => `${x.to}（${x.label || locOf(doc, x.to).name}）`).join('、') || '无'}`)
     events.push({ type: 'move', who: p.id, from: here.id, to: to.id, reason: i.reason })

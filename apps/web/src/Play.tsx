@@ -2,6 +2,7 @@
 // 手机上是聊天应用的样子：叙事占满屏，输入框贴底，两侧栏变成抽屉，KP 视角是底部面板。
 // KP 视角（关系表、工具调用、上下文）只给创作者看。
 import { useChat } from '@ai-sdk/react'
+import { sp } from '@trpg/schema'
 import { DefaultChatTransport } from 'ai'
 import { useEffect, useRef, useState } from 'react'
 
@@ -129,6 +130,8 @@ export function Play({ saveId }: { saveId: string }) {
 
   if (!p) return <div style={{ padding: 40 }} className="dim">加载中…</div>
   const v: View = p.view
+  /** 叫法随规则包：CoC 是调查员 / KP，不写就是角色 / 主持人 */
+  const T = v.terms
   const me = v.players.find((x) => x.id === who) ?? v.players[0]
   // 角色卡由规则包的变量决定：进度条、数字、表（技能）、标签（状态）
   const card = me.sheet ?? []
@@ -263,7 +266,7 @@ export function Play({ saveId }: { saveId: string }) {
   const rightPanel = (
     <>
       {v.players.length > 1 && (
-        <div className="tabs panel" role="tablist" aria-label="行动的调查员">
+        <div className="tabs panel" role="tablist" aria-label={`行动的${T.character}`}>
           {v.players.map((x) => (
             <button key={x.id} role="tab" aria-selected={x.id === me.id} type="button" onClick={() => setWho(x.id)}>
               {x.name}
@@ -379,7 +382,7 @@ export function Play({ saveId }: { saveId: string }) {
     <section className={`kpstrip${kpC && !mobile ? ' collapsed' : ''}`} data-testid="kpstrip">
       <div className="row kp-h">
         <span className="label" style={{ color: 'var(--teal)' }}>
-          KP 视角
+          {sp(`${T.host}视角`)}
         </span>
         <span className="dim" style={{ fontSize: 12 }}>
           {kpC && !mobile ? `本回合 ${lastKp?.calls.length ?? 0} 次引擎调用 · 关系 ${kp.relations.length} 条` : '仅创作者试玩可见 · 玩家看不到'}
@@ -424,7 +427,7 @@ export function Play({ saveId }: { saveId: string }) {
       {lastKp?.context?.recap && (
         <details data-testid="kp-recap">
           <summary className="dim" style={{ cursor: 'pointer', fontSize: 12 }}>
-            前情提要 · 第 0–{lastKp.context.recap.upto} 回合已压缩，KP 看到的是这份摘要
+            前情提要 · 第 0–{lastKp.context.recap.upto} 回合已压缩，{sp(`${T.host}看到的是这份摘要`)}
           </summary>
           <pre className="mono" style={{ whiteSpace: 'pre-wrap', color: '#a9bbb3', maxHeight: 320, overflow: 'auto' }}>
             {lastKp.context.recap.text}
@@ -432,8 +435,8 @@ export function Play({ saveId }: { saveId: string }) {
         </details>
       )}
       <div className="field" data-testid="relations">
-        <span className="label">关系表 · NPC 对调查员的记忆（运行时）</span>
-        {kp.relations.length === 0 && <span className="mute" style={{ fontSize: 13 }}>还没有记录。AI 会在 NPC 态度变化或认识调查员时写进来。</span>}
+        <span className="label">关系表 · NPC 对{T.character}的记忆（运行时）</span>
+        {kp.relations.length === 0 && <span className="mute" style={{ fontSize: 13 }}>还没有记录。AI 会在 NPC 态度变化或认识{T.character}时写进来。</span>}
         {kp.relations.map((r) => (
           <div key={r.id} className="rel">
             <span className="mono mute">{r.id}</span>
@@ -448,7 +451,7 @@ export function Play({ saveId }: { saveId: string }) {
       </div>
       {kp.facts.length > 0 && (
         <div className="field">
-          <span className="label">KP 备忘</span>
+          <span className="label">{sp(`${T.host}备忘`)}</span>
           {kp.facts.map((f) => (
             <span key={f.id} style={{ fontSize: 13 }}>
               <span className="mono mute">{f.id}</span> {f.text}
@@ -539,7 +542,7 @@ export function Play({ saveId }: { saveId: string }) {
           </div>
         )
       })}
-      {streamingNoText && <div className="typing">{status?.label ?? 'KP 正在叙述'}…</div>}
+      {streamingNoText && <div className="typing">{status?.label ?? sp(`${T.host}正在叙述`)}…</div>}
       {v.ended && !busy && (
         <div className="ending" data-testid="ending">
           <span className="label" style={{ color: 'var(--brass)' }}>
@@ -668,7 +671,7 @@ export function Play({ saveId }: { saveId: string }) {
               {v.clock} · {v.title}
             </span>
           </div>
-          <button className="mchar" type="button" onClick={() => toggleSheet('right')} aria-label="调查员、背包、任务" aria-expanded={sheet === 'right'}>
+          <button className="mchar" type="button" onClick={() => toggleSheet('right')} aria-label={`${T.character}、背包、任务`} aria-expanded={sheet === 'right'}>
             <span className="mchar-a">{me.name[0]}</span>
             <span className="mono">{headline}</span>
           </button>
@@ -681,10 +684,10 @@ export function Play({ saveId }: { saveId: string }) {
                 试玩 {p.save.label}
               </span>
               <button className="btn" type="button" role="menuitem" onClick={() => setSheet(kpOn ? 'kp' : null)} disabled={!kpOn}>
-                查看 KP 视角
+                {sp(`查看${T.host}视角`)}
               </button>
               <button className="btn" type="button" role="menuitem" aria-pressed={kpOn} onClick={() => setKpOn(!kpOn)}>
-                KP 视角{kpOn ? ' · 开' : ' · 关'}
+                {sp(`${T.host}视角`)}{kpOn ? ' · 开' : ' · 关'}
               </button>
               <button className="btn" type="button" role="menuitem" onClick={backToEditor}>
                 回到编辑器
@@ -712,7 +715,7 @@ export function Play({ saveId }: { saveId: string }) {
         <aside className={`drawer l${sheet === 'left' ? ' open' : ''}`} inert={sheet !== 'left'} aria-label="场景">
           {leftPanel}
         </aside>
-        <aside className={`drawer r${sheet === 'right' ? ' open' : ''}`} inert={sheet !== 'right'} aria-label="调查员">
+        <aside className={`drawer r${sheet === 'right' ? ' open' : ''}`} inert={sheet !== 'right'} aria-label={T.character}>
           {rightPanel}
         </aside>
         <div className={`bsheet${sheet === 'kp' ? ' open' : ''}`} inert={sheet !== 'kp'}>
@@ -736,7 +739,7 @@ export function Play({ saveId }: { saveId: string }) {
             <span className="chip">{v.clock}</span>
             <span className="chip teal">试玩 {p.save.label}</span>
             <button className="btn" type="button" aria-pressed={kpOn} onClick={() => setKpOn(!kpOn)}>
-              KP 视角{kpOn ? ' · 开' : ''}
+              {sp(`${T.host}视角`)}{kpOn ? ' · 开' : ''}
             </button>
             <button className="btn" type="button" onClick={backToEditor}>
               回到编辑器
@@ -767,7 +770,7 @@ export function Play({ saveId }: { saveId: string }) {
 
         {rightC ? (
           <aside className="rail" aria-label="右栏（已收起）">
-            <button className="railbtn" type="button" onClick={toggleRight} aria-label="展开右栏" title="展开：调查员、背包、任务">
+            <button className="railbtn" type="button" onClick={toggleRight} aria-label="展开右栏" title={`展开：${T.character}、背包、任务`}>
               «
             </button>
             <span className="railtxt">{me.name}</span>

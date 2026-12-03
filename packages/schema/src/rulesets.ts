@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import { type FileTree, parseModule } from './files'
 import { readTree } from './fs'
-import type { WorldDoc } from './world'
+import type { Terms, WorldDoc } from './world'
 
 const DIR = path.resolve(import.meta.dirname, '../rulesets')
 
@@ -14,7 +14,7 @@ export interface Ruleset {
   blurb: string
   files: FileTree
   /** 规则包本身解析出来的部分 */
-  part: Pick<WorldDoc, 'vars' | 'scripts'> & { ruleset: string; rules: string }
+  part: Pick<WorldDoc, 'vars' | 'scripts'> & { ruleset: string; rules: string; terms?: Terms }
 }
 
 function load(id: string, label: string, blurb: string): Ruleset {
@@ -23,7 +23,7 @@ function load(id: string, label: string, blurb: string): Ruleset {
   const shell: FileTree = { ...files, 'module.md': '---\ntype: module\ntitle: x\nstart: x\n---\n', 'world/places/x.md': '---\nid: x\ntype: place\ntitle: x\n---\n\n## 玩家可见\n\nx\n' }
   const r = parseModule(shell)
   if (!r.doc) throw new Error(`规则包 ${id} 解析失败：\n${r.issues.map((i) => `${i.path}${i.line ? `:${i.line}` : ''} ${i.message}`).join('\n')}`)
-  return { id, label, blurb, files, part: { vars: r.doc.vars, scripts: r.doc.scripts, ruleset: r.doc.meta.ruleset ?? label, rules: r.doc.meta.rules } }
+  return { id, label, blurb, files, part: { vars: r.doc.vars, scripts: r.doc.scripts, ruleset: r.doc.meta.ruleset ?? label, rules: r.doc.meta.rules, terms: r.doc.meta.terms } }
 }
 
 export const RULESETS: Ruleset[] = [
@@ -34,7 +34,7 @@ export const DEFAULT_RULESET = RULESETS[0]
 
 /** 把规则包装进文档（替换原有的规则） */
 export function withRuleset(doc: WorldDoc, rs: Ruleset = DEFAULT_RULESET): WorldDoc {
-  return { ...doc, meta: { ...doc.meta, ruleset: rs.part.ruleset, rules: rs.part.rules }, vars: structuredClone(rs.part.vars), scripts: structuredClone(rs.part.scripts) }
+  return { ...doc, meta: { ...doc.meta, ruleset: rs.part.ruleset, rules: rs.part.rules, terms: rs.part.terms }, vars: structuredClone(rs.part.vars), scripts: structuredClone(rs.part.scripts) }
 }
 
 /** 旧作品没有规则包：按 CoC 7 版补上（那时规则写死在引擎里，就是 CoC） */

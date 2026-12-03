@@ -1,6 +1,6 @@
 // 玩家视图：只含玩家可见文字。服务端只把这个发给试玩界面的玩家侧，KP 文字和关系表永远不在这里。
 // 角色卡按规则包的变量声明生成：只有 visibility 是 player 的变量才在这里。
-import type { VarDef, WorldDoc } from '@trpg/schema'
+import { termsOf, type VarDef, type WorldDoc } from '@trpg/schema'
 
 import { clockLabel, exitOpen, type GameState, type VarValue, type Vars } from './state'
 import { migrateState } from './vars'
@@ -23,6 +23,8 @@ export interface PlayerView {
   clock: string
   ended: GameState['ended']
   ruleset: string
+  /** 叫法（随规则包）：character 玩家角色、host 主持人 */
+  terms: { character: string; host: string }
   players: {
     id: string
     name: string
@@ -64,6 +66,7 @@ export function playerView(doc: WorldDoc, state: GameState): PlayerView {
     clock: clockLabel(s),
     ended: s.ended,
     ruleset: doc.meta.ruleset ?? '',
+    terms: termsOf(doc.meta),
     players: s.players.map((p) => {
       const inv = doc.investigators.find((v) => v.id === p.investigatorId)
       const l = doc.locations.find((x) => x.id === p.location)

@@ -1,6 +1,6 @@
 // 编辑器：左侧实体导航，中间地图 + 表单，右侧 Agent。
 // 手改和接受的 AI 提案都先进这个剧本的工作区（后台草稿，刷新不丢）；点「保存」才生成新版本，「开始」玩的是最后保存的版本。
-import { KIND_LABEL } from '@trpg/schema'
+import { kindLabel, sp as spaced, termsOf } from '@trpg/schema'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { AgentPanel } from './AgentPanel'
@@ -12,10 +12,10 @@ import { Header, navigate, StartPlay, useToast } from './shell'
 type Kind = 'locations' | 'npcs' | 'items' | 'quests' | 'lore' | 'investigators' | 'vars' | 'scripts'
 type Sel = { kind: Kind | 'meta'; id: string }
 const GROUPS: { label: string; kinds: (Kind | 'meta')[] }[] = [
-  { label: '模组', kinds: ['meta'] },
+  { label: '剧本', kinds: ['meta'] },
   { label: '世界', kinds: ['locations', 'npcs', 'items'] },
   { label: '流程', kinds: ['quests', 'lore'] },
-  { label: '调查员', kinds: ['investigators'] },
+  { label: '角色', kinds: ['investigators'] },
   { label: '规则', kinds: ['vars', 'scripts'] },
 ]
 
@@ -157,8 +157,8 @@ export function Editor({ workId }: { workId: string }) {
     while (JSON.stringify(doc).includes(`"${prefix}-${n}"`)) n++
     const id = `${prefix}-${n}`
     const entity: Record<string, unknown> =
-      kind === 'lore' ? { id, title: '新条目' } : kind === 'locations' ? { id, name: '新地点', map: { x: 120, y: 80 } } : kind === 'investigators' ? { id, name: '新调查员', values: {} } : kind === 'scripts' ? { id: id.replace(/-/g, '_'), name: '新工具', kind: 'tool', description: '什么时候用这个工具', params: { reason: { type: 'string', description: '为什么（只给 KP 记录）' } }, code: "const p = player()\nreturn `${p.name}：……`" } : kind === 'vars' ? { id: id.replace(/-/g, '_'), name: '新变量', scope: 'character', type: 'number', initial: 0 } : { id, name: `新${KIND_LABEL[kind]}` }
-    await save([{ op: 'upsert', kind, entity }], `新建${KIND_LABEL[kind]}`)
+      kind === 'lore' ? { id, title: '新条目' } : kind === 'locations' ? { id, name: '新地点', map: { x: 120, y: 80 } } : kind === 'investigators' ? { id, name: `新${termsOf(doc.meta).character}`, values: {} } : kind === 'scripts' ? { id: id.replace(/-/g, '_'), name: '新工具', kind: 'tool', description: '什么时候用这个工具', params: { reason: { type: 'string', description: spaced(`为什么（只给${termsOf(doc.meta).host}记录）`) } }, code: "const p = player()\nreturn `${p.name}：……`" } : kind === 'vars' ? { id: id.replace(/-/g, '_'), name: '新变量', scope: 'character', type: 'number', initial: 0 } : { id, name: `新${kindLabel(kind, doc.meta)}` }
+    await save([{ op: 'upsert', kind, entity }], `新建${kindLabel(kind, doc.meta)}`)
     setSel({ kind, id: String(entity.id) })
   }
   const onPayload = (p: SessionPayload) => {
@@ -231,20 +231,20 @@ export function Editor({ workId }: { workId: string }) {
           {GROUPS.map((g) => (
             <div className="group" key={g.label}>
               <span className="label" style={{ padding: '0 6px 4px' }}>
-                {g.label}
+                {g.label === '角色' ? termsOf(doc.meta).character : g.label}
               </span>
               {g.kinds.map((k) =>
                 k === 'meta' ? (
                   <button key={k} className={`item ${sel.kind === 'meta' ? 'on' : ''}`} type="button" onClick={() => setSel({ kind: 'meta', id: 'meta' })}>
-                    {changedIds.has('meta') && <span className="dot" title="有未保存的修改" />}模组总览
+                    {changedIds.has('meta') && <span className="dot" title="有未保存的修改" />}剧本总览
                   </button>
                 ) : (
                   <div key={k} className="group">
                     <div className="group-h">
                       <button className="item" type="button" style={{ padding: '4px 0', color: 'var(--dim)' }} onClick={() => setOpen({ ...open, [k]: !open[k] })} aria-expanded={!!open[k]}>
-                        {open[k] ? '▾' : '▸'} {KIND_LABEL[k]} <span className="mute">{(doc[k] as unknown[]).length}</span>
+                        {open[k] ? '▾' : '▸'} {kindLabel(k, doc.meta)} <span className="mute">{(doc[k] as unknown[]).length}</span>
                       </button>
-                      <button className="btn sm ghost" type="button" onClick={() => create(k)} aria-label={`新建${KIND_LABEL[k]}`}>
+                      <button className="btn sm ghost" type="button" onClick={() => create(k)} aria-label={`新建${kindLabel(k, doc.meta)}`}>
                         ＋
                       </button>
                     </div>

@@ -214,18 +214,18 @@
 {"result":"苏蔓 侦查（65）常规难度：掷出 3，目标 ≤65，极难成功 → 检定成功","events":[{"type":"check","player":"p2","skill":"侦查","value":65,"difficulty":"regular","target":65,"roll":3,"bonus":0,"pushed":false,"level":"极难成功","success":true,"reason":"g"}],"state":{"rng":4067895575,"players":[{"hp":11,"hpMax":11,"san":60,"sanStart":60,"mp":12,"money":15,"conditions":[]},{"hp":10,"hpMax":10,"san":55,"sanStart":55,"mp":11,"money":25,"conditions":[]}],"npcDamage":{"a-shui":0,"ge-laosi":0,"qian-clerk":0,"wet-figure":0,"zhou-wanqing":0}}}
 {"result":"苏蔓 侦查（65）常规难度：掷出 39，目标 ≤65，成功 → 检定成功","events":[{"type":"check","player":"p2","skill":"侦查","value":65,"difficulty":"regular","target":65,"roll":39,"bonus":0,"pushed":false,"level":"成功","success":true,"reason":"g"}],"state":{"rng":3791056809,"players":[{"hp":11,"hpMax":11,"san":60,"sanStart":60,"mp":12,"money":15,"conditions":[]},{"hp":10,"hpMax":10,"san":55,"sanStart":55,"mp":11,"money":25,"conditions":[]}],"npcDamage":{"a-shui":0,"ge-laosi":0,"qian-clerk":0,"wet-figure":0,"zhou-wanqing":0}}}
 {"result":"苏蔓 侦查（65）常规难度：掷出 49，目标 ≤65，成功 → 检定成功","events":[{"type":"check","player":"p2","skill":"侦查","value":65,"difficulty":"regular","target":65,"roll":49,"bonus":0,"pushed":false,"level":"成功","success":true,"reason":"g"}],"state":{"rng":3774279190,"players":[{"hp":11,"hpMax":11,"san":60,"sanStart":60,"mp":12,"money":15,"conditions":[]},{"hp":10,"hpMax":10,"san":55,"sanStart":55,"mp":11,"money":25,"conditions":[]}],"npcDamage":{"a-shui":0,"ge-laosi":0,"qian-clerk":0,"wet-figure":0,"zhou-wanqing":0}}}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
-{"rejected":"有 2 名调查员，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
+{"rejected":"有 2 名玩家角色，请指定 player（p1=林之远，p2=苏蔓）"}
 {"result":"对抗：林之远 斗殴（30）掷 42 失败；葛老四 闪避（40）掷 53 失败 → 葛老四 胜","events":[{"type":"opposed","player":"p1","skill":"斗殴","value":30,"roll":42,"level":"失败","npc":"ge-laosi","npcSkill":"闪避","npcValue":40,"npcRoll":53,"npcLevel":"失败","winner":"npc","reason":"g"}],"state":{"rng":3285061334,"players":[{"hp":11,"hpMax":11,"san":60,"sanStart":60,"mp":12,"money":15,"conditions":[]}],"npcDamage":{"a-shui":0,"ge-laosi":0,"qian-clerk":0,"wet-figure":0,"zhou-wanqing":0}}}
 {"result":"对抗：林之远 斗殴（30）掷 5 极难成功；葛老四 闪避（40）掷 44 失败 → 林之远 胜","events":[{"type":"opposed","player":"p1","skill":"斗殴","value":30,"roll":5,"level":"极难成功","npc":"ge-laosi","npcSkill":"闪避","npcValue":40,"npcRoll":44,"npcLevel":"失败","winner":"player","reason":"g"}],"state":{"rng":3301838953,"players":[{"hp":11,"hpMax":11,"san":60,"sanStart":60,"mp":12,"money":15,"conditions":[]}],"npcDamage":{"a-shui":0,"ge-laosi":0,"qian-clerk":0,"wet-figure":0,"zhou-wanqing":0}}}
 {"result":"对抗：林之远 斗殴（30）掷 39 失败；葛老四 闪避（40）掷 91 失败 → 葛老四 胜","events":[{"type":"opposed","player":"p1","skill":"斗殴","value":30,"roll":39,"level":"失败","npc":"ge-laosi","npcSkill":"闪避","npcValue":40,"npcRoll":91,"npcLevel":"失败","winner":"npc","reason":"g"}],"state":{"rng":3251506096,"players":[{"hp":11,"hpMax":11,"san":60,"sanStart":60,"mp":12,"money":15,"conditions":[]}],"npcDamage":{"a-shui":0,"ge-laosi":0,"qian-clerk":0,"wet-figure":0,"zhou-wanqing":0}}}

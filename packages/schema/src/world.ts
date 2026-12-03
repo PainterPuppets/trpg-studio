@@ -164,6 +164,19 @@ export const Script = z.object({
   code: z.string().default(''),
 })
 
+/** 叫法：规则包可以改。不写就用中性的「角色」「主持人」（不默认是跑团，也不默认是 CoC） */
+export const Terms = z.object({
+  /** 玩家扮演的人，例如 CoC 的「调查员」、综艺的「嘉宾」 */
+  character: z.string().trim().max(8).optional(),
+  /** 主持的 AI，例如 CoC 的「KP」、综艺的「导演」 */
+  host: z.string().trim().max(8).optional(),
+})
+export type Terms = z.infer<typeof Terms>
+export const DEFAULT_TERMS = { character: '角色', host: '主持人' } as const
+export const termsOf = (m: { terms?: Terms }): { character: string; host: string } => ({ character: m.terms?.character || DEFAULT_TERMS.character, host: m.terms?.host || DEFAULT_TERMS.host })
+/** 拼进叫法后，中文和英文、数字之间留空格：「仅KP与」→「仅 KP 与」 */
+export const sp = (s: string) => s.replace(/([A-Za-z0-9])(?=[\u4e00-\u9fff])/g, '$1 ').replace(/([\u4e00-\u9fff])(?=[A-Za-z0-9])/g, '$1 ')
+
 export const Meta = z.object({
   title: z.string().min(1),
   subtitle: z.string().default(''),
@@ -181,6 +194,8 @@ export const Meta = z.object({
   ruleset: z.string().optional(),
   /** 规则说明：给 KP 的规则（掷骰、理智、孤注一掷……），每轮都给 */
   rules: prose,
+  /** 叫法（随规则包） */
+  terms: Terms.optional(),
 })
 
 export const WorldDoc = z.object({
@@ -215,16 +230,18 @@ export const WORLD_KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'inv
 export const RULE_KINDS = ['vars', 'scripts'] as const
 export type Kind = (typeof KINDS)[number]
 export const KIND_LABEL: Record<Kind | 'meta', string> = {
-  meta: '模组总览',
+  meta: '剧本总览',
   locations: '地点',
   npcs: 'NPC',
   items: '物品',
   quests: '任务',
   lore: '世界书',
-  investigators: '调查员',
+  investigators: '角色',
   vars: '变量',
   scripts: '脚本',
 }
+/** 实体类型的显示名：「角色」随规则包的叫法（CoC 叫调查员） */
+export const kindLabel = (kind: Kind | 'meta', meta: { terms?: Terms }) => (kind === 'investigators' ? termsOf(meta).character : KIND_LABEL[kind])
 export const ENTITY_SCHEMA = {
   locations: Location,
   npcs: Npc,

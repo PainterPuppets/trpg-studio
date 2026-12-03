@@ -38,7 +38,7 @@ export interface QuestState {
   done: number
 }
 
-/** 关系表：某个 NPC 对某个调查员的记忆/态度，一条一句话。按 (npc, player) 分开记，多人时互不串。 */
+/** 关系表：某个 NPC 对某个玩家角色的记忆/态度，一条一句话。按 (npc, player) 分开记，多人时互不串。 */
 export interface Relation {
   id: string
   npc: string
@@ -48,7 +48,7 @@ export interface Relation {
   updated: number
 }
 
-/** KP 备忘：世界里发生的、需要记住的事（例如「老韩屋子的后窗被钉死了」） */
+/** 主持人备忘：世界里发生的、需要记住的事（例如「老韩屋子的后窗被钉死了」） */
 export interface Fact {
   id: string
   text: string
@@ -76,10 +76,10 @@ export interface GameState {
 }
 
 export function initialState(doc: WorldDoc, investigatorIds: string[], seed: string | number): GameState {
-  if (!investigatorIds.length) throw new Error('至少选择一名调查员')
+  if (!investigatorIds.length) throw new Error('至少选择一名玩家角色')
   const players: PlayerState[] = investigatorIds.map((iid, i) => {
     const inv = doc.investigators.find((v) => v.id === iid)
-    if (!inv) throw new Error(`调查员 ${iid} 不存在`)
+    if (!inv) throw new Error(`玩家角色 ${iid} 不存在`)
     return { id: `p${i + 1}`, investigatorId: inv.id, name: inv.name, location: doc.meta.startLocation, vars: initialVars(doc.vars, 'character', inv.values) }
   })
   const items: Record<string, Place> = {}
@@ -87,7 +87,7 @@ export function initialState(doc: WorldDoc, investigatorIds: string[], seed: str
     if (it.at.kind === 'player') items[it.id] = { kind: 'player', id: players[0].id }
     else items[it.id] = it.at
   }
-  // 调查员随身物品：每人一份时只给第一个持有者（物品是唯一实体）
+  // 玩家角色随身物品：每人一份时只给第一个持有者（物品是唯一实体）
   for (const p of players) {
     const inv = doc.investigators.find((v) => v.id === p.investigatorId)!
     for (const id of inv.items) if (!items[id] || items[id].kind !== 'player') items[id] = { kind: 'player', id: p.id }

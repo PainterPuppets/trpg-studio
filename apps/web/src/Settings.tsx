@@ -93,10 +93,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         </div>
         {(!s.roles.kp || !s.roles.assistant) && (
           <div className="issues">
-            <span className="warn">! {!s.roles.kp && !s.roles.assistant ? 'KP 和 Agent 都' : !s.roles.kp ? 'KP ' : 'Agent '}还没有连接模型：先在下面添加服务商，再选一个模型。没连接时试玩的「行动」和 Agent 的「发送」会置灰。</span>
+            <span className="warn">! {!s.roles.kp && !s.roles.assistant ? '主持人和 Agent 都' : !s.roles.kp ? '主持人' : 'Agent '}还没有连接模型：先在下面添加服务商，再选一个模型。没连接时试玩的「行动」和 Agent 的「发送」会置灰。</span>
           </div>
         )}
-        <RolePicker label="KP（主持试玩）" hint="每回合调用多次工具，建议用强一些的模型" value={s.roles.kp} providers={s.providers} onChange={(r) => setRole('kp', r)} />
+        <RolePicker label="主持人（主持试玩）" hint="每回合调用多次工具，建议用强一些的模型" value={s.roles.kp} providers={s.providers} onChange={(r) => setRole('kp', r)} />
         <RolePicker label="Agent（编辑作品）" hint="读作品、提出修改" value={s.roles.assistant} providers={s.providers} onChange={(r) => setRole('assistant', r)} />
 
         <div className="row" style={{ marginTop: 8 }}>

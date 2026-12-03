@@ -12,7 +12,7 @@ export interface SuggestInput {
   recent: { input: string; narration: string }[]
 }
 
-const SYSTEM = `你在帮一名跑团玩家想下一步可以做什么。你只知道玩家知道的东西（下面的场景、背包、任务和最近的叙述），不知道任何幕后真相。
+const SYSTEM = `你在帮一名玩家想下一步可以做什么。你只知道玩家知道的东西（下面的场景、背包、任务和最近的叙述），不知道任何幕后真相。
 
 规则：
 - 给 3 个简短的行动（每个不超过 14 个字），用玩家的口吻写意图，例如「翻翻床底」「问周晚晴哥哥最近怎么样」。
@@ -32,7 +32,7 @@ export function describeForSuggest(i: SuggestInput): string {
     `背包：${me.inventory.map((x) => x.name).join('、') || '空'}`,
     `任务：${i.view.quests.filter((q) => q.status === 'active').map((q) => `${q.name}（下一步：${q.steps[q.done] ?? '？'}）`).join('；') || '无'}`,
     '# 最近发生的事',
-    ...i.recent.map((r) => `${r.input ? `玩家：${r.input}\n` : ''}KP：${r.narration}`),
+    ...i.recent.map((r) => `${r.input ? `玩家：${r.input}\n` : ''}主持人：${r.narration}`),
   ]
   return lines.join('\n')
 }

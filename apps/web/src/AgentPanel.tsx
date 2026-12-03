@@ -313,7 +313,7 @@ export function AgentPanel(props: {
   // ---------- 菜单：/ 命令、@ 实体 ----------
   const entities = useMemo(() => {
     const d = payload.doc
-    const out: { kind: string; id: string; name: string }[] = [{ kind: 'meta', id: 'meta', name: '模组总览' }]
+    const out: { kind: string; id: string; name: string }[] = [{ kind: 'meta', id: 'meta', name: '剧本总览' }]
     for (const k of KINDS) for (const e of d[k] as { id: string; name?: string; title?: string }[]) out.push({ kind: k, id: e.id, name: e.name ?? e.title ?? e.id })
     // 当前选中的放第一个
     const sel = props.selected
@@ -336,7 +336,7 @@ export function AgentPanel(props: {
   const mentionItems = menu?.kind === 'mention' ? entities.filter((e) => !menu.q || e.name.includes(menu.q) || e.id.includes(menu.q.toLowerCase())).slice(0, 8) : []
   const addEntityRef = (e: { kind: string; id: string; name: string }) => {
     const label = e.name
-    const kindName = e.kind === 'meta' ? '模组总览' : KIND_LABEL[e.kind as keyof typeof KIND_LABEL]
+    const kindName = e.kind === 'meta' ? '剧本总览' : KIND_LABEL[e.kind as keyof typeof KIND_LABEL]
     setRefs((r) => (r.some((x) => x.key === `${e.kind}/${e.id}`) ? r : [...r, { key: `${e.kind}/${e.id}`, label, text: `引用实体：${kindName}「${label}」（id: ${e.id}）` }]))
   }
   /** 根据光标前的文字决定要不要弹 / 或 @ 菜单 */
@@ -457,7 +457,7 @@ export function AgentPanel(props: {
                 <h3>和 Agent 一起改剧本</h3>
                 <span className="dim">{mode === 'auto' ? '它会先读剧本，再把修改直接写进草稿；每份修改都能撤回，点「保存」才写进剧本。' : '它会先读剧本，再提出修改；每一条你都可以接受或拒绝，点「保存」才写进剧本。'}</span>
               </div>
-              {['让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影', '加一个 NPC：药铺的孙婆婆，在青石老街', '模组的结局有哪几种？'].map((x) => (
+              {['让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影', '加一个 NPC：药铺的孙婆婆，在青石老街', '剧本的结局有哪几种？'].map((x) => (
                 <button key={x} className="sugg-chip" type="button" onClick={() => { setText(x); input.current?.focus() }}>
                   {x}
                 </button>
@@ -1064,7 +1064,7 @@ function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPa
 }
 
 function nameOf(p: SessionPayload, id: string) {
-  if (id === 'meta') return '模组总览'
+  if (id === 'meta') return '剧本总览'
   for (const k of KINDS) {
     const e = (p.doc[k] as { id: string; name?: string; title?: string }[]).find((x) => x.id === id)
     if (e) return e.name ?? e.title ?? id
@@ -1139,7 +1139,7 @@ function ChangesetCard({ cs, onDecide, onUndo }: { cs: Changeset; onDecide: (cs:
               )}
               <span className="chip">{opLabel(i)}</span>
               <span className="dim">{KIND_LABEL[kind]}</span>
-              <strong style={{ fontWeight: 500 }}>{d?.name ?? (c.op === 'meta' ? '模组总览' : c.op === 'upsert' ? String(c.entity.name ?? c.entity.title ?? c.entity.id) : c.id)}</strong>
+              <strong style={{ fontWeight: 500 }}>{d?.name ?? (c.op === 'meta' ? '剧本总览' : c.op === 'upsert' ? String(c.entity.name ?? c.entity.title ?? c.entity.id) : c.id)}</strong>
               {cs.decisions && <span className="mute" style={{ fontSize: 12 }}>{cs.decisions[i] === 'accepted' ? '· 已接受' : '· 已拒绝'}</span>}
             </label>
             {d?.fields

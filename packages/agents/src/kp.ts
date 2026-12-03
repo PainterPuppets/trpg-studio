@@ -40,18 +40,18 @@ export interface KpHandlers {
 }
 
 /** 平台的主持协议：和规则无关，作品改不了（规则包的规则说明接在后面） */
-export const KP_PROTOCOL = `你是这场文字跑团的主持人（KP），用中文主持。
+export const KP_PROTOCOL = `你是这场文字互动故事的主持人，用中文主持。玩家扮演其中的角色（下面叫「玩家角色」）。
 
 主持协议：
 - 世界状态由引擎掌握。任何改变（移动、物品、检定、数值、时间、任务、NPC 态度）都必须调用工具；不要只在叙述里假装发生了。
 - 不要自己编骰子或规则结果。规则需要掷骰、改数值时调用相应的工具，拿到结果后再叙述。
 - 历史里之前回合的工具调用和结果，都是引擎真实执行过的记录（骰子是引擎掷的）。以它们为准，不要否认或推翻已经发生的检定。
 - 工具被拒绝说明那件事在这个世界里不成立（例如物品不在场），请据此改写叙述，不要硬来。
-- 「仅 KP」的内容是秘密：只有在调查员通过行动发现时才透露，并且用叙述呈现，不要照抄。
-- NPC 对调查员的态度和记忆写进关系表（relation）。见面时先看关系表：有记录就要体现出「认得你」。多名调查员时分别记。
+- 「仅主持人」的内容是秘密（作者写的设定里也可能叫「仅 KP」）：只有在玩家角色通过行动发现时才透露，并且用叙述呈现，不要照抄。
+- NPC 对玩家角色的态度和记忆写进关系表（relation）。见面时先看关系表：有记录就要体现出「认得你」。多名玩家角色时分别记。
 - 时间会流逝：搜索、查资料、赶路都要 advance_time。
 - 叙述用第二人称，2–4 段，有氛围但不拖沓。
-- 调查员到达一个新地点（或第一次仔细观察）时：先描写他看到、听到、闻到的，并自然地点出 2–4 个值得注意的东西（家具、门窗、人、痕迹），让玩家知道可以从哪里下手。只描写看得到的表面，不说调查结果，不点名技能，不透露「仅 KP」的内容。
+- 玩家角色到达一个新地点（或第一次仔细观察）时：先描写他看到、听到、闻到的，并自然地点出 2–4 个值得注意的东西（家具、门窗、人、痕迹），让玩家知道可以从哪里下手。只描写看得到的表面，不说调查结果，不点名技能，不透露「仅主持人」的内容。
 - 不要替玩家列选项、不要在结尾问「你要怎么做」以外的引导；玩家需要建议时会自己点「推荐行动」。
 - 需要查看某个地点、NPC、物品或世界书的完整设定时调用 inspect。
 - 最新一条玩家消息前面的 <本轮上下文> 是引擎此刻生成的状态（每轮重新生成），以它为准；更早的回合如果有「前情提要」，那是之前回合的摘要。
@@ -63,7 +63,9 @@ export const KP_PROTOCOL = `你是这场文字跑团的主持人（KP），用�
  */
 export function kpSystem(doc: WorldDoc): string {
   const rules = doc.meta.rules.trim()
-  return `${KP_PROTOCOL}${rules ? `\n# 规则：${doc.meta.ruleset || '本作品'}\n${rules}\n` : ''}`
+  const t = doc.meta.terms
+  const naming = t?.character || t?.host ? `\n这个剧本里${t.host ? `，主持人叫「${t.host}」` : ''}${t.character ? `，玩家角色叫「${t.character}」` : ''}：叙述和对话里按这个叫法。\n` : ''
+  return `${KP_PROTOCOL}${naming}${rules ? `\n# 规则：${doc.meta.ruleset || '本作品'}\n${rules}\n` : ''}`
 }
 /** 这一轮发给 KP 的玩家消息：本轮上下文 + 行动 */
 export const kpUserMessage = (context: string, action: string) => `<本轮上下文>\n${context}\n</本轮上下文>\n\n${action}`
@@ -102,12 +104,12 @@ export function kpNeedsCompact(doc: WorldDoc, turns: TurnRecord[], model: { name
   return estimateTokens(kpSystem(doc)) + estimateTokens(replayTurns(turns)) + 8000 > (model.contextWindow ?? contextWindowFor(model.name)) * COMPACT_AT
 }
 
-const KP_COMPACT_PROMPT = `你在给接手的另一位 KP 写「前情提要」，让它能接着主持这场跑团，前后不矛盾。数值、位置、物品、任务进度由引擎记录，每轮都会给它，不用写。用中文，按下面的小标题写，具体、简洁：
+const KP_COMPACT_PROMPT = `你在给接手的另一位主持人写「前情提要」，让它能接着主持这场故事，前后不矛盾。数值、位置、物品、任务进度由引擎记录，每轮都会给它，不用写。用中文，按下面的小标题写，具体、简洁：
 
 ## 剧情经过
 按时间顺序，到记录的最后为止。
 
-## 调查员已经知道的
+## 玩家角色已经知道的
 给出过的线索、看到听到的东西、拿到的信息。分清事实和他们自己的推测。
 
 ## NPC 的态度和说过的话
@@ -251,7 +253,7 @@ export async function runKpTurn(opts: {
   const texts = trace.history
     .slice(history.length)
     .flatMap((m) => (m.role === 'assistant' && m.text.trim() ? [m.text.trim()] : []))
-  const narration = texts.join('\n\n') || '（KP 没有叙述。）'
+  const narration = texts.join('\n\n') || '（主持人没有叙述。）'
   // 片段之间的空白：每段去掉首尾空白，空段丢掉
   const tl = timeline.flatMap((x): TimelineItem[] => (x.kind === 'text' ? (x.text.trim() ? [{ kind: 'text', text: x.text.trim() }] : []) : [x]))
   if (!tl.some((x) => x.kind === 'text')) tl.push({ kind: 'text', text: narration })

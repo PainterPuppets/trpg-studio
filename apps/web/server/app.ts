@@ -37,7 +37,7 @@ const modelFailure = (ref: string, e: unknown) => {
   return `模型调用失败（${ref}）：${msg.slice(0, 300)}。可以在右上角的模型设置里换一个模型，或点「测试」检查 key 和地址。`
 }
 type Role = 'kp' | 'assistant'
-const ROLE_LABEL: Record<Role, string> = { kp: 'KP', assistant: 'Agent' }
+const ROLE_LABEL: Record<Role, string> = { kp: '主持人', assistant: 'Agent' }
 
 export function createApp(opts: AppOptions) {
   const { db } = opts
@@ -78,7 +78,7 @@ export function createApp(opts: AppOptions) {
   }
   /** 界面上显示的当前模型；null = 未连接 */
   const shownRoles = (): Record<Role, string | null> => ({ kp: injectedName('kp') ?? roles().kp, assistant: injectedName('assistant') ?? roles().assistant })
-  const NO_MODEL: Record<Role, string> = { kp: '未连接模型：试玩需要一个 KP 模型，请在右上角的模型设置里选择。', assistant: '未连接模型：Agent 需要一个模型，请在右上角的模型设置里选择。' }
+  const NO_MODEL: Record<Role, string> = { kp: '未连接模型：试玩需要一个主持人模型，请在右上角的模型设置里选择。', assistant: '未连接模型：Agent 需要一个模型，请在右上角的模型设置里选择。' }
   /** 当前角色用哪个模型（设置里选的）；没选就抛 NoModel */
   const resolve = (role: Role): { ref: string; model: ChatModel } => {
     const ref = roles()[role]

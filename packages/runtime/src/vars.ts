@@ -52,13 +52,13 @@ export function coerce(d: VarDef, value: unknown, owner: Vars): VarValue {
 
 export type Owner = { kind: 'player'; id: string; vars: Vars } | { kind: 'npc'; id: string; vars: Vars } | { kind: 'game'; id: 'game'; vars: Vars }
 
-/** 变量的主人：调查员 id（p1）、NPC id，或 game */
+/** 变量的主人：玩家角色 id（p1）、NPC id，或 game */
 export function ownerOf(doc: WorldDoc, s: GameState, id: string): Owner {
   if (id === 'game') return { kind: 'game', id: 'game', vars: s.vars }
   const p = s.players.find((x) => x.id === id)
   if (p) return { kind: 'player', id: p.id, vars: p.vars }
   if (s.npcs[id]) return { kind: 'npc', id, vars: s.npcs[id].vars }
-  throw new Rejected(`「${id}」既不是调查员（${s.players.map((p) => p.id).join('、')}）也不是 NPC，也不是 game`)
+  throw new Rejected(`「${id}」既不是玩家角色（${s.players.map((p) => p.id).join('、')}）也不是 NPC，也不是 game`)
 }
 
 const SCOPE = { player: 'character', npc: 'npc', game: 'game' } as const
@@ -66,7 +66,7 @@ export function defOf(doc: WorldDoc, o: Owner, key: string): VarDef {
   const d = doc.vars.find((v) => v.id === key && v.scope === SCOPE[o.kind])
   if (!d) {
     const have = doc.vars.filter((v) => v.scope === SCOPE[o.kind]).map((v) => v.id)
-    throw new Rejected(`${o.kind === 'game' ? '整局' : o.kind === 'npc' ? 'NPC' : '调查员'}没有变量「${key}」。有：${have.join('、') || '无'}`)
+    throw new Rejected(`${o.kind === 'game' ? '整局' : o.kind === 'npc' ? 'NPC' : '玩家角色'}没有变量「${key}」。有：${have.join('、') || '无'}`)
   }
   return d
 }
@@ -94,7 +94,7 @@ export function fillVars(doc: WorldDoc, s: GameState): void {
 }
 
 /**
- * 旧存档（规则写死在引擎里的时候）：调查员的 hp/san/… 是固定字段，NPC 有 damage。
+ * 旧存档（规则写死在引擎里的时候）：玩家角色的 hp/san/… 是固定字段，NPC 有 damage。
  * 换成 CoC 规则包的变量，再补上缺的。纯函数，返回新状态。
  */
 export function migrateState(doc: WorldDoc, raw: unknown): GameState {

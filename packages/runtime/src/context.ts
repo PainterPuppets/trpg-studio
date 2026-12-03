@@ -1,4 +1,4 @@
-// 每轮给 AI KP 的上下文：常驻总览 + 当前地点 + 在场 NPC（含他们对在场调查员的关系） + 相关物品/任务 + 触发的世界书。
+// 每轮给 AI KP 的上下文：常驻总览 + 当前地点 + 在场 NPC（含他们对在场玩家角色的关系） + 相关物品/任务 + 触发的世界书。
 // 只注入「此刻相关」的东西，其余地点和 NPC 只给名字和 id，避免 AI 编造也避免上下文膨胀。
 import type { WorldDoc } from '@trpg/schema'
 
@@ -27,12 +27,12 @@ export interface ContextInfo {
 export function buildKpContext(doc: WorldDoc, s: GameState, recentText: string): ContextInfo {
   const out: string[] = []
   const inj: ContextInfo['injected'] = { locations: [], npcs: [], items: [], quests: [], lore: [], relations: 0 }
-  out.push(`# 模组：${doc.meta.title}`, doc.meta.kp.trim())
+  out.push(`# 剧本：${doc.meta.title}`, doc.meta.kp.trim())
   out.push(`\n# 现在\n${clockLabel(s)}${isNight(s) ? '（夜间）' : ''}`)
   const gameVars = varLine(doc, 'game', s.vars)
   if (gameVars) out.push(gameVars)
 
-  out.push('\n# 调查员')
+  out.push('\n# 玩家角色')
   for (const p of s.players) {
     const inv = s.players.length ? doc.investigators.find((v) => v.id === p.investigatorId) : undefined
     const items = Object.entries(s.items).filter(([, pl]) => pl.kind === 'player' && pl.id === p.id).map(([id]) => doc.items.find((x) => x.id === id)?.name ?? id)
@@ -45,10 +45,10 @@ export function buildKpContext(doc: WorldDoc, s: GameState, recentText: string):
 
   const carried = doc.items.filter((it) => s.items[it.id]?.kind === 'player' && !inj.items.includes(it.id))
   if (carried.length) {
-    out.push('\n# 调查员携带的物品')
+    out.push('\n# 玩家角色携带的物品')
     for (const it of carried) {
       inj.items.push(it.id)
-      out.push(`- ${it.name}（${it.id}）在 ${placeLabel(doc, s, s.items[it.id])}：${it.public}${it.kp ? ` ｜仅 KP：${it.kp}` : ''}`)
+      out.push(`- ${it.name}（${it.id}）在 ${placeLabel(doc, s, s.items[it.id])}：${it.public}${it.kp ? ` ｜仅主持人：${it.kp}` : ''}`)
     }
   }
 
@@ -58,7 +58,7 @@ export function buildKpContext(doc: WorldDoc, s: GameState, recentText: string):
     for (const q of quests) {
       const st = s.quests[q.id]
       inj.quests.push(q.id)
-      out.push(`- ${q.name}（${q.id}）【${st.status}】步骤 ${st.done}/${q.steps.length}：${q.steps.map((x, i) => `${i < st.done ? '✔' : '·'}${x}`).join(' ')}｜${q.public}${q.kp ? ` ｜仅 KP：${q.kp}` : ''}`)
+      out.push(`- ${q.name}（${q.id}）【${st.status}】步骤 ${st.done}/${q.steps.length}：${q.steps.map((x, i) => `${i < st.done ? '✔' : '·'}${x}`).join(' ')}｜${q.public}${q.kp ? ` ｜仅主持人：${q.kp}` : ''}`)
     }
   }
 
@@ -68,11 +68,11 @@ export function buildKpContext(doc: WorldDoc, s: GameState, recentText: string):
     out.push('\n# 世界书')
     for (const x of lore) {
       inj.lore.push(x.id)
-      out.push(`- ${x.title}${x.visibility === 'kp' ? '（仅 KP）' : ''}：${x.content}`)
+      out.push(`- ${x.title}${x.visibility === 'kp' ? '（仅主持人）' : ''}：${x.content}`)
     }
   }
 
-  if (s.facts.length) out.push('\n# KP 备忘', ...s.facts.map((f) => `- ${f.id}：${f.text}`))
+  if (s.facts.length) out.push('\n# 主持人备忘', ...s.facts.map((f) => `- ${f.id}：${f.text}`))
 
   const offstage = doc.npcs.filter((n) => !inj.npcs.includes(n.id))
   out.push(
@@ -84,14 +84,14 @@ export function buildKpContext(doc: WorldDoc, s: GameState, recentText: string):
   return { text: out.join('\n'), injected: inj }
 }
 
-/** 一个地点的完整场景：地点文字、在场 NPC（含与在场调查员的关系）、这里的物品 */
+/** 一个地点的完整场景：地点文字、在场 NPC（含与在场玩家角色的关系）、这里的物品 */
 export function renderLocation(doc: WorldDoc, s: GameState, lid: string, inj: ContextInfo['injected'] = { locations: [], npcs: [], items: [], quests: [], lore: [], relations: 0 }): string[] {
   const out: string[] = []
     const l = doc.locations.find((x) => x.id === lid)
     if (!l) return []
     inj.locations.push(l.id)
     out.push(`\n# 地点：${l.name}（${l.id}）`, `【玩家可见】${l.public}`)
-    if (l.kp.trim()) out.push(`【仅 KP】${l.kp}`)
+    if (l.kp.trim()) out.push(`【仅主持人】${l.kp}`)
     out.push(`【出口】${l.exits.map((x) => `${x.to}（${x.label || doc.locations.find((y) => y.id === x.to)?.name}）${x.hidden ? (exitOpen(s, l.id, x) ? '〔已发现〕' : '〔隐藏：玩家还不知道；确实发现时调用 reveal_exit〕') : ''}`).join('、') || '无'}`)
 
     const npcs = doc.npcs.filter((n) => s.npcs[n.id]?.location === l.id)
@@ -99,12 +99,12 @@ export function renderLocation(doc: WorldDoc, s: GameState, lid: string, inj: Co
       const st = s.npcs[n.id]
       inj.npcs.push(n.id)
       out.push(`\n## 在场 NPC：${n.name}（${n.id}）· ${n.title}${st.status ? ` ·【状态】${st.status}` : ''}${npcVars(doc, st.vars)}`, `【玩家可见】${n.public}`)
-      if (n.kp.trim()) out.push(`【仅 KP】${n.kp}`)
+      if (n.kp.trim()) out.push(`【仅主持人】${n.kp}`)
       const present = s.players.filter((p) => p.location === l.id)
       const rel = s.relations.filter((r) => r.npc === n.id && present.some((p) => p.id === r.player))
       inj.relations += rel.length
       out.push(
-        `【关系表】${rel.length ? rel.map((r) => `${r.id} 对 ${s.players.find((p) => p.id === r.player)?.name}：${r.note}`).join('；') : '和在场调查员没有过交集（第一次见面）'}`,
+        `【关系表】${rel.length ? rel.map((r) => `${r.id} 对 ${s.players.find((p) => p.id === r.player)?.name}：${r.note}`).join('；') : '和在场的玩家角色没有过交集（第一次见面）'}`,
       )
     }
     const items = doc.items.filter((it) => {
@@ -115,7 +115,7 @@ export function renderLocation(doc: WorldDoc, s: GameState, lid: string, inj: Co
       out.push('\n## 这里的物品（玩家未必已经发现）')
       for (const it of items) {
         inj.items.push(it.id)
-        out.push(`- ${it.name}（${it.id}）在 ${placeLabel(doc, s, s.items[it.id])}：${it.public}${it.kp ? ` ｜仅 KP：${it.kp}` : ''}`)
+        out.push(`- ${it.name}（${it.id}）在 ${placeLabel(doc, s, s.items[it.id])}：${it.public}${it.kp ? ` ｜仅主持人：${it.kp}` : ''}`)
       }
     }
   return out

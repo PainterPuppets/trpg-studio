@@ -31,7 +31,7 @@ export function blankDoc(title = '未命名作品', ruleset?: string): WorldDoc 
   const rs = rulesetOf(ruleset)
   const doc = bare(title, rs?.id === 'coc7')
   if (!rs) return { ...doc, meta: { ...doc.meta, ruleset: '' } }
-  return { ...doc, meta: { ...doc.meta, ruleset: rs.part.ruleset, rules: rs.part.rules }, vars: structuredClone(rs.part.vars), scripts: structuredClone(rs.part.scripts) }
+  return { ...doc, meta: { ...doc.meta, ruleset: rs.part.ruleset, rules: rs.part.rules, terms: rs.part.terms }, vars: structuredClone(rs.part.vars), scripts: structuredClone(rs.part.scripts) }
 }
 function bare(title: string, investigator: boolean): WorldDoc {
   return {

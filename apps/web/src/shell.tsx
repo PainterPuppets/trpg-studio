@@ -2,7 +2,7 @@
 import { type ReactNode, useEffect, useState } from 'react'
 
 import { SettingsModal, shortModel } from './Settings'
-import { INVESTIGATOR_TEMPLATES } from '@trpg/schema'
+import { INVESTIGATOR_TEMPLATES, termsOf } from '@trpg/schema'
 
 import { get, post, type WorkInfo, type WorldDoc } from './api'
 
@@ -32,7 +32,7 @@ export const openSettings = () => window.dispatchEvent(new Event('open-settings'
 export function NotConnected({ role }: { role: 'kp' | 'assistant' }) {
   return (
     <div className="not-connected" role="status" data-testid={`not-connected-${role}`}>
-      <span>未连接模型 · {role === 'kp' ? '试玩需要一个 KP 模型' : 'Agent 需要一个模型'}</span>
+      <span>未连接模型 · {role === 'kp' ? '试玩需要一个主持人模型' : 'Agent 需要一个模型'}</span>
       <button className="btn sm" type="button" onClick={openSettings}>
         去设置
       </button>
@@ -85,10 +85,10 @@ export function Header(props: { title: string; info?: WorkInfo; right?: ReactNod
       {props.center}
       <span className="spacer" />
       {mode && (
-        <button className="btn sm ghost" type="button" onClick={() => setSettings(true)} title={`KP：${mode.roles.kp ?? '未连接'}\nAgent：${mode.roles.assistant ?? '未连接'}\n点击设置模型`} aria-label="模型设置">
+        <button className="btn sm ghost" type="button" onClick={() => setSettings(true)} title={`主持人：${mode.roles.kp ?? '未连接'}\nAgent：${mode.roles.assistant ?? '未连接'}\n点击设置模型`} aria-label="模型设置">
           {(['kp', 'assistant'] as const).map((r) => (
             <span key={r} className={`chip ${mode.connected[r] ? 'teal' : 'red'}`}>
-              {r === 'kp' ? 'KP' : 'Agent'} · {shortModel(mode.roles[r])}
+              {r === 'kp' ? '主持人' : 'Agent'} · {shortModel(mode.roles[r])}
             </span>
           ))}
         </button>
@@ -125,7 +125,7 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
         <p className="dim" style={{ margin: 0, lineHeight: 1.7, fontSize: 13 }}>
           {doc.meta.premise}
         </p>
-        <span className="label">选择调查员（1–2 名）{doc.investigators.length ? ' · 模组提供' : ''}</span>
+        <span className="label">选择{termsOf(doc.meta).character}（1–2 名）{doc.investigators.length ? ' · 剧本提供' : ''}</span>
         {doc.investigators.map((v) => (
           <label key={v.id} className={`pick ${picked.includes(v.id) ? 'on' : ''}`}>
             <input type="checkbox" checked={picked.includes(v.id)} onChange={(e) => toggle(v.id, e.target.checked)} />

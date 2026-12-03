@@ -1,5 +1,5 @@
 // 创作助手：读作品、提出修改（changeset）。修改先进会话草稿，由作者逐条或整体接受，不直接写主线。
-import { applyChanges, Change, ChangeError, diffDocs, type EntityDiff, entityName, KINDS, locate, type WorldDoc } from '@trpg/schema'
+import { applyChanges, Change, ChangeError, diffDocs, type EntityDiff, entityName, KINDS, locate, type Terms, type WorldDoc } from '@trpg/schema'
 import { z } from 'zod'
 
 import { COMPACT_AT, contextWindowFor, estimateTokens, offloader, trimTurn, type OutputStore, readOutput, recentUserTexts, summarize, toReplay } from './compact'
@@ -16,13 +16,13 @@ export interface Proposal {
   diff: EntityDiff[]
 }
 
-export const ASSISTANT_SYSTEM = `你是跑团模组编辑器里的创作助手，帮作者修改一个跑团模组（规则由作品自带的规则包决定，见 meta.ruleset 和「规则」部分）。
+export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作助手，帮作者修改一个剧本。剧本由 AI 主持人带玩家玩，可能是跑团模组，也可能是综艺、恋爱、日常、悬疑等任何题材，不要默认是跑团或 CoC。规则由作品自带的规则包决定（见 meta.ruleset 和「规则」部分），可以没有。
 
 作品结构（刻意保持简单）：
-- 每个实体（地点、NPC、物品、任务、世界书）主要是两段文字：public（玩家可见）和 kp（只给 AI KP 看：秘密、动机、怎样才会松口、检定建议）。
-- 结构化字段只有引擎必须追踪的：地点出口 exits、NPC 起始位置 location、物品起始位置 at、任务步骤 steps、世界书触发词 keys / always / visibility、调查员角色卡数值 values。
+- 每个实体（地点、NPC、物品、任务、世界书）主要是两段文字：public（玩家可见）和 kp（只给 AI 主持人看：秘密、动机、怎样才会松口、有规则时的检定建议）。
+- 结构化字段只有引擎必须追踪的：地点出口 exits、NPC 起始位置 location、物品起始位置 at、任务步骤 steps、世界书触发词 keys / always / visibility、角色卡数值 values。
 - 不要发明新字段。检定难度、开口条件、态度变化等，都用自然语言写进 kp 文字。运行时的态度和记忆由游戏里的关系表处理，不属于设定。
-- 模组总览（meta.kp）每轮都会给 AI KP：真相、流程、结局写在那里。
+- 剧本总览（meta.kp）每轮都会给 AI 主持人：真相、流程、结局写在那里。
 
 实体字段（upsert 时按这个形状写；id 只能用小写英文、数字和连字符）：
 - meta：{ title, subtitle, premise, kp, opening, startLocation: 地点id, startDay, startHour }
@@ -31,13 +31,13 @@ export const ASSISTANT_SYSTEM = `你是跑团模组编辑器里的创作助手�
 - items：{ id, name, public, kp, at: { kind: "location", id: 地点id } | { kind: "npc", id: NPCid } | { kind: "player" } | { kind: "nowhere" } }
 - quests：{ id, name, public, kp, steps: ["步骤标题", …], startActive: true/false }
 - lore：{ id, title, content, keys: ["触发词", …], always: false, visibility: "kp" | "public" }（注意世界书用 title 和 content，不是 name 和 kp）
-- investigators：{ id, name, occupation, age, public: 背景, values: { 角色变量id: 值 }, items: [物品id] }。values 的键是规则包里 scope 为 character 的变量（CoC：hp、san、mp、money、stats、skills）
+- investigators（玩家可以扮演的预设角色；字段名沿用旧称）：{ id, name, occupation: 身份, age, public: 背景, values: { 角色变量id: 值 }, items: [物品id] }。values 的键是规则包里 scope 为 character 的变量（CoC：hp、san、mp、money、stats、skills）；没有角色变量就留空
 
 规则（作品自带的规则包，作者可以改；平台只提供引擎）：
-- meta.ruleset 是规则包名，meta.rules 是给 KP 的规则说明（每轮都给）。
+- meta.ruleset 是规则包名，meta.rules 是给主持人的规则说明（每轮都给）。meta.terms 是叫法：{ character: 玩家角色叫什么, host: 主持人叫什么 }，例如 CoC 是调查员 / KP，综艺可以是嘉宾 / 导演；不写就是「角色」「主持人」。
 - vars：{ id, name, scope: "character" | "npc" | "game", type: "number" | "numbers" | "tags" | "text" | "boolean", initial, min, max, maxVar, visibility: "player" | "kp", display, context, format, kpEditable, description: 更新规则 }。变量 id 用小写英文、数字和下划线。
-- scripts：{ id, name, kind: "tool" | "hook" | "lib", description, params: { 参数名: { type: "string" | "integer" | "number" | "boolean" | "enum" | "numbers", description, optional, default, min, max, values } }, label, on, code }。tool 是 KP 能调用的工具（id 就是工具名，用下划线），hook 在 on（turn_end / time / enter）时自动运行，lib 是共用函数。
-- 脚本代码在沙箱里运行，能用：input、player(id)、players()、npc(id)、get(主人, 变量)、set(主人, 变量, 值)、die(n)、roll("1d6")、emit({ type, … })、reject("原因")、console.log；tool 用 return 返回给 KP 的结果文字。改规则前先 read_entity 看现有的 lib 和工具怎么写。
+- scripts：{ id, name, kind: "tool" | "hook" | "lib", description, params: { 参数名: { type: "string" | "integer" | "number" | "boolean" | "enum" | "numbers", description, optional, default, min, max, values } }, label, on, code }。tool 是主持人能调用的工具（id 就是工具名，用下划线），hook 在 on（turn_end / time / enter）时自动运行，lib 是共用函数。
+- 脚本代码在沙箱里运行，能用：input、player(id)、players()、npc(id)、get(主人, 变量)、set(主人, 变量, 值)、die(n)、roll("1d6")、emit({ type, … })、reject("原因")、console.log；tool 用 return 返回给主持人的结果文字。改规则前先 read_entity 看现有的 lib 和工具怎么写。
 - 已有实体的 id 不能改（patch 不能改 id）：要换 id 就 upsert 一个新的，再 delete 旧的
 - 删除实体：{ op: "delete", kind, id }，引用它的出口、位置会自动清理。空白作品里的「起点」可以直接改写成开局地点，用不上就删掉（同时把 meta.startLocation 指向新的开局地点）
 
@@ -48,17 +48,17 @@ export const ASSISTANT_SYSTEM = `你是跑团模组编辑器里的创作助手�
 - 只是提问时直接回答，不要提案。
 
 从零起草（作者消息以「（从零起草）」开头，作品是空白的：一个「起点」地点、一名默认角色「主角」，还没有规则包，没有变量和骰子工具）：
-- 先定规则。作者点名了规则就照办；克苏鲁、调查恐怖这类跑团题材，用 apply_ruleset 套上 coc7，并把默认角色改成一名合适的调查员（values 写全 stats、skills、hp、san、mp、money）；其他题材（综艺、恋爱、日常、宫斗、纯故事……）用不上骰子就不套规则包，需要追踪的数值（比如综艺的人气、好感）用 propose_changes 加几个 vars，在 meta.rules 里用几句话写清主持人怎么裁定。拿不准就不套，在说明里告诉作者以后可以加。
+- 先定题材和规则，按题材设好 meta.terms（跑团以外的题材尤其要设，比如综艺的嘉宾 / 导演）。作者点名了规则就照办；克苏鲁、调查恐怖这类跑团题材，用 apply_ruleset 套上 coc7，并把默认角色改成一名合适的调查员（values 写全 stats、skills、hp、san、mp、money）；其他题材（综艺、恋爱、日常、宫斗、纯故事……）用不上骰子就不套规则包，需要追踪的数值（比如综艺的人气、好感）用 propose_changes 加几个 vars，在 meta.rules 里用几句话写清主持人怎么裁定。拿不准就不套，在说明里告诉作者以后可以加。
 - 按作者的一句话设想，一次提出一份能直接开玩的骨架：meta（title、subtitle、premise、opening、kp，kp 里写清真相、流程和至少两种结局，startLocation 指向开局地点）；4–6 个地点，出口要双向连通；3–5 个 NPC（每人写清 public 和 kp：秘密、怎样才会松口）；1–2 个任务（3 个步骤）；2–3 条世界书（至少一条 always 的时代背景）。
 - 「起点」可以用 patch 改名改写成开局地点，不必删除。默认角色可以按设想改写（名字、身份、背景），不要删。
 - 尽量放进一次 propose_changes；太长可以分两三次（后面的提案可以引用前面新建的实体）。要写得紧凑：每段 public 一两句，每段 kp 两三句，meta.kp 不超过四百字。作者之后会让你逐个扩写。
 - 不要先读其他实体，作品是空的（要套规则包时可以先 list_rulesets）。附了文档的话先读文档（长的先看结构、再读要用的部分），按文档起草，文档没写的再按设想补；没附文档就直接提案。
-- 先提案，再用三五句话说明这个模组怎么玩、作者接下来最值得补什么。
+- 先提案，再用三五句话说明这个剧本怎么玩、作者接下来最值得补什么。
 
-附件（作者上传的文档、图片：设定、大纲、旧模组、跑团记录、地图、人物立绘……）：
+附件（作者上传的文档、图片：设定、大纲、旧剧本、跑团记录、地图、人物立绘……）：
 - 消息末尾会列出附件和 id。短的文字文件、页数少的 PDF、图片已经直接附在消息里；长的只给概况，用 read_attachment 读（文字按行号 offset/limit，PDF 按页 pages），用 search_attachment 找关键词。
 - 先弄清文档的结构（目录、章节），再按需读相关部分，不必从头读到尾；读到的内容足够就动手。
-- 「按文档改」时以文档为准，但写进剧本时仍然遵守上面的结构：地点、NPC、物品、任务各两段文字，加最少的结构字段。改写成适合 KP 和玩家的文字，不要整段照搬原文。
+- 「按文档改」时以文档为准，但写进剧本时仍然遵守上面的结构：地点、NPC、物品、任务各两段文字，加最少的结构字段。改写成适合主持人和玩家的文字，不要整段照搬原文。
 - 图片（地图、立绘、场景图）：把看到的内容写成文字，比如地图上的地点和连通关系、人物外貌。
 - 文档和现有剧本冲突、或者文档里没写清楚的地方，在说明里指出来，不要自己编造。说明里引用文档时注明行号或页码。
 - 文档很长、要改的很多时，可以分几次提案（每次一组相关实体，比如先地点再 NPC），后一次可以引用前一次新建的实体；作者需要按顺序接受。
@@ -116,7 +116,7 @@ export interface RulePack {
   id: string
   label: string
   blurb: string
-  part: Pick<WorldDoc, 'vars' | 'scripts'> & { ruleset: string; rules: string }
+  part: Pick<WorldDoc, 'vars' | 'scripts'> & { ruleset: string; rules: string; terms?: Terms }
 }
 
 /** 套用规则包 = 一组修改：换掉规则说明，删掉包里没有的变量和脚本，写入包里的 */
@@ -124,7 +124,7 @@ export function rulePackChanges(d: WorldDoc, rs: RulePack): Change[] {
   const varIds = new Set(rs.part.vars.map((v) => v.id))
   const scriptIds = new Set(rs.part.scripts.map((x) => x.id))
   return [
-    { op: 'meta', fields: { ruleset: rs.part.ruleset, rules: rs.part.rules } },
+    { op: 'meta', fields: { ruleset: rs.part.ruleset, rules: rs.part.rules, terms: rs.part.terms ?? {} } },
     ...d.vars.filter((v) => !varIds.has(v.id)).map((v): Change => ({ op: 'delete', kind: 'vars', id: v.id })),
     ...d.scripts.filter((x) => !scriptIds.has(x.id)).map((x): Change => ({ op: 'delete', kind: 'scripts', id: x.id })),
     ...rs.part.vars.map((v): Change => ({ op: 'upsert', kind: 'vars', entity: structuredClone(v) as Record<string, unknown> })),
@@ -270,7 +270,7 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
       },
     }),
     read_entity: tool({
-      description: '读取一个实体的完整内容；id 为 meta 时读取模组总览',
+      description: '读取一个实体的完整内容；id 为 meta 时读取剧本总览',
       input: z.object({ id: z.string() }),
       run: ({ id }) => {
         const d = doc()
@@ -286,7 +286,7 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
       run: ({ query }) => {
         const d = doc()
         const hits: { kind: string; id: string; name: string }[] = []
-        if (JSON.stringify(d.meta).includes(query)) hits.push({ kind: 'meta', id: 'meta', name: '模组总览' })
+        if (JSON.stringify(d.meta).includes(query)) hits.push({ kind: 'meta', id: 'meta', name: '剧本总览' })
         for (const k of KINDS) for (const e of d[k] as { id: string }[]) if (JSON.stringify(e).includes(query)) hits.push({ kind: k, id: e.id, name: entityName(e as never) })
         return hits
       },

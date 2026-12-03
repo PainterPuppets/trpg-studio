@@ -1,7 +1,7 @@
 // 实体表单：每个实体两段文字（玩家可见 / 仅 KP），加上引擎必需的少量结构。
 import { useEffect, useMemo, useState } from 'react'
 
-import { KIND_LABEL as KIND_NAME, references } from '@trpg/schema'
+import { kindLabel, references, sp, termsOf } from '@trpg/schema'
 
 import type { Change, Issue, WorldDoc } from './api'
 
@@ -22,6 +22,7 @@ export function EntityForm(props: {
   onDirty?: (n: number) => void
 }) {
   const { doc, kind, id } = props
+  const T = termsOf(doc.meta)
   const original: Rec | undefined = useMemo(() => (kind === 'meta' ? doc.meta : (doc[kind] as Rec[]).find((e) => e.id === id)), [doc, kind, id])
   const [d, setD] = useState<Rec | undefined>(original)
   const [busy, setBusy] = useState(false)
@@ -33,7 +34,7 @@ export function EntityForm(props: {
 
   const set = (k: string, v: unknown) => setD({ ...d, [k]: v })
   const changed = Object.keys({ ...original, ...d }).filter((k) => JSON.stringify(original[k]) !== JSON.stringify(d[k]))
-  const name = kind === 'meta' ? '模组总览' : (d.name ?? d.title)
+  const name = kind === 'meta' ? '剧本总览' : (d.name ?? d.title)
   /** 应用到编辑中；返回是否成功（顶栏保存 / 试玩前会先调它，失败就停下） */
   const save = async (): Promise<boolean> => {
     if (!changed.length) return true
@@ -82,10 +83,10 @@ export function EntityForm(props: {
   return (
     <div className={`form ${busy ? 'busy' : ''}`}>
       <div className="row">
-        <span className="label">{KIND_NAME[kind]}</span>
+        <span className="label">{kindLabel(kind, doc.meta)}</span>
         <span className="mono mute">{kind === 'meta' ? '' : id}</span>
         <span className="spacer" />
-        <button className="btn sm" type="button" onClick={() => props.onAsk(`${KIND_NAME[kind]}「${name}」(${kind === 'meta' ? 'meta' : id})`)}>
+        <button className="btn sm" type="button" onClick={() => props.onAsk(`${kindLabel(kind, doc.meta)}「${name}」(${kind === 'meta' ? 'meta' : id})`)}>
           @ 问 Agent
         </button>
       </div>
@@ -107,9 +108,23 @@ export function EntityForm(props: {
           </div>
           {text('premise', '前情 · 玩家可见', '开局前告诉玩家的委托与背景', 5)}
           {text('opening', '开场叙述', '试玩开始时的第一段文字', 4)}
-          {kpText('kp', '模组总览 · 仅 KP（每轮都给 AI）', '真相、模组流程、高潮与结局、主持要点。用自然语言写，AI 会自己理解。', 16)}
+          {kpText('kp', sp(`剧本总览 · 仅${T.host}（每轮都给 AI）`), '真相、剧情流程、高潮与结局、主持要点。用自然语言写，AI 会自己理解。', 16)}
           {line('ruleset', '规则包')}
-          {kpText('rules', '规则说明 · 仅 KP（每轮都给 AI）', '这套规则怎么用：什么时候检定、难度怎么定、孤注一掷的后果从哪来……接在平台的主持协议后面。', 10)}
+          <div className="grid2">
+            {(['character', 'host'] as const).map((k) => (
+              <label className="field" key={k}>
+                <span className="label">叫法 · {k === 'character' ? '玩家扮演的' : '主持的 AI'}</span>
+                <input
+                  value={(d.terms as Record<string, string> | undefined)?.[k] ?? ''}
+                  placeholder={k === 'character' ? '角色（CoC：调查员；综艺：嘉宾）' : '主持人（CoC：KP；综艺：导演）'}
+                  maxLength={8}
+                  readOnly={ro}
+                  onChange={(e) => set('terms', { ...((d.terms as Record<string, string>) ?? {}), [k]: e.target.value || undefined })}
+                />
+              </label>
+            ))}
+          </div>
+          {kpText('rules', sp(`规则说明 · 仅${T.host}（每轮都给 AI）`), '这套规则怎么用：什么时候检定、难度怎么定、孤注一掷的后果从哪来……接在平台的主持协议后面。', 10)}
           <div className="grid2">
             <label className="field">
               <span className="label">开局地点</span>
@@ -135,7 +150,7 @@ export function EntityForm(props: {
         <>
           {line('name', '名称')}
           {text('public', '玩家可见描述', '玩家走进来时看到、听到、闻到的')}
-          {kpText('kp', 'KP 说明 · 只给 AI 看', '这里藏着什么、需要什么检定、会发生什么。直接写成句子。')}
+          {kpText('kp', sp(`${T.host}说明 · 只给 AI 看`), '这里藏着什么、需要什么检定、会发生什么。直接写成句子。')}
           <div className="field">
             <span className="label">出口</span>
             {(d.exits as Rec[]).map((x, i) => (
@@ -185,13 +200,13 @@ export function EntityForm(props: {
           <label className="field">
             <span className="label">开局所在地点</span>
             <select value={d.location ?? ''} onChange={(e) => set('location', e.target.value || null)} disabled={ro}>
-              <option value="">（未登场 · 由 KP 安排出场）</option>
+              <option value="">{sp(`（未登场 · 由${T.host}安排出场）`)}</option>
               {locOptions}
             </select>
             <span className="hint">决定试玩时「在场的人」显示谁。之后的移动由 AI 通过引擎完成。</span>
           </label>
           {text('public', '玩家可见', '外貌、言行、第一印象——玩家一眼能知道的')}
-          {kpText('kp', '仅 KP 与 AI 可见', '秘密、动机、怎么扮演、什么情况下会松口、建议用什么检定。写成自然语言，不需要拆字段。对调查员的态度变化在游戏里由关系表记录。', 12)}
+          {kpText('kp', sp(`仅${T.host}与 AI 可见`), `秘密、动机、怎么扮演、什么情况下会松口、建议用什么检定。写成自然语言，不需要拆字段。对${T.character}的态度变化在游戏里由关系表记录。`, 12)}
         </>
       )}
 
@@ -211,7 +226,7 @@ export function EntityForm(props: {
               >
                 <option value="location">在某个地点</option>
                 <option value="npc">在某个 NPC 身上</option>
-                <option value="player">调查员随身</option>
+                <option value="player">{T.character}随身</option>
                 <option value="nowhere">不在场</option>
               </select>
             </label>
@@ -231,7 +246,7 @@ export function EntityForm(props: {
             )}
           </div>
           {text('public', '玩家可见', '拿到手时看到的样子')}
-          {kpText('kp', '仅 KP', '它意味着什么、怎样才能拿到')}
+          {kpText('kp', sp(`仅${T.host}`), '它意味着什么、怎样才能拿到')}
         </>
       )}
 
@@ -248,7 +263,7 @@ export function EntityForm(props: {
             <span className="hint">完成与否由 AI 根据剧情判断，并通过引擎记账；不需要写条件。</span>
           </label>
           {text('public', '玩家可见', '任务栏里的说明')}
-          {kpText('kp', '仅 KP', '真正的目标、什么时候算完成')}
+          {kpText('kp', sp(`仅${T.host}`), '真正的目标、什么时候算完成')}
         </>
       )}
 
@@ -266,7 +281,7 @@ export function EntityForm(props: {
               <span>常驻（每轮都注入）</span>
             </label>
             <select value={d.visibility} onChange={(e) => set('visibility', e.target.value)} disabled={ro} style={{ width: 'auto' }}>
-              <option value="kp">仅 KP</option>
+              <option value="kp">{sp(`仅${T.host}`)}</option>
               <option value="public">玩家也可以知道</option>
             </select>
           </div>
@@ -294,7 +309,7 @@ export function EntityForm(props: {
               <label className="field">
                 <span className="label">属于</span>
                 <select value={d.scope} onChange={(e) => set('scope', e.target.value)} disabled={ro} aria-label="属于">
-                  <option value="character">每个调查员</option>
+                  <option value="character">每个{T.character}</option>
                   <option value="npc">每个 NPC</option>
                   <option value="game">整局</option>
                 </select>
@@ -311,7 +326,7 @@ export function EntityForm(props: {
               </label>
             </div>
           </div>
-          {text('description', '更新规则 · 给 KP 看', '什么时候变、怎么变。KP 每轮都能看到。', 4)}
+          {text('description', sp(`更新规则 · 给${T.host}看`), sp(`什么时候变、怎么变。${T.host}每轮都能看到。`), 4)}
           <div className="grid2">
             <JsonField label="初值" value={d.initial} onChange={(v) => set('initial', v)} readOnly={ro} />
             <div className="grid2">
@@ -324,7 +339,7 @@ export function EntityForm(props: {
               <span className="label">谁能看到</span>
               <select value={d.visibility} onChange={(e) => set('visibility', e.target.value)} disabled={ro} aria-label="谁能看到">
                 <option value="player">玩家（显示在角色卡上）</option>
-                <option value="kp">只有 KP</option>
+                <option value="kp">{sp(`只有${T.host}`)}</option>
               </select>
             </label>
             <label className="field">
@@ -344,11 +359,11 @@ export function EntityForm(props: {
             <div className="row">
               <label className="row" style={{ gap: 6 }}>
                 <input type="checkbox" checked={!!d.context} onChange={(e) => set('context', e.target.checked)} disabled={ro} />
-                <span>每轮给 KP 看当前值</span>
+                <span>{sp(`每轮给${T.host}看当前值`)}</span>
               </label>
               <label className="row" style={{ gap: 6 }}>
                 <input type="checkbox" checked={!!d.kpEditable} onChange={(e) => set('kpEditable', e.target.checked)} disabled={ro} />
-                <span>KP 可以直接改（set_var）</span>
+                <span>{sp(`${T.host}可以直接改`)}（set_var）</span>
               </label>
             </div>
           </div>
@@ -363,7 +378,7 @@ export function EntityForm(props: {
               <label className="field">
                 <span className="label">种类</span>
                 <select value={d.kind} onChange={(e) => set('kind', e.target.value)} disabled={ro} aria-label="种类">
-                  <option value="tool">工具（KP 调用）</option>
+                  <option value="tool">{sp(`工具（${T.host}调用）`)}</option>
                   <option value="hook">自动运行</option>
                   <option value="lib">共用函数</option>
                 </select>
@@ -375,7 +390,7 @@ export function EntityForm(props: {
                     <option value="">（未设置）</option>
                     <option value="turn_end">每回合结束</option>
                     <option value="time">时间推进后</option>
-                    <option value="enter">调查员进入地点后</option>
+                    <option value="enter">{T.character}进入地点后</option>
                   </select>
                 </label>
               ) : (
@@ -383,13 +398,13 @@ export function EntityForm(props: {
               )}
             </div>
           </div>
-          {text('description', d.kind === 'tool' ? '说明 · 给 KP 看（什么时候用）' : '说明', '', 3)}
+          {text('description', d.kind === 'tool' ? sp(`说明 · 给${T.host}看（什么时候用）`) : '说明', '', 3)}
           {d.kind === 'tool' && <JsonField label="参数（JSON：名字 → { type, description, optional, default, min, max, values }）" value={d.params} onChange={(v) => set('params', v ?? {})} readOnly={ro} rows={6} />}
           <label className="field">
             <span className="label">代码（JavaScript）</span>
             <textarea className="code" rows={18} spellCheck={false} value={d.code ?? ''} onChange={(e) => set('code', e.target.value)} readOnly={ro} aria-label="代码" />
             <span className="hint">
-              在沙箱里运行。能用：input、player(id)、players()、npc(id)、get / set(主人, 变量, 值)、die(n)、roll('1d6')、emit(事件)、reject(原因)、console.log。工具用 return 返回给 KP 的结果文字。
+              在沙箱里运行。能用：input、player(id)、players()、npc(id)、get / set(主人, 变量, 值)、die(n)、roll('1d6')、emit(事件)、reject(原因)、console.log。{sp(`工具用 return 返回给${T.host}的结果文字。`)}
             </span>
           </label>
         </>

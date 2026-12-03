@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { applyChanges, type FileTree, normalizeDoc, parseModule, serializeModule, WorldDoc } from '../src'
-import { DEMO_SEED as seed } from '../src/seed'
+import { applyChanges, type FileTree, normalizeDoc, parseModule, serializeModule, sp, termsOf, WorldDoc } from '../src'
+import { blankDoc, DEMO_SEED as seed, NO_RULESET } from '../src/seed'
 
 const parseOk = (files: FileTree) => {
   const r = parseModule(files)
@@ -80,5 +80,20 @@ describe('文件夹格式', () => {
     const files = serializeModule(seed)
     expect(files['world/places/han-room.md']).toMatch(/to: ferry-dock\n\s+label: 翻窗出去 · 渡口\n\s+hidden: true/)
     expect(WorldDoc.parse(parseOk(files)).locations.find((l) => l.id === 'han-room')!.exits.find((x) => x.to === 'ferry-dock')!.hidden).toBe(true)
+  })
+})
+
+describe('叫法（terms）', () => {
+  it('CoC 规则包叫调查员 / KP，写在 rules.md 里，存取不丢；不写就是角色 / 主持人；编辑叫法只改 rules.md', () => {
+    expect(termsOf(seed.meta)).toEqual({ character: '调查员', host: 'KP' })
+    expect(termsOf(blankDoc('x', NO_RULESET).meta)).toEqual({ character: '角色', host: '主持人' })
+    expect(sp('仅KP与 AI 可见')).toBe('仅 KP 与 AI 可见')
+    expect(sp('仅主持人与 AI 可见')).toBe('仅主持人与 AI 可见')
+    const files = serializeModule(seed)
+    const next = applyChanges(seed, [{ op: 'meta', fields: { terms: { character: '嘉宾', host: '导演' } } }])
+    const out = serializeModule(next, files)
+    const changed = Object.keys(out).filter((k) => out[k] !== files[k])
+    expect(changed).toEqual(['rules/rules.md'])
+    expect(termsOf(parseModule(out).doc!.meta)).toEqual({ character: '嘉宾', host: '导演' })
   })
 })

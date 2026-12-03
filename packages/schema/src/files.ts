@@ -151,7 +151,7 @@ export function parseModule(files: FileTree): ParseResult {
   const sources: Record<string, string> = {}
   const raw: Record<Kind, Record<string, unknown>[]> = { locations: [], npcs: [], items: [], quests: [], lore: [], investigators: [], vars: [], scripts: [] }
   let meta: Record<string, unknown> | null = null
-  let rules: { ruleset: string; rules: string } | null = null
+  let rules: { ruleset: string; rules: string; terms?: Record<string, unknown> } | null = null
   const itemAt: { path: string; rec: Record<string, unknown>; at: string }[] = []
   const seen = new Map<string, string>()
   const paths = Object.keys(files).filter((p) => (p.endsWith('.md') || p.endsWith('.js')) && !skipped(p)).sort((a, b) => a.localeCompare(b))
@@ -180,7 +180,7 @@ export function parseModule(files: FileTree): ParseResult {
         continue
       }
       sources['rules/rules'] = path
-      rules = { ruleset: str(fm.name) ?? '', rules: body.trim() }
+      rules = { ruleset: str(fm.name) ?? '', rules: body.trim(), ...(fm.terms && typeof fm.terms === 'object' ? { terms: fm.terms as Record<string, unknown> } : {}) }
       continue
     }
     const kind: Kind | 'meta' | undefined = type === 'module' ? 'meta' : KIND_OF[type]
@@ -336,7 +336,8 @@ const section = (name: string, text: string) => (text.trim() ? `## ${name}\n\n${
 const file = (fm: Record<string, unknown>, body: string) => `---\n${yaml(fm)}\n---\n${body.trim() ? `\n${body.trim()}\n` : ''}`
 
 export function renderRules(m: Meta): string {
-  return file({ type: 'rules', name: m.ruleset ?? '' }, m.rules)
+  const terms = Object.fromEntries(Object.entries(m.terms ?? {}).filter(([, v]) => v))
+  return file({ type: 'rules', name: m.ruleset ?? '', ...(Object.keys(terms).length ? { terms } : {}) }, m.rules)
 }
 const jsFile = (fm: Record<string, unknown>, code: string) => `/*---\n${yaml(fm)}\n---*/\n${code.trim() ? `\n${code.replace(/\s+$/, '')}\n` : ''}`
 
@@ -456,11 +457,11 @@ export function serializeModule(doc: WorldDoc, prev?: FileTree): FileTree {
     for (let n = 2; !oldPath && path in out; n++) path = defaultPath(kind, `${id}-${n}`, sk)
     out[path] = render()
   }
-  const metaOnly = (m: Meta) => ({ ...m, ruleset: undefined, rules: undefined })
+  const metaOnly = (m: Meta) => ({ ...m, ruleset: undefined, rules: undefined, terms: undefined })
   place('meta/meta', 'meta', 'meta', !!old?.doc && same(metaOnly(old.doc.meta), metaOnly(doc.meta)), () => renderMeta(doc.meta))
   if (doc.meta.ruleset !== undefined) {
     const oldPath = old?.sources['rules/rules']
-    const unchanged = !!old?.doc && old.doc.meta.ruleset === doc.meta.ruleset && old.doc.meta.rules === doc.meta.rules
+    const unchanged = !!old?.doc && old.doc.meta.ruleset === doc.meta.ruleset && old.doc.meta.rules === doc.meta.rules && same(old.doc.meta.terms ?? {}, doc.meta.terms ?? {})
     out[oldPath ?? RULES_PATH] = oldPath && unchanged ? prev![oldPath] : renderRules(doc.meta)
   }
   for (const kind of KINDS) {

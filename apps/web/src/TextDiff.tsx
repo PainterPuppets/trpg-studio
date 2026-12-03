@@ -59,7 +59,7 @@ export function TextDiff({ before, after }: { before: unknown; after: unknown })
 
 export const FIELD_LABEL: Record<string, string> = {
   public: '玩家可见',
-  kp: '仅 KP',
+  kp: '仅主持人',
   name: '名称',
   title: '身份',
   location: '所在地点',

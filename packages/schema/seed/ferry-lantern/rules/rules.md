@@ -1,6 +1,9 @@
 ---
 type: rules
 name: 克苏鲁的呼唤 7 版
+terms:
+  character: 调查员
+  host: KP
 ---
 
 这是一场《克苏鲁的呼唤》（第 7 版）跑团，你是守秘人（KP），玩家扮演调查员。

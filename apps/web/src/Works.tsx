@@ -113,7 +113,7 @@ function DraftBox() {
         setBusy(false)
         return
       }
-      const text = idea.trim() || (files.length > 1 ? '按附件里的设定集起草这个模组。' : '按附件里的文档起草这个模组。')
+      const text = idea.trim() || (files.length > 1 ? '按附件里的设定集起草这个剧本。' : '按附件里的文档起草这个剧本。')
       sessionStorage.setItem('agentAutoSend', JSON.stringify({ sid: j.sid, text: `${DRAFT_PREFIX}${text}`, attachments: j.attachments }))
       navigate(`/w/${j.id}`)
     } catch (e) {
@@ -124,7 +124,7 @@ function DraftBox() {
   return (
     <section
       className={`draftbox${dragging ? ' dragging' : ''}`}
-      aria-label="AI 起草新模组"
+      aria-label="AI 起草新剧本"
       onDragOver={(e) => {
         if (!e.dataTransfer.types.includes('Files')) return
         e.preventDefault()
@@ -140,8 +140,8 @@ function DraftBox() {
         add(e.dataTransfer.files)
       }}
     >
-      <h2>想做一个什么样的模组？</h2>
-      <p className="dim">写一句设想，或者把设定集、故事大纲、旧模组、地图拖进来。AI 会读完再起草一份能玩的模组，你审阅、试玩，满意了再保存。</p>
+      <h2>想做一个什么样的剧本？</h2>
+      <p className="dim">写一句设想，或者把设定集、故事大纲、旧剧本、地图拖进来。AI 会读完再起草一份能玩的剧本，你审阅、试玩，满意了再保存。</p>
       <div className={`cbox${noAgent ? ' off' : ''}`}>
         {noAgent && (
           <div className="cbox-banner" role="status" data-testid="not-connected-assistant">
@@ -168,7 +168,7 @@ function DraftBox() {
           </div>
         )}
         <textarea
-          aria-label="模组设想"
+          aria-label="剧本设想"
           rows={3}
           value={idea}
           disabled={busy}
@@ -251,8 +251,8 @@ function NewWork({ onClose }: { onClose: () => void }) {
   }
 
   const options: { id: Starter; label: string; hint: string }[] = [
-    { id: 'demo', label: '示例模组「渡口夜灯」', hint: '原创的入门模组：7 个地点、5 个 NPC、两条任务。' },
-    { id: 'blank', label: '空白剧本', hint: '只有一个起始地点和一名默认调查员，从头自己写。' },
+    { id: 'demo', label: '示例剧本「渡口夜灯」', hint: '原创的 CoC 入门模组：7 个地点、5 个 NPC、两条任务。' },
+    { id: 'blank', label: '空白剧本', hint: '只有一个起始地点和一名默认角色，从头自己写。' },
   ]
   return (
     <div className="modal-bg" onClick={onClose}>
