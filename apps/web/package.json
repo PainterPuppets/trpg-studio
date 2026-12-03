@@ -17,11 +17,13 @@
     "ai": "7.0.188",
     "fflate": "^0.8.3",
     "hono": "^4.13.23",
+    "mammoth": "^1.13.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
+    "unpdf": "^2.2.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {

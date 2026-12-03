@@ -65,6 +65,14 @@ export function threadTitle(raw: string) {
     .trim()
   return (t.length > 24 ? `${t.slice(0, 24)}…` : t) || '新对话'
 }
+export interface AttachmentInfo {
+  id: string
+  name: string
+  kind: string
+  size: number
+  chars: number
+  truncated: boolean
+}
 export interface ThreadRow {
   id: string
   session_id: string
@@ -130,6 +138,13 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
   )`)
   const mcols = new Set((db.prepare('PRAGMA table_info(messages)').all() as { name: string }[]).map((c) => c.name))
   if (!mcols.has('thread_id')) db.exec('ALTER TABLE messages ADD COLUMN thread_id TEXT')
+  // 消息带的附件（id 列表）
+  if (!mcols.has('attachments')) db.exec('ALTER TABLE messages ADD COLUMN attachments TEXT')
+  // 附件：上传时提取好的纯文本。挂在工作区上，同一个剧本的各段对话都能引用
+  db.exec(`CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, kind TEXT NOT NULL,
+    size INTEGER NOT NULL, chars INTEGER NOT NULL, truncated INTEGER NOT NULL DEFAULT 0, text TEXT NOT NULL, created_at TEXT NOT NULL
+  )`)
   // 旧数据：每个会话已有的消息归成一段对话
   for (const r of db.prepare('SELECT session_id, MIN(created_at) AS first, MAX(created_at) AS last FROM messages WHERE thread_id IS NULL GROUP BY session_id').all() as { session_id: string; first: string; last: string }[]) {
     const tid = newId('t')
@@ -158,6 +173,10 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
   type Arg = string | number | null
   const one = <T>(sql: string, ...args: Arg[]) => db.prepare(sql).get(...args) as T | undefined
   const all = <T>(sql: string, ...args: Arg[]) => db.prepare(sql).all(...args) as T[]
+  const attachmentInfo = (id: string): AttachmentInfo | null => {
+    const r = one<Omit<AttachmentInfo, 'truncated'> & { truncated: number }>('SELECT id, name, kind, size, chars, truncated FROM attachments WHERE id = ?', id)
+    return r ? { ...r, truncated: !!r.truncated } : null
+  }
   const run = (sql: string, ...args: Arg[]) => db.prepare(sql).run(...args)
 
   const insertTurn = (saveId: string, t: TurnInput, state: unknown) => {
@@ -301,16 +320,32 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
       (thread === null
         ? []
         : thread === undefined
-          ? all<{ id: number; role: string; content: string; reads: string | null; changeset_id: string | null; thread_id: string | null; created_at: string }>('SELECT * FROM messages WHERE session_id = ? ORDER BY id', sid)
-          : all<{ id: number; role: string; content: string; reads: string | null; changeset_id: string | null; thread_id: string | null; created_at: string }>('SELECT * FROM messages WHERE session_id = ? AND thread_id = ? ORDER BY id', sid, thread)
-      ).map((m) => ({
-        ...m,
-        reads: m.reads ? (JSON.parse(m.reads) as string[]) : [],
-      })),
-    addMessage(sid: string, role: 'user' | 'assistant', content: string, reads: string[] = [], changesetId: string | null = null, thread: string | null = null) {
-      run('INSERT INTO messages (session_id, role, content, reads, changeset_id, thread_id, created_at) VALUES (?,?,?,?,?,?,?)', sid, role, content, JSON.stringify(reads), changesetId, thread, now())
+          ? all<{ id: number; role: string; content: string; reads: string | null; changeset_id: string | null; thread_id: string | null; attachments: string | null; created_at: string }>('SELECT * FROM messages WHERE session_id = ? ORDER BY id', sid)
+          : all<{ id: number; role: string; content: string; reads: string | null; changeset_id: string | null; thread_id: string | null; attachments: string | null; created_at: string }>('SELECT * FROM messages WHERE session_id = ? AND thread_id = ? ORDER BY id', sid, thread)
+      ).map((m) => {
+        const ids = m.attachments ? (JSON.parse(m.attachments) as string[]) : []
+        return { ...m, reads: m.reads ? (JSON.parse(m.reads) as string[]) : [], attachments: ids.map(attachmentInfo).filter((x): x is AttachmentInfo => !!x) }
+      }),
+    addMessage(sid: string, role: 'user' | 'assistant', content: string, reads: string[] = [], changesetId: string | null = null, thread: string | null = null, attachments: string[] = []) {
+      run('INSERT INTO messages (session_id, role, content, reads, changeset_id, thread_id, attachments, created_at) VALUES (?,?,?,?,?,?,?,?)', sid, role, content, JSON.stringify(reads), changesetId, thread, attachments.length ? JSON.stringify(attachments) : null, now())
       if (thread) run('UPDATE threads SET updated_at = ? WHERE id = ?', now(), thread)
     },
+    // ---------- 附件 ----------
+    addAttachment(sid: string, a: { name: string; kind: string; size: number; text: string; truncated: boolean }) {
+      session(sid)
+      const id = newId('att')
+      run('INSERT INTO attachments (id, session_id, name, kind, size, chars, truncated, text, created_at) VALUES (?,?,?,?,?,?,?,?,?)', id, sid, a.name, a.kind, a.size, a.text.length, a.truncated ? 1 : 0, a.text, now())
+      return attachmentInfo(id)!
+    },
+    attachmentInfo,
+    /** 全文（只给服务端组装 Agent 的输入、工具读取用；前端只拿 info） */
+    attachmentText(id: string) {
+      const r = one<{ text: string; session_id: string }>('SELECT text, session_id FROM attachments WHERE id = ?', id)
+      if (!r) throw new NotFound(`附件 ${id} 不存在`)
+      return r
+    },
+    /** 工作区里的全部附件（Agent 的 list_attachments） */
+    attachments: (sid: string) => all<{ id: string }>('SELECT id FROM attachments WHERE session_id = ? ORDER BY created_at', sid).map((r) => attachmentInfo(r.id)!),
     // ---------- 对话 ----------
     createThread(sid: string, title: string) {
       session(sid)

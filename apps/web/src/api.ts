@@ -47,10 +47,19 @@ export interface SessionPayload {
   doc: WorldDoc
   issues: Issue[]
   draftDiff: EntityDiff[]
-  messages: { id: number; role: 'user' | 'assistant'; content: string; reads: string[]; changeset_id: string | null; thread_id?: string | null }[]
+  messages: { id: number; role: 'user' | 'assistant'; content: string; reads: string[]; changeset_id: string | null; thread_id?: string | null; attachments?: AttachmentInfo[] }[]
   changesets: Changeset[]
   /** 当前这段对话；null = 新对话（还没发消息） */
   thread: ThreadInfo | null
+}
+/** 上传的文档：服务端已提取成文字 */
+export interface AttachmentInfo {
+  id: string
+  name: string
+  kind: string
+  size: number
+  chars: number
+  truncated: boolean
 }
 export interface ThreadInfo {
   id: string

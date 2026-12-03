@@ -359,6 +359,31 @@ test('Agent 对话管理：新对话、历史切换、改名、删除；/ 命令
   await expect(page.getByRole('button', { name: '历史对话' })).toContainText('葛老四的开口条件')
 })
 
+test('附件：上传文档 → 带着附件发消息 → Agent 读附件后提案；不支持的格式当场报错', async ({ page }) => {
+  await openDemo(page)
+  await page.getByRole('button', { name: '新对话' }).first().click()
+  // ＋ 菜单 → 上传文件
+  await page.getByRole('button', { name: '添加附件或引用' }).click()
+  await expect(page.getByRole('listbox', { name: '添加' })).toBeVisible()
+  await page.getByLabel('上传文件').setInputFiles([
+    { name: '河神传说.md', mimeType: 'text/markdown', buffer: Buffer.from('# 河神传说\n\n镇上老人说，河里住着一位收灯的河神。每年七月十五，渡口要放三百盏河灯。') },
+    { name: '截图.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71]) },
+  ])
+  const chips = page.getByTestId('att-chip')
+  await expect(chips.filter({ hasText: '河神传说.md' })).toContainText('字')
+  await expect(chips.filter({ hasText: '截图.png' })).toContainText('暂时不支持图片')
+  await page.screenshot({ path: 'test-results/agent-attach.png' })
+  await page.getByRole('button', { name: '移除附件 截图.png' }).click()
+  await page.getByLabel('给 Agent 的消息').fill('按这份文档补充设定')
+  await page.getByRole('button', { name: '发送' }).click()
+  await expect(page.getByTestId('agent-user').last()).toContainText('河神传说.md')
+  const cs = page.getByTestId('changeset').last()
+  await expect(cs).toContainText('文档：河神传说.md')
+  await expect(cs).toContainText('七月十五')
+  await expect(chips).toHaveCount(0) // 输入框里的附件发出后清空
+  await page.screenshot({ path: 'test-results/agent-attach-done.png' })
+})
+
 test.describe('手机试玩', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
   test('贴底输入、出口一键、抽屉、KP 面板、无横向滚动', async ({ page, request }) => {

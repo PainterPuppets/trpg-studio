@@ -39,6 +39,20 @@ export class ScriptedAssistant implements ChatModel {
       }
     }
 
+    // 带附件：读附件 → 把文档要点作为一条世界书提案（验证上传 → 工具读取 → 提案这条路是通的）
+    const att = /【附件《(.+?)》id: (\S+?)，/.exec(lastUserText(history))
+    if (att) {
+      const [, name, id] = att
+      if (stage === 0) return call('read_attachment', { id, from: 0, length: 2000 })
+      if (stage === 1) {
+        const r = lastResult(history, 'read_attachment')
+        const body = (r?.content ?? '').split('\n\n').slice(1).join('\n\n').replace(/\n\n（[^）]*）$/, '').slice(0, 300)
+        return call('propose_changes', { summary: `按《${name}》补一条世界书`, changes: [{ op: 'upsert', kind: 'lore', entity: { id: `doc-${d.lore.length + 1}`, title: `文档：${name}`, keys: [], always: false, content: body } }] })
+      }
+      const r = lastResult(history, 'propose_changes')
+      return { text: r && !r.isError ? `${r.content}。\n\n（脚本助手只把文档开头记成一条世界书；真实模型会按文档改写相关实体。）` : summarize(r), toolCalls: [] }
+    }
+
     // 从零起草：脚本不会写作，只按设想搭一个能开玩的骨架（真实模型会写完整的模组）
     if (raw.startsWith(DRAFT_PREFIX)) {
       if (stage === 0) return call('read_entity', { id: 'meta' })

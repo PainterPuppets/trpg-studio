@@ -3,7 +3,7 @@
 // 先建空白剧本，再把设想发给编辑器里的 Agent；它的提案照常由作者接受，点「保存」才写进剧本。
 import { useEffect, useState } from 'react'
 
-import { get, post, type WorldDoc } from './api'
+import { type AttachmentInfo, get, post, type WorldDoc } from './api'
 import { Header, navigate, NotConnected, StartPlay, useMode, useToast } from './shell'
 
 interface WorkRow {
@@ -70,11 +70,13 @@ function NewWork({ onClose }: { onClose: () => void }) {
   const [starter, setStarter] = useState<Starter>('demo')
   const [title, setTitle] = useState('')
   const [idea, setIdea] = useState('')
+  /** 可选：附一份文档（设定、大纲、旧模组），AI 照着它起草 */
+  const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const meta = useMode()
   const noAgent = !meta || !meta.connected.assistant
-  const ok = starter !== 'ai' || (idea.trim().length >= 4 && !noAgent)
+  const ok = starter !== 'ai' || ((idea.trim().length >= 4 || !!file) && !noAgent)
 
   const create = async () => {
     setBusy(true)
@@ -87,7 +89,17 @@ function NewWork({ onClose }: { onClose: () => void }) {
       }
       const { id } = await post<{ id: string }>('/works', { starter: 'blank', title: title.trim() || 'AI 起草中' })
       const sid = (await get<{ id: string }>(`/works/${id}/workspace`)).id
-      sessionStorage.setItem('agentAutoSend', JSON.stringify({ sid, text: `${DRAFT_PREFIX}${idea.trim()}` }))
+      let attachments: AttachmentInfo[] = []
+      if (file) {
+        const fd = new FormData()
+        fd.append('file', file)
+        const r = await fetch(`/api/sessions/${sid}/attachments`, { method: 'POST', body: fd })
+        const j = await r.json()
+        if (!r.ok) throw new Error(`附件读取失败：${j.error ?? r.status}`)
+        attachments = [j]
+      }
+      const text = idea.trim() || '按附件里的文档起草这个模组。'
+      sessionStorage.setItem('agentAutoSend', JSON.stringify({ sid, text: `${DRAFT_PREFIX}${text}`, attachments }))
       navigate(`/w/${id}`)
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e))
@@ -127,7 +139,14 @@ function NewWork({ onClose }: { onClose: () => void }) {
         {starter === 'ai' && (
           <label className="field">
             <span className="label">一句话设想</span>
-            <textarea aria-label="一句话设想" rows={3} value={idea} onChange={(e) => setIdea(e.target.value)} placeholder="例如：1930 年代的上海，一家照相馆冲洗出的底片上总多出一个人。" />
+            <textarea aria-label="一句话设想" rows={3} value={idea} onChange={(e) => setIdea(e.target.value)} placeholder={file ? '可以不写：AI 会按文档起草。也可以补一句要求，比如「改成 1–2 人、半小时的短团」' : '例如：1930 年代的上海，一家照相馆冲洗出的底片上总多出一个人。'} />
+          </label>
+        )}
+        {starter === 'ai' && (
+          <label className="field">
+            <span className="label">附上文档（可选）</span>
+            <input type="file" accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm" aria-label="附上文档" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+            <span className="hint">设定集、故事大纲、旧模组都行：PDF、Word、Markdown、TXT。AI 会读文档再起草，长文档按需分段读。</span>
           </label>
         )}
         {err && (

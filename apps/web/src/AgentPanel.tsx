@@ -6,7 +6,7 @@
 import { KIND_LABEL } from '@trpg/schema'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
-import { type Changeset, del, get, patch, put, type SessionPayload, type ThreadInfo, type ThreadRow } from './api'
+import { type AttachmentInfo, type Changeset, del, get, patch, put, type SessionPayload, type ThreadInfo, type ThreadRow } from './api'
 import { CopyButton, isSendKey, Markdown, ScrollToBottom, useAutosize, useCoarse, useDraft, useElapsed, useStickToBottom } from './chat-ui'
 import { modelsChanged, type Provider, shortModel } from './Settings'
 import { openSettings, useMode } from './shell'
@@ -42,6 +42,7 @@ const refLabel = (r: string) => /^引用实体：.*?「(.+?)」/.exec(r)?.[1] ??
 type Item = { kind: 'text'; text: string } | { kind: 'tool'; id: string; name: string; input: unknown; done: boolean; isError?: boolean; result?: string }
 interface Pending {
   user: string
+  atts: AttachmentInfo[]
   /** 发送前已有几条消息：服务端的用户消息到了以后，用它把乐观气泡和真实消息对上 */
   base: number
   items: Item[]
@@ -64,7 +65,18 @@ interface Ref {
   /** 发给 Agent 的那一行 */
   text: string
 }
-type Menu = { kind: 'slash' | 'mention'; q: string; i: number } | { kind: 'model' } | { kind: 'mode' } | null
+type Menu = { kind: 'slash' | 'mention'; q: string; i: number } | { kind: 'model' } | { kind: 'mode' } | { kind: 'plus' } | null
+/** 输入框里的附件：选了就上传（服务端提取文字），发送时带上 id */
+interface Att {
+  key: string
+  name: string
+  size: number
+  info?: AttachmentInfo
+  error?: string
+}
+const ACCEPT = '.pdf,.docx,.md,.markdown,.txt,.csv,.tsv,.json,.yaml,.yml,.html,.htm'
+const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`)
+const fmtChars = (n: number) => (n < 10000 ? `${n} 字` : `${(n / 10000).toFixed(1)} 万字`)
 
 export function AgentPanel(props: {
   workId: string
@@ -93,6 +105,28 @@ export function AgentPanel(props: {
     localStorage.setItem('agent.mode', m)
   }
   const [refs, setRefs] = useState<Ref[]>([])
+  const [atts, setAtts] = useState<Att[]>([])
+  const [dragging, setDragging] = useState(false)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const uploading = atts.some((a) => !a.info && !a.error)
+  const readyAtts = atts.filter((a) => a.info).map((a) => a.info!)
+  /** 选了文件就上传：提取失败（扫描件、不支持的格式）当场在 chip 上显示原因 */
+  const addFiles = (files: FileList | File[]) => {
+    for (const file of Array.from(files)) {
+      const key = `${file.name}-${file.size}-${Math.random()}`
+      setAtts((a) => [...a, { key, name: file.name, size: file.size }])
+      const fd = new FormData()
+      fd.append('file', file)
+      fetch(`/api/sessions/${props.sid}/attachments`, { method: 'POST', body: fd })
+        .then(async (r) => {
+          const j = await r.json().catch(() => ({}))
+          if (!r.ok) throw new Error((j as { error?: string }).error ?? `HTTP ${r.status}`)
+          setAtts((a) => a.map((x) => (x.key === key ? { ...x, info: j as AttachmentInfo } : x)))
+        })
+        .catch((e: unknown) => setAtts((a) => a.map((x) => (x.key === key ? { ...x, error: e instanceof Error ? e.message : String(e) } : x))))
+    }
+    requestAnimationFrame(() => input.current?.focus())
+  }
   const [menu, setMenu] = useState<Menu>(null)
   const [history, setHistory] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -127,21 +161,24 @@ export function AgentPanel(props: {
   // 新建剧本对话框留下的起草请求：等 /meta 回来、且 Agent 已连接再发；没连接就先留着，连上后自动发出
   useEffect(() => {
     if (busy || !meta || noModel) return
-    let job: { sid: string; text: string } | null = null
+    let job: { sid: string; text: string; attachments?: AttachmentInfo[] } | null = null
     try {
       job = JSON.parse(sessionStorage.getItem('agentAutoSend') ?? 'null')
     } catch {}
     if (job?.sid !== props.sid) return
     sessionStorage.removeItem('agentAutoSend')
     props.onThread(null)
-    void send(job.text, true)
+    void send(job.text, true, job.attachments ?? [])
   }, [props.sid, meta])
 
   const patchItems = (f: (items: Item[]) => Item[]) => setPending((p) => (p ? { ...p, items: f(p.items) } : p))
   /** override：程序代发的整条消息（「用一句话让 AI 起草」），不加模式前缀；fresh：发到一段新对话 */
-  const send = async (override?: string, fresh = false) => {
-    const body = (override ?? text).trim()
-    if (!body || busy || noModel) return
+  const send = async (override?: string, fresh = false, overrideAtts?: AttachmentInfo[]) => {
+    const sentAtts = overrideAtts ?? (override ? [] : readyAtts)
+    // 只发附件不写字：给一句默认的话
+    const body = (override ?? text).trim() || (sentAtts.length ? '请先读一下附件，告诉我它讲了什么、可以怎样用到这个剧本里。' : '')
+    if (!body || busy || noModel || (!override && uploading)) return
+    const keptAtts = atts
     const raw = override ? body : MODE_PREFIX[mode] ? `${MODE_PREFIX[mode]}${body}` : body
     const sentRefs = override ? [] : refs
     const context = sentRefs.length ? sentRefs.map((r) => r.text).join('\n') : undefined
@@ -156,10 +193,11 @@ export function AgentPanel(props: {
     if (!override) {
       setText('')
       setRefs([])
+      setAtts([])
       props.onClearContext()
     }
     setMenu(null)
-    setPending({ user: shown, base, items: [], startedAt: Date.now(), ac, tid })
+    setPending({ user: shown, atts: sentAtts, base, items: [], startedAt: Date.now(), ac, tid })
     scroll.pin()
     let given = false
     const giveBack = () => {
@@ -168,6 +206,7 @@ export function AgentPanel(props: {
       given = true
       setText(body)
       setRefs(sentRefs)
+      setAtts(keptAtts)
     }
     let finalPayload: SessionPayload | null = null
     let myTid = tid
@@ -175,7 +214,7 @@ export function AgentPanel(props: {
       const r = await fetch(`/api/sessions/${props.sid}/chat/stream`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text: raw, context, thread: tid ?? undefined }),
+        body: JSON.stringify({ text: raw, context, thread: tid ?? undefined, attachments: sentAtts.map((a) => a.id) }),
         signal: ac.signal,
       })
       if (!r.ok || !r.body) {
@@ -312,7 +351,21 @@ export function AgentPanel(props: {
 
   return (
     <div
-      className="agent"
+      className={`agent${dragging ? ' dragging' : ''}`}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return
+        e.preventDefault()
+        setDragging(true)
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false)
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return
+        e.preventDefault()
+        setDragging(false)
+        addFiles(e.dataTransfer.files)
+      }}
       onKeyDown={(e) => {
         // Esc：先关菜单，再停止。输入法组字时的 Esc 不算
         if (e.key !== 'Escape' || e.nativeEvent.isComposing || e.keyCode === 229) return
@@ -393,7 +446,7 @@ export function AgentPanel(props: {
             return (
               <div key={m.id} className="turn">
                 {m.role === 'user' ? (
-                  <UserBubble raw={m.content} />
+                  <UserBubble raw={m.content} atts={m.attachments ?? []} />
                 ) : (
                   <>
                     {m.reads.length > 0 && (
@@ -422,7 +475,7 @@ export function AgentPanel(props: {
           })}
           {pending && (
             <div className="turn" data-testid="agent-pending">
-              <UserBubble raw={pending.user} />
+              <UserBubble raw={pending.user} atts={pending.atts} />
               {pending.items.map((it, i) =>
                 it.kind === 'text' ? (
                   it.text.trim() && (
@@ -447,6 +500,12 @@ export function AgentPanel(props: {
         <ScrollToBottom show={!scroll.atBottom} onClick={() => scroll.toBottom(true)} />
       </div>
 
+      {dragging && (
+        <div className="drop-hint" aria-hidden="true">
+          <FileIcon />
+          松开上传：PDF、Word、Markdown、TXT
+        </div>
+      )}
       <div className="agent-foot">
         <div className={`cbox${noModel ? ' off' : ''}`}>
           {noModel && (
@@ -481,6 +540,18 @@ export function AgentPanel(props: {
               ))}
             </PopMenu>
           )}
+          {menu?.kind === 'plus' && (
+            <PopMenu label="添加">
+              <MenuRow active={false} onPick={() => { setMenu(null); fileInput.current?.click() }}>
+                <span>上传文件…</span>
+                <span className="dim" style={{ fontSize: 12 }}>PDF、Word、Markdown、TXT · 也可以拖进来或粘贴</span>
+              </MenuRow>
+              <MenuRow active={false} onPick={() => setMenu({ kind: 'mention', q: '', i: 0 })}>
+                <span>引用实体</span>
+                <span className="dim" style={{ fontSize: 12 }}>@</span>
+              </MenuRow>
+            </PopMenu>
+          )}
           {menu?.kind === 'model' && <ModelMenu current={meta?.roles.assistant ?? null} onClose={() => setMenu(null)} onError={props.onError} />}
           {menu?.kind === 'mode' && (
             <PopMenu label="模式" right>
@@ -492,8 +563,20 @@ export function AgentPanel(props: {
               ))}
             </PopMenu>
           )}
-          {refs.length > 0 && (
+          {(refs.length > 0 || atts.length > 0) && (
             <div className="cbox-refs">
+              {atts.map((a) => (
+                <span key={a.key} className={`att-chip${a.error ? ' bad' : ''}`} title={a.error ?? (a.info ? `${a.name} · ${fmtChars(a.info.chars)}` : '上传中…')} data-testid="att-chip">
+                  {a.info || a.error ? <FileIcon /> : <span className="spin" aria-label="上传中" />}
+                  <span className="att-t">
+                    <span className="att-n">{a.name}</span>
+                    <span className="att-s">{a.error ? a.error : a.info ? `${fmtChars(a.info.chars)}${a.info.truncated ? ' · 已截断' : ''}` : `${fmtSize(a.size)} · 读取中…`}</span>
+                  </span>
+                  <button type="button" onClick={() => setAtts((x) => x.filter((y) => y.key !== a.key))} aria-label={`移除附件 ${a.name}`}>
+                    ×
+                  </button>
+                </span>
+              ))}
               {refs.map((r) => (
                 <span key={r.key} className="ref-chip on" title={r.text}>
                   <span className="at">@</span>
@@ -509,7 +592,13 @@ export function AgentPanel(props: {
             ref={input}
             rows={1}
             value={text}
-            placeholder={noModel ? '未连接模型' : busy ? 'Agent 在处理，可以先写下一条…' : '告诉 Agent 要改什么，/ 命令，@ 引用'}
+            placeholder={noModel ? '未连接模型' : busy ? 'Agent 在处理，可以先写下一条…' : atts.length ? '说说要按文档怎么改（不写也行，先让它读）' : '告诉 Agent 要改什么，/ 命令，@ 引用'}
+            onPaste={(e) => {
+              if (e.clipboardData.files.length) {
+                e.preventDefault()
+                addFiles(e.clipboardData.files)
+              }
+            }}
             onChange={(e) => {
               setText(e.target.value)
               sniff(e.target.value, e.target.selectionStart)
@@ -545,9 +634,22 @@ export function AgentPanel(props: {
             aria-label="给 Agent 的消息"
           />
           <div className="cbox-bar">
-            <button className="ibtn" type="button" aria-label="引用实体" title="引用实体（@）" onClick={() => setMenu(menu?.kind === 'mention' ? null : { kind: 'mention', q: '', i: 0 })}>
+            <button className="ibtn" type="button" aria-label="添加附件或引用" title="上传文件、引用实体" onClick={() => setMenu(menu?.kind === 'plus' ? null : { kind: 'plus' })}>
               <Icon name="plus" />
             </button>
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              accept={ACCEPT}
+              hidden
+              aria-label="上传文件"
+              onChange={(e) => {
+                if (e.target.files?.length) addFiles(e.target.files)
+                e.target.value = ''
+                setMenu(null)
+              }}
+            />
             <button className="ibtn" type="button" aria-label="命令" title="命令（/）" onClick={() => setMenu(menu?.kind === 'slash' ? null : { kind: 'slash', q: '', i: 0 })}>
               <Icon name="slash" />
             </button>
@@ -566,7 +668,7 @@ export function AgentPanel(props: {
                 <Icon name="stop" />
               </button>
             ) : (
-              <button className="sendbtn" type="button" disabled={!text.trim() || noModel} onClick={() => send()} aria-label="发送" title="发送（Enter）">
+              <button className="sendbtn" type="button" disabled={(!text.trim() && !readyAtts.length) || noModel || uploading} onClick={() => send()} aria-label="发送" title={uploading ? '附件还在读取' : '发送（Enter）'}>
                 <Icon name="up" />
               </button>
             )}
@@ -810,10 +912,32 @@ function Icon({ name }: { name: 'plus' | 'slash' | 'chevron' | 'up' | 'stop' | '
   }
 }
 
-function UserBubble({ raw }: { raw: string }) {
+function FileIcon() {
+  return (
+    <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z" />
+      <path d="M14 3v5h5M9 13h6M9 17h6" />
+    </svg>
+  )
+}
+
+function UserBubble({ raw, atts }: { raw: string; atts: AttachmentInfo[] }) {
   const u = parseUser(raw)
   return (
     <div className="msg user" data-testid="agent-user">
+      {atts.length > 0 && (
+        <div className="bubble-atts">
+          {atts.map((a) => (
+            <span key={a.id} className="att-chip" title={`${a.name} · ${fmtChars(a.chars)}`}>
+              <FileIcon />
+              <span className="att-t">
+                <span className="att-n">{a.name}</span>
+                <span className="att-s">{a.kind.toUpperCase()} · {fmtChars(a.chars)}</span>
+              </span>
+            </span>
+          ))}
+        </div>
+      )}
       {(u.refs.length > 0 || u.mode) && (
         <div className="row" style={{ gap: 6, marginBottom: 6 }}>
           {u.mode && <span className="ref-chip">{MODE_LABEL[u.mode]}</span>}
@@ -830,7 +954,7 @@ function UserBubble({ raw }: { raw: string }) {
   )
 }
 
-const TOOL_LABEL: Record<string, string> = { read_entity: '读取', list_entities: '列出', search: '搜索', propose_changes: '提出修改' }
+const TOOL_LABEL: Record<string, string> = { read_entity: '读取', list_entities: '列出', search: '搜索', propose_changes: '提出修改', read_attachment: '读附件', search_attachment: '在附件里搜索', list_attachments: '列出附件' }
 function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPayload }) {
   const inp = (it.input ?? {}) as Record<string, unknown>
   const what =
@@ -840,8 +964,10 @@ function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPa
         ? inp.kind
           ? KIND_LABEL[inp.kind as keyof typeof KIND_LABEL]
           : '全部实体'
-        : it.name === 'search'
+        : it.name === 'search' || it.name === 'search_attachment'
           ? `「${String(inp.query)}」`
+          : it.name === 'read_attachment'
+            ? `第 ${Number(inp.from ?? 0)} 字起`
           : it.name === 'propose_changes'
             ? String(inp.summary ?? '')
             : ''

@@ -29,6 +29,49 @@ beforeAll(async () => {
   work = (await req('GET', '/works')).json[0].id
 })
 
+describe('附件：上传文档，Agent 按文档提案', () => {
+  const upload = async (sid: string, name: string, body: BlobPart, type = 'text/markdown') => {
+    const fd = new FormData()
+    fd.append('file', new File([body], name, { type }))
+    const r = await app.request(`/api/sessions/${sid}/attachments`, { method: 'POST', body: fd })
+    return { status: r.status, json: (await r.json()) as any }
+  }
+  it('上传 Markdown → 提取文字；发消息带附件 → Agent 读附件后提案；消息上记着附件', async () => {
+    const w = (await req('POST', '/works', { starter: 'demo' })).json.id
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    const up = await upload(sid, '河神传说.md', '# 河神传说\n\n镇上老人说，河里住着一位收灯的河神。每年七月十五，渡口要放三百盏河灯。')
+    expect(up.status).toBe(200)
+    expect(up.json).toMatchObject({ name: '河神传说.md', kind: 'md', chars: expect.any(Number) })
+    const r = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '按这份文档补充设定', attachments: [up.json.id] })).json
+    expect(r.messages[0].attachments).toEqual([expect.objectContaining({ id: up.json.id, name: '河神传说.md' })])
+    const cs = r.changesets.at(-1)
+    expect(cs.summary).toContain('河神传说')
+    expect(JSON.stringify(cs.changes)).toContain('七月十五')
+  })
+  it('不支持的文件和扫描件给出可读的错误；别的剧本的附件不能用', async () => {
+    const w = (await req('POST', '/works', { starter: 'demo' })).json.id
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    const bad = await upload(sid, '图.png', new Uint8Array([137, 80, 78, 71]), 'image/png')
+    expect(bad.status).toBe(422)
+    expect(bad.json.error).toContain('暂时不支持图片')
+    expect((await upload(sid, '旧.doc', 'x', 'application/msword')).json.error).toContain('.docx')
+    const w2 = (await req('POST', '/works', { starter: 'blank' })).json.id
+    const sid2 = (await req('GET', `/works/${w2}/workspace`)).json.id
+    const other = (await upload(sid2, 'a.txt', '别的剧本的文档', 'text/plain')).json.id
+    expect((await req('POST', `/sessions/${sid}/chat`, { text: '看看', attachments: [other] })).status).toBe(409)
+  })
+  it('长文档：工具分段读、搜索；消息里只放开头', async () => {
+    const { assistantTools } = await import('@trpg/agents')
+    const long = Array.from({ length: 400 }, (_, i) => `第${i}段：渡口的夜很长。`).join('\n') + '\n关键线索：铜铃在葛老四身上。'
+    const tools = assistantTools(() => openDb(':memory:') && ({} as never), () => 'x', { list: () => [{ id: 'a1', name: '长.txt', chars: long.length }], text: () => long })
+    const part = (await tools.read_attachment.run({ id: 'a1', from: 0, length: 100 })) as string
+    expect(part).toContain('第 0–100 字')
+    expect(part).toContain('下一段 from=100')
+    const hits = (await tools.search_attachment.run({ id: 'a1', query: '铜铃' })) as { from: number; text: string }[]
+    expect(hits[0].text).toContain('铜铃在葛老四身上')
+  })
+})
+
 describe('对话：同一个草稿里的多段 Agent 对话', () => {
   it('不带 thread 发消息会新开对话；带 thread 接着聊；列表、只看一段、改名、删除', async () => {
     const w = (await req('POST', '/works', { starter: 'demo' })).json.id

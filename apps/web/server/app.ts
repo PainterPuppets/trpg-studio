@@ -8,7 +8,8 @@ import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
 import { Hono } from 'hono'
 import { z } from 'zod'
 
-import { Conflict, type Db, ImportError, NotFound, threadTitle } from './db'
+import { type AttachmentInfo, Conflict, type Db, ImportError, NotFound, threadTitle } from './db'
+import { ExtractError, extract, MAX_UPLOAD } from './extract'
 import { eventParts, legacyParts, type Part, type PlayMessage, replaceText, timelineParts } from './parts'
 
 type KpFactory = (get: () => GameState, player: string | null) => ChatModel
@@ -39,6 +40,7 @@ export function createApp(opts: AppOptions) {
 
   app.onError((err, c) => {
     if (err instanceof NotFound) return c.json({ error: err.message }, 404)
+    if (err instanceof ExtractError) return c.json({ error: err.message }, 422)
     if (err instanceof ImportError) return c.json({ error: err.message, issues: err.issues }, 422)
     if (err instanceof Conflict) return c.json({ error: err.message, detail: err.detail }, 409)
     if (err instanceof ModelError) return c.json({ error: err.message }, 502)
@@ -226,6 +228,18 @@ export function createApp(opts: AppOptions) {
     db.editDraft(c.req.param('sid'), body.changes)
     return c.json(sessionPayload(c.req.param('sid'), threadQ(c)))
   })
+  // ---------- 附件：上传时提取文字，Agent 读文字 ----------
+  api.post('/sessions/:sid/attachments', async (c) => {
+    const sid = c.req.param('sid')
+    db.session(sid)
+    const form = await c.req.parseBody()
+    const file = form.file
+    if (!(file instanceof File)) throw new Conflict('没有收到文件')
+    if (file.size > MAX_UPLOAD) throw new ExtractError(`文件太大（${(file.size / 1048576).toFixed(1)} MB），上限 20 MB`)
+    const r = await extract(file.name, file.type, new Uint8Array(await file.arrayBuffer()))
+    return c.json(db.addAttachment(sid, { name: file.name, kind: r.kind, size: file.size, text: r.text, truncated: r.truncated }))
+  })
+
   // ---------- 对话（同一个草稿里的多段 Agent 对话） ----------
   api.get('/sessions/:sid/threads', (c) => c.json(db.threads(c.req.param('sid'))))
   api.patch('/threads/:tid', async (c) => {
@@ -259,7 +273,19 @@ export function createApp(opts: AppOptions) {
     }
   }
   /** thread 不传：新开一段对话，标题取这条消息 */
-  const ChatBody = z.object({ text: z.string().min(1), context: z.string().optional(), thread: z.string().optional() })
+  const ChatBody = z.object({ text: z.string().min(1), context: z.string().optional(), thread: z.string().optional(), attachments: z.array(z.string()).max(10).default([]) })
+  /** 短附件全文直接放进消息；长的只放开头，其余让 Agent 用工具读 */
+  const INLINE_CHARS = 8000
+  const withAttachments = (text: string, atts: AttachmentInfo[], full: boolean) => {
+    if (!atts.length) return text
+    const parts = atts.map((a) => {
+      const head = `【附件《${a.name}》id: ${a.id}，${a.kind}，共 ${a.chars} 字${a.truncated ? '（原文过长，只保留了前 200 万字）' : ''}】`
+      if (!full) return `${head}\n（之前上传的，需要时用 read_attachment 读）`
+      const t = db.attachmentText(a.id).text
+      return a.chars <= INLINE_CHARS ? `${head}\n${t}` : `${head}\n开头部分：\n${t.slice(0, 2000)}\n……\n（全文较长：用 search_attachment 找关键词，read_attachment 分段读）`
+    })
+    return `${text}\n\n${parts.join('\n\n')}`
+  }
   /** 这轮用哪段对话：给了就校验归属；没给就新建 */
   const threadFor = (sid: string, body: z.infer<typeof ChatBody>) => {
     if (body.thread) {
@@ -283,11 +309,15 @@ export function createApp(opts: AppOptions) {
     const sig = signal ? AbortSignal.any([ac.signal, signal]) : ac.signal
     try {
       const userText = body.context ? `【${body.context}】\n\n${body.text}` : body.text
-      db.addMessage(sid, 'user', userText, [], null, tid)
+      for (const id of body.attachments) if (db.attachmentText(id).session_id !== sid) throw new Conflict('附件不属于这个剧本')
+      db.addMessage(sid, 'user', userText, [], null, tid, body.attachments)
       const recent = db.messages(sid, tid).slice(-12)
       // 历史必须从用户消息开始
       while (recent.length && recent[0].role !== 'user') recent.shift()
-      const history = recent.map((m) => (m.role === 'user' ? { role: 'user' as const, text: m.content } : { role: 'assistant' as const, text: m.content, toolCalls: [] }))
+      const lastUser = recent.findLastIndex((m) => m.role === 'user')
+      // 附件：最新一条消息带全文（或开头），更早的只带名字和 id，需要时再用工具读
+      const history = recent.map((m, i) => (m.role === 'user' ? { role: 'user' as const, text: withAttachments(m.content, m.attachments, i === lastUser) } : { role: 'assistant' as const, text: m.content, toolCalls: [] }))
+      const files = db.attachments(sid)
       const doc = () => db.sessionDoc(db.session(sid))
       const proposed: string[] = []
       const reads = new Set<string>()
@@ -311,6 +341,7 @@ export function createApp(opts: AppOptions) {
         model: assistant.model,
         doc,
         history,
+        attachments: files.length ? { list: () => files.map((f) => ({ id: f.id, name: f.name, chars: f.chars })), text: (id) => db.attachmentText(id).text } : undefined,
         on: handlers,
         signal: sig,
         onPropose: (p: Proposal) => {
@@ -334,6 +365,7 @@ export function createApp(opts: AppOptions) {
     const body = ChatBody.parse(await c.req.json())
     // 先确认模型可用，免得没连接时白建一段空对话
     resolveAssistantOrThrow()
+    for (const id of body.attachments) if (db.attachmentText(id).session_id !== sid) throw new Conflict('附件不属于这个剧本')
     const tid = threadFor(sid, body)
     await assistantTurn(sid, tid, body)
     return c.json(sessionPayload(sid, threadQ(c) === undefined && !body.thread ? undefined : tid))
@@ -349,6 +381,7 @@ export function createApp(opts: AppOptions) {
     if (s.status !== 'open') throw new Conflict('会话已关闭')
     if (body.thread && agentRuns.has(body.thread)) throw new Conflict('Agent 还在处理上一条消息')
     resolveAssistantOrThrow()
+    for (const id of body.attachments) if (db.attachmentText(id).session_id !== sid) throw new Conflict('附件不属于这个剧本')
     const tid = threadFor(sid, body)
     const enc = new TextEncoder()
     const stream = new ReadableStream<Uint8Array>({
