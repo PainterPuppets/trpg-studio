@@ -224,6 +224,23 @@ describe('会话、提案与合并', () => {
     expect((await req('GET', `/works/${work}`)).json.work.head).toBe(1)
   })
 
+  it('自动模式：提出即写进草稿，可以撤回；撤回只恢复它改到的字段，之后别的修改保留', async () => {
+    const sid = (await req('POST', `/works/${work}/sessions`, { title: '自动' })).json.id
+    const r = await req('POST', `/sessions/${sid}/chat`, { text: '让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影', auto: true })
+    const cs = r.json.changesets[0]
+    expect(cs).toMatchObject({ status: 'accepted', auto: true, undoable: true })
+    expect(r.json.doc.npcs.find((n: any) => n.id === 'ge-laosi').kp).toContain('只有把水灾记录拿给他看')
+    // 工具结果告诉模型已经写进草稿
+    expect(JSON.stringify(r.json.messages.at(-1))).not.toContain('等作者审阅')
+    await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'patch', kind: 'npcs', id: 'ge-laosi', fields: { title: '老船工' } }] })
+    const u = await req('POST', `/changesets/${cs.id}/undo`, { session: sid })
+    const ge = u.json.doc.npcs.find((n: any) => n.id === 'ge-laosi')
+    expect(ge.kp).not.toContain('只有把水灾记录拿给他看')
+    expect(ge.title).toBe('老船工')
+    expect(u.json.changesets[0]).toMatchObject({ undone: true, undoable: false })
+    expect((await req('POST', `/changesets/${cs.id}/undo`, { session: sid })).status).toBe(409)
+  })
+
   it('主线前进后合并：不同字段自动合并，同字段冲突可选', async () => {
     const sid = (await req('POST', `/works/${work}/sessions`, { title: '图书馆' })).json.id
     await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'patch', kind: 'locations', id: 'town-office', fields: { public: '草稿：图书馆' } }] })

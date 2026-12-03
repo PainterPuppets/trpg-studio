@@ -22,7 +22,20 @@ test('渡口夜灯：编辑 → 试玩当前修改 → 关系表 → 保存 → 
   const cs = page.getByTestId('changeset')
   await expect(cs).toContainText('葛老四')
   await expect(cs.locator('ins')).toContainText('只有把水灾记录拿给他看')
-  await cs.getByRole('button', { name: '全部接受' }).click()
+  // 默认是自动模式：提出即写进草稿，可以撤回
+  await expect(cs).toContainText('已自动接受')
+  await expect(page.getByTestId('save-state')).toHaveText(/1 处修改未保存/)
+  await cs.getByRole('button', { name: '撤回' }).click()
+  await expect(cs).toContainText('已撤回')
+  await expect(page.getByTestId('save-state')).toHaveText(/已保存 · v1/)
+  // 切到「逐条确认」再提一次：这回要作者点接受
+  await page.getByRole('button', { name: '模式：自动' }).click()
+  await page.getByRole('option', { name: /逐条确认/ }).click()
+  await page.getByLabel('给 Agent 的消息').fill('让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影')
+  await page.getByRole('button', { name: '发送' }).click()
+  const cs2 = page.getByTestId('changeset').last()
+  await expect(cs2).toContainText('待审阅')
+  await cs2.getByRole('button', { name: '全部接受' }).click()
   await expect(page.getByTestId('save-state')).toHaveText(/1 处修改未保存/)
 
   // 试玩当前修改（还没保存）
@@ -62,7 +75,7 @@ test('渡口夜灯：编辑 → 试玩当前修改 → 关系表 → 保存 → 
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expect(page.getByTestId('save-state')).toHaveText(/已保存 · v2/)
   // Agent 的对话保存后还在
-  await expect(page.getByTestId('agent-user')).toHaveCount(1)
+  await expect(page.getByTestId('agent-user')).toHaveCount(2)
   await page.getByRole('button', { name: '历史版本' }).click()
   await page.getByRole('button', { name: '查看' }).first().click()
   await expect(page.getByText('v2 相对 v1 的改动')).toBeVisible()
@@ -301,12 +314,12 @@ test('Agent 对话管理：新对话、历史切换、改名、删除；/ 命令
   await box.press('Enter')
   await expect(box).toHaveValue('')
   await expect(page.getByRole('button', { name: '模式：问答' })).toBeVisible()
-  // Shift+Tab 循环：问答 → 直接改
+  // Shift+Tab 循环：问答 → 自动
   await box.press('Shift+Tab')
-  await expect(page.getByRole('button', { name: '模式：直接改' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '模式：自动' })).toBeVisible()
 
   // @ 引用：选中葛老四后，@ 菜单第一个就是它
-  await page.getByRole('button', { name: '葛老四', exact: true }).click()
+  await page.getByRole('navigation', { name: '实体' }).getByRole('button', { name: /葛老四$/ }).click()
   await box.fill('@')
   const mention = page.getByRole('listbox', { name: '引用实体' })
   await expect(mention.getByRole('option').first()).toContainText('当前选中')
@@ -485,7 +498,7 @@ test('新建剧本：空白剧本能开局；首页输入框一句话让 AI 起�
   const cs = page.getByTestId('changeset')
   await expect(cs).toContainText('线索之地')
   await expect(cs).toContainText('关键人物')
-  await cs.getByRole('button', { name: '全部接受' }).click()
+  await expect(cs).toContainText('已自动接受')
   await expect(page.getByTestId('save-state')).toHaveText(/处修改未保存/)
 
   await page.getByRole('button', { name: '▶ 试玩（含未保存）' }).click()
@@ -526,7 +539,7 @@ test('从设定集起草：首页输入框拖进设定集 → 读不了的文件
   const cs = page.getByTestId('changeset')
   await expect(cs).toContainText('文档：雾港疑云.md')
   await expect(cs).toContainText('宁波港')
-  await cs.getByRole('button', { name: '全部接受' }).click()
+  await expect(cs).toContainText('已自动接受')
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expect(page.getByTestId('save-state')).toHaveText(/已保存 · v2/)
   await page.goto('/')

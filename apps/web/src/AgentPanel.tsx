@@ -12,11 +12,14 @@ import { modelsChanged, type Provider, shortModel } from './Settings'
 import { openSettings, useMode } from './shell'
 import { FIELD_LABEL, TextDiff } from './TextDiff'
 
-type Mode = 'ask' | 'plan' | 'edit'
-const MODES: Mode[] = ['edit', 'plan', 'ask']
-const MODE_PREFIX: Record<Mode, string> = { ask: '（只回答问题，不要提出修改）', plan: '（先列出修改计划，等我确认后再提案）', edit: '' }
-const MODE_LABEL: Record<Mode, string> = { ask: '问答', plan: '先出计划', edit: '直接改' }
-const MODE_HINT: Record<Mode, string> = { edit: '读完直接提出修改，你逐条接受', plan: '先列计划，你确认后再提修改', ask: '只回答问题，不提修改' }
+// 模式照 Claude Code：自动（≈ 自动接受编辑）/ 逐条确认 / 先出计划 / 问答，Shift+Tab 轮换
+type Mode = 'auto' | 'ask' | 'plan' | 'edit'
+const MODES: Mode[] = ['auto', 'edit', 'plan', 'ask']
+const MODE_PREFIX: Record<Mode, string> = { ask: '（只回答问题，不要提出修改）', plan: '（先列出修改计划，等我确认后再提案）', edit: '', auto: '' }
+const MODE_LABEL: Record<Mode, string> = { auto: '自动', ask: '问答', plan: '先出计划', edit: '逐条确认' }
+const MODE_HINT: Record<Mode, string> = { auto: '修改直接写进草稿，可以撤回；点「保存」才进剧本', edit: '提出修改后等你逐条接受', plan: '先列计划，你确认后再提修改', ask: '只回答问题，不提修改' }
+const MODE_ICON: Record<Mode, 'bolt' | 'check' | 'list' | 'chat'> = { auto: 'bolt', edit: 'check', plan: 'list', ask: 'chat' }
+const MODE_KEY = 'agent.mode.v2'
 const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators'] as const
 
 /** 存的是带前缀的原文（系统提示靠模式前缀区分问答 / 计划 / 直接改）；显示时拆成「引用 / 模式 / 正文」 */
@@ -99,14 +102,18 @@ export function AgentPanel(props: {
   onPayload: (p: SessionPayload) => void
   onError: (e: unknown) => void
   onDecide: (cs: Changeset, accept: number[]) => Promise<void>
+  onUndo: (cs: Changeset) => Promise<void>
   onSelect: (kind: string, id: string) => void
 }) {
   const { payload, threadId } = props
   const [text, setText, carryDraft] = useDraft(`agent.draft.${props.workId}.${threadId ?? 'new'}`)
-  const [mode, setModeRaw] = useState<Mode>(() => (localStorage.getItem('agent.mode') as Mode | null) ?? 'edit')
+  const [mode, setModeRaw] = useState<Mode>(() => {
+    const m = localStorage.getItem(MODE_KEY) as Mode | null
+    return m && MODES.includes(m) ? m : 'auto'
+  })
   const setMode = (m: Mode) => {
     setModeRaw(m)
-    localStorage.setItem('agent.mode', m)
+    localStorage.setItem(MODE_KEY, m)
   }
   const [refs, setRefs] = useState<Ref[]>([])
   const [atts, setAtts] = useState<Att[]>([])
@@ -219,7 +226,7 @@ export function AgentPanel(props: {
       const r = await fetch(`/api/sessions/${props.sid}/chat/stream`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text: raw, context, thread: tid ?? undefined, attachments: sentAtts.map((a) => a.id) }),
+        body: JSON.stringify({ text: raw, context, thread: tid ?? undefined, attachments: sentAtts.map((a) => a.id), auto: mode === 'auto' }),
         signal: ac.signal,
       })
       if (!r.ok || !r.body) {
@@ -318,7 +325,8 @@ export function AgentPanel(props: {
     { id: 'history', label: '/history', hint: '历史对话', run: () => setHistory(true) },
     { id: 'compact', label: '/compact', hint: '压缩上下文：之前的对话换成一份交接摘要', run: () => void compact() },
     { id: 'rename', label: '/rename', hint: '重命名当前对话', run: () => threadId && setRenaming(true) },
-    { id: 'edit', label: '/edit', hint: `模式：直接改 · ${MODE_HINT.edit}`, run: () => setMode('edit') },
+    { id: 'auto', label: '/auto', hint: `模式：自动 · ${MODE_HINT.auto}`, run: () => setMode('auto') },
+    { id: 'edit', label: '/edit', hint: `模式：逐条确认 · ${MODE_HINT.edit}`, run: () => setMode('edit') },
     { id: 'plan', label: '/plan', hint: `模式：先出计划 · ${MODE_HINT.plan}`, run: () => setMode('plan') },
     { id: 'ask', label: '/ask', hint: `模式：问答 · ${MODE_HINT.ask}`, run: () => setMode('ask') },
     { id: 'model', label: '/model', hint: '切换 Agent 的模型', run: () => setMenu({ kind: 'model' }) },
@@ -447,7 +455,7 @@ export function AgentPanel(props: {
             <div className="empty agent-empty">
               <div className="agent-empty-h">
                 <h3>和 Agent 一起改剧本</h3>
-                <span className="dim">它会先读剧本，再提出修改；每一条你都可以接受或拒绝，点「保存」才写进剧本。</span>
+                <span className="dim">{mode === 'auto' ? '它会先读剧本，再把修改直接写进草稿；每份修改都能撤回，点「保存」才写进剧本。' : '它会先读剧本，再提出修改；每一条你都可以接受或拒绝，点「保存」才写进剧本。'}</span>
               </div>
               {['让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影', '加一个 NPC：药铺的孙婆婆，在青石老街', '模组的结局有哪几种？'].map((x) => (
                 <button key={x} className="sugg-chip" type="button" onClick={() => { setText(x); input.current?.focus() }}>
@@ -484,7 +492,7 @@ export function AgentPanel(props: {
                       <Markdown text={m.content} />
                     </div>
                     {css.map((c) => (
-                      <ChangesetCard key={c.id} cs={c} onDecide={props.onDecide} />
+                      <ChangesetCard key={c.id} cs={c} onDecide={props.onDecide} onUndo={props.onUndo} />
                     ))}
                     <div className="msg-acts">
                       <CopyButton text={m.content} />
@@ -692,7 +700,7 @@ export function AgentPanel(props: {
             </button>
             <span className="bar-sep" />
             <button className="pill ghost" type="button" aria-label={`模式：${MODE_LABEL[mode]}`} title={`${MODE_HINT[mode]}（Shift+Tab 切换）`} onClick={() => setMenu(menu?.kind === 'mode' ? null : { kind: 'mode' })}>
-              <Icon name={mode === 'edit' ? 'bolt' : mode === 'plan' ? 'list' : 'chat'} />
+              <Icon name={MODE_ICON[mode]} />
               {MODE_LABEL[mode]}
             </button>
             <span className="spacer" />
@@ -931,7 +939,7 @@ function CompactMark({ summary }: { summary: string }) {
   )
 }
 
-export function Icon({ name }: { name: 'plus' | 'slash' | 'chevron' | 'up' | 'stop' | 'bolt' | 'list' | 'chat' | 'pen' | 'trash' }) {
+export function Icon({ name }: { name: 'plus' | 'slash' | 'chevron' | 'up' | 'stop' | 'bolt' | 'check' | 'list' | 'chat' | 'pen' | 'trash' }) {
   const p = { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true }
   switch (name) {
     case 'plus':
@@ -946,6 +954,8 @@ export function Icon({ name }: { name: 'plus' | 'slash' | 'chevron' | 'up' | 'st
       return <svg {...p}><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" /></svg>
     case 'bolt':
       return <svg {...p} width={14} height={14}><path d="M13 2L4 14h7l-1 8 9-12h-7z" /></svg>
+    case 'check':
+      return <svg {...p} width={14} height={14}><path d="M5 12l5 5L20 7" /></svg>
     case 'list':
       return <svg {...p} width={14} height={14}><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" /></svg>
     case 'chat':
@@ -1066,7 +1076,7 @@ function locateAndSelect(p: SessionPayload, id: string, onSelect: (k: string, id
   for (const k of KINDS) if ((p.doc[k] as { id: string }[]).some((x) => x.id === id)) return onSelect(k, id)
 }
 
-function ChangesetCard({ cs, onDecide }: { cs: Changeset; onDecide: (cs: Changeset, accept: number[]) => Promise<void> }) {
+function ChangesetCard({ cs, onDecide, onUndo }: { cs: Changeset; onDecide: (cs: Changeset, accept: number[]) => Promise<void>; onUndo: (cs: Changeset) => Promise<void> }) {
   const [picked, setPicked] = useState<number[]>(() => cs.changes.map((_, i) => i))
   const [busy, setBusy] = useState(false)
   const pending = cs.status === 'pending'
@@ -1074,6 +1084,14 @@ function ChangesetCard({ cs, onDecide }: { cs: Changeset; onDecide: (cs: Changes
     setBusy(true)
     try {
       await onDecide(cs, accept)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const undo = async () => {
+    setBusy(true)
+    try {
+      await onUndo(cs)
     } finally {
       setBusy(false)
     }
@@ -1095,8 +1113,13 @@ function ChangesetCard({ cs, onDecide }: { cs: Changeset; onDecide: (cs: Changes
           提案
         </span>
         <span style={{ fontSize: 13, flex: 1 }}>{cs.summary}</span>
-        <span className={`chip ${cs.status === 'accepted' ? 'teal' : cs.status === 'rejected' ? 'red' : cs.status === 'partial' ? 'gold' : ''}`}>
-          {{ pending: '待审阅', accepted: '已接受', partial: '部分接受', rejected: '已拒绝' }[cs.status]}
+        {cs.undoable && (
+          <button className="btn sm ghost" type="button" onClick={undo} disabled={busy} title="把这份提案改到的内容恢复成接受前的样子">
+            撤回
+          </button>
+        )}
+        <span className={`chip ${cs.undone ? '' : cs.status === 'accepted' ? 'teal' : cs.status === 'rejected' ? 'red' : cs.status === 'partial' ? 'gold' : ''}`}>
+          {cs.undone ? '已撤回' : cs.auto ? '已自动接受' : { pending: '待审阅', accepted: '已接受', partial: '部分接受', rejected: '已拒绝' }[cs.status]}
         </span>
       </div>
       {cs.changes.map((c, i) => {

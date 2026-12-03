@@ -41,6 +41,9 @@ export interface Changeset {
   diff: EntityDiff[]
   decisions: Record<number, 'accepted' | 'rejected'> | null
   status: 'pending' | 'accepted' | 'partial' | 'rejected'
+  auto: boolean
+  undone: boolean
+  undoable: boolean
 }
 export interface SessionPayload {
   session: SessionInfo & { dirty: boolean }

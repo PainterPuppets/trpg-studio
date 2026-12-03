@@ -4,7 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import { migrateState } from '@trpg/runtime'
-import { applyChanges, type Change, ChangeError, conflictKey, diffDocs, type EntityDiff, type FileIssue, type FileTree, merge3, parseModule, type Resolution, serializeModule, WorldDoc } from '@trpg/schema'
+import { applyChanges, type Change, ChangeError, conflictKey, diffDocs, inverseChanges, type EntityDiff, type FileIssue, type FileTree, merge3, parseModule, type Resolution, serializeModule, WorldDoc } from '@trpg/schema'
 import { ensureRules } from '@trpg/schema/seed'
 
 /** 读出来的文档：旧作品（规则写死在引擎里的时候存的）补上 CoC 7 版规则包 */
@@ -123,6 +123,12 @@ export interface ChangesetRow {
   diff: EntityDiff[]
   decisions: Record<number, 'accepted' | 'rejected'> | null
   status: 'pending' | 'accepted' | 'partial' | 'rejected'
+  /** 自动模式下提出即接受 */
+  auto: boolean
+  /** 已撤回（撤回后状态保持 accepted / partial，只是这个标记） */
+  undone: boolean
+  /** 还能撤回：接受过、没撤回过 */
+  undoable: boolean
   created_at: string
 }
 
@@ -138,6 +144,11 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
   if (!cols.has('edited')) db.exec('ALTER TABLE turns ADD COLUMN edited INTEGER NOT NULL DEFAULT 0')
   // 版本的存盘形式是文件夹（路径 → 文本）；doc 是从它解析出来的缓存。旧版本没有 files，用时现生成
   const vcols = new Set((db.prepare('PRAGMA table_info(versions)').all() as { name: string }[]).map((c) => c.name))
+  // 提案：自动接受、撤回（undo = 接受时算好的反向修改）
+  const ccols = new Set((db.prepare('PRAGMA table_info(changesets)').all() as { name: string }[]).map((c) => c.name))
+  if (!ccols.has('auto')) db.exec('ALTER TABLE changesets ADD COLUMN auto INTEGER NOT NULL DEFAULT 0')
+  if (!ccols.has('undo')) db.exec('ALTER TABLE changesets ADD COLUMN undo TEXT')
+  if (!ccols.has('undone')) db.exec('ALTER TABLE changesets ADD COLUMN undone INTEGER NOT NULL DEFAULT 0')
   if (!vcols.has('files')) db.exec('ALTER TABLE versions ADD COLUMN files TEXT')
   // 对话：同一个工作区（草稿）里可以有多段和 Agent 的对话，像 Claude Code 里同一个仓库开多个会话
   db.exec(`CREATE TABLE IF NOT EXISTS threads (
@@ -251,11 +262,14 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     return s
   }
   const sessionDoc = (s: SessionRow) => (s.draft ? loadDoc(s.draft) : versionDoc(s.work_id, s.base_version))
-  const parseCs = (r: Record<string, string>): ChangesetRow => ({
+  const parseCs = ({ undo, ...r }: Record<string, string>): ChangesetRow => ({
     ...(r as unknown as ChangesetRow),
     changes: JSON.parse(r.changes),
     diff: JSON.parse(r.diff),
     decisions: r.decisions ? JSON.parse(r.decisions) : null,
+    auto: !!r.auto,
+    undone: !!r.undone,
+    undoable: !!undo && !r.undone,
   })
 
   return {
@@ -422,8 +436,8 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
       return id
     },
     changesets: (sid: string) => all<Record<string, string>>('SELECT * FROM changesets WHERE session_id = ? ORDER BY created_at', sid).map(parseCs),
-    /** 审阅提案：accept 为要接受的 change 下标；其余视为拒绝。接受的部分写入草稿。 */
-    decide(csId: string, accept: number[]) {
+    /** 审阅提案：accept 为要接受的 change 下标；其余视为拒绝。接受的部分写入草稿，同时记下撤回用的反向修改。auto：自动模式代作者接受 */
+    decide(csId: string, accept: number[], auto = false) {
       return tx(() => {
         const r = one<Record<string, string>>('SELECT * FROM changesets WHERE id = ?', csId)
         if (!r) throw new NotFound(`提案 ${csId} 不存在`)
@@ -432,20 +446,42 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
         const s = session(cs.session_id)
         if (s.status !== 'open') throw new Conflict('会话已关闭')
         const chosen = cs.changes.filter((_, i) => accept.includes(i))
+        let undo: string | null = null
         if (chosen.length) {
+          const before = sessionDoc(s)
           let next: WorldDoc
           try {
-            next = applyChanges(sessionDoc(s), chosen)
+            next = applyChanges(before, chosen)
           } catch (e) {
             if (e instanceof ChangeError) throw new Conflict(`草稿已经变了，这组修改无法直接应用：${e.message}`)
             throw e
           }
+          undo = JSON.stringify(inverseChanges(before, next))
           run('UPDATE sessions SET draft = ?, edits = edits + 1, updated_at = ? WHERE id = ?', JSON.stringify(next), now(), s.id)
         }
         const decisions = Object.fromEntries(cs.changes.map((_, i) => [i, accept.includes(i) ? 'accepted' : 'rejected']))
         const status = chosen.length === cs.changes.length ? 'accepted' : chosen.length ? 'partial' : 'rejected'
-        run('UPDATE changesets SET status = ?, decisions = ? WHERE id = ?', status, JSON.stringify(decisions), csId)
+        run('UPDATE changesets SET status = ?, decisions = ?, auto = ?, undo = ? WHERE id = ?', status, JSON.stringify(decisions), auto ? 1 : 0, undo, csId)
         return status
+      })
+    },
+    /** 撤回一个已接受的提案：把它改到的实体和字段恢复成接受前的样子。之后的修改依赖它时撤回不了 */
+    undoChangeset(csId: string) {
+      return tx(() => {
+        const r = one<Record<string, string>>('SELECT * FROM changesets WHERE id = ?', csId)
+        if (!r) throw new NotFound(`提案 ${csId} 不存在`)
+        if (!r.undo || r.undone) throw new Conflict('这个提案没有可以撤回的修改')
+        const s = session(r.session_id)
+        if (s.status !== 'open') throw new Conflict('会话已关闭')
+        let next: WorldDoc
+        try {
+          next = applyChanges(sessionDoc(s), JSON.parse(r.undo) as Change[])
+        } catch (e) {
+          if (e instanceof ChangeError) throw new Conflict(`后面的修改用到了它，撤回不了：${e.message}`)
+          throw e
+        }
+        run('UPDATE sessions SET draft = ?, edits = edits + 1, updated_at = ? WHERE id = ?', JSON.stringify(next), now(), s.id)
+        run('UPDATE changesets SET undone = 1 WHERE id = ?', csId)
       })
     },
     /** 草稿 vs 主线：三路合并预览（base = 草稿起点） */

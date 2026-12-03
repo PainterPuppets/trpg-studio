@@ -44,7 +44,7 @@ export const ASSISTANT_SYSTEM = `你是跑团模组编辑器里的创作助手�
 工作方式：
 - 先用 list_entities / read_entity / search 看清现状，再调用 propose_changes 提出修改。一次提案可以包含多个实体。
 - patch 只写要改的字段；改长文字时给出完整的新文字。新建实体用 upsert，id 用小写英文和连字符。
-- 提案会进入草稿等待作者审阅，不会直接生效。提案后用一两句话说明改了什么、为什么。
+- 提案的去向看工具结果：等作者审阅，或者（作者开了自动模式）已经自动写进草稿。两种都还不是正式版本，作者点「保存」才算数，自动写进的也能撤回。提案后用一两句话说明改了什么、为什么。
 - 只是提问时直接回答，不要提案。
 
 从零起草（作者消息以「（从零起草）」开头，作品是空白的，只有一个「起点」地点和一名默认调查员）：
@@ -110,7 +110,10 @@ export function parsePages(spec: string | undefined, total: number): [number, nu
   return [a, b]
 }
 
-export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => string, files?: AttachmentSource, opts: { caps?: ModelCaps; fetcher?: typeof fetch; outputs?: OutputStore } = {}): ToolSet {
+/** 提案入库后的结果：只有 id = 等作者审阅；applied = 自动模式下已经写进草稿 */
+export type ProposeResult = string | { id: string; applied: boolean }
+
+export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => ProposeResult, files?: AttachmentSource, opts: { caps?: ModelCaps; fetcher?: typeof fetch; outputs?: OutputStore } = {}): ToolSet {
   /** 这一轮已经提出、还没被接受的修改 */
   const staged: Change[] = []
   const caps = opts.caps ?? TEXT_ONLY
@@ -126,8 +129,11 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
     }
     const diff = diffDocs(before, after)
     staged.push(...changes)
-    const id = onPropose({ summary, changes, diff })
-    return `已提交提案 ${id}：${diff.map((d) => `${d.type === 'added' ? '新增' : d.type === 'removed' ? '删除' : '修改'} ${d.name}${d.fields.length && d.type === 'changed' ? `（${d.fields.map((f) => f.field).join('、')}）` : ''}`).join('；')}`
+    const r = onPropose({ summary, changes, diff })
+    const { id, applied } = typeof r === 'string' ? { id: r, applied: false } : r
+    // 已经写进草稿：doc() 里就有了，不能再叠一遍
+    if (applied) staged.length = 0
+    return `${applied ? `提案 ${id} 已自动接受，写进了草稿` : `已提交提案 ${id}，等作者审阅`}：${diff.map((d) => `${d.type === 'added' ? '新增' : d.type === 'removed' ? '删除' : '修改'} ${d.name}${d.fields.length && d.type === 'changed' ? `（${d.fields.map((f) => f.field).join('、')}）` : ''}`).join('；')}`
   }
   const webTools: ToolSet = {
     ...(caps.webSearch
@@ -271,7 +277,7 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
   }
 }
 
-export async function runAssistant(opts: { model: ChatModel; doc: () => WorldDoc; history: AgentMessage[]; onPropose: (p: Proposal) => string; attachments?: AttachmentSource; outputs?: OutputStore; on?: AgentHandlers; signal?: AbortSignal }) {
+export async function runAssistant(opts: { model: ChatModel; doc: () => WorldDoc; history: AgentMessage[]; onPropose: (p: Proposal) => ProposeResult; attachments?: AttachmentSource; outputs?: OutputStore; on?: AgentHandlers; signal?: AbortSignal }) {
   // 有附件时要读文档、可能分几次提案；查资料、跑脚本也要多走几步
   const maxSteps = opts.attachments?.list().length ? 24 : 16
   const tools = assistantTools(opts.doc, opts.onPropose, opts.attachments, { caps: opts.model.caps, outputs: opts.outputs })

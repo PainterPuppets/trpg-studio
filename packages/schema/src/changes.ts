@@ -166,6 +166,30 @@ export function diffDocs(before: WorldDoc, after: WorldDoc): EntityDiff[] {
   return out
 }
 
+/**
+ * 撤回用：把 after 变回 before 的一组修改。只碰这次改到的实体和字段，之后别的提案改的其他字段不受影响。
+ * 顺序：先恢复被删的实体（出口等引用要指向它），再改回字段，最后删掉新增的。
+ */
+export function inverseChanges(before: WorldDoc, after: WorldDoc): Change[] {
+  const diff = diffDocs(before, after)
+  const entity = (kind: Kind, id: string) => findEntity(before, kind, id) as unknown as Record<string, unknown>
+  const restore: Change[] = []
+  const revert: Change[] = []
+  const drop: Change[] = []
+  for (const d of diff) {
+    if (d.kind === 'meta') {
+      revert.push({ op: 'meta', fields: Object.fromEntries(d.fields.map((f) => [f.field, f.before])) })
+      continue
+    }
+    if (d.type === 'removed') restore.push({ op: 'upsert', kind: d.kind, entity: entity(d.kind, d.id) })
+    else if (d.type === 'added') drop.push({ op: 'delete', kind: d.kind, id: d.id })
+    // 原来没有的可选字段（undefined）存不进 JSON：整个实体换回去
+    else if (d.fields.some((f) => f.before === undefined)) revert.push({ op: 'upsert', kind: d.kind, entity: entity(d.kind, d.id) })
+    else revert.push({ op: 'patch', kind: d.kind, id: d.id, fields: Object.fromEntries(d.fields.map((f) => [f.field, f.before])) })
+  }
+  return [...restore, ...revert, ...drop]
+}
+
 // ---------- 三路合并（字段级） ----------
 
 export interface Conflict {

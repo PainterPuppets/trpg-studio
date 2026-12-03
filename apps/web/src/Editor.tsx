@@ -174,6 +174,13 @@ export function Editor({ workId }: { workId: string }) {
       toast.show(e)
     }
   }
+  const undo = async (cs: Changeset) => {
+    try {
+      setSp(await post<SessionPayload>(`/changesets/${cs.id}/undo${tq()}`, { session: sid }))
+    } catch (e) {
+      toast.show(e)
+    }
+  }
   const select = (kind: string, id: string) => setSel({ kind: kind as Kind, id })
   const errCount = issues.filter((i) => i.level === 'error').length
   const warnFor = (id: string) => issues.some((i) => i.ref?.id === id)
@@ -292,6 +299,7 @@ export function Editor({ workId }: { workId: string }) {
             onPayload={onPayload}
             onError={toast.show}
             onDecide={decide}
+            onUndo={undo}
             onSelect={select}
           />
         </aside>

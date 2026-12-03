@@ -313,7 +313,7 @@ export function createApp(opts: AppOptions) {
     }
   }
   /** thread 不传：新开一段对话，标题取这条消息 */
-  const ChatBody = z.object({ text: z.string().min(1), context: z.string().optional(), thread: z.string().optional(), attachments: z.array(z.string()).max(10).default([]) })
+  const ChatBody = z.object({ text: z.string().min(1), context: z.string().optional(), thread: z.string().optional(), attachments: z.array(z.string()).max(10).default([]), auto: z.boolean().default(false) })
   /** 这轮用哪段对话：给了就校验归属；没给就新建 */
   const threadFor = (sid: string, body: z.infer<typeof ChatBody>) => {
     if (body.thread) {
@@ -407,10 +407,18 @@ export function createApp(opts: AppOptions) {
         outputs: store,
         on: handlers,
         signal: sig,
+        // 自动模式：提出即接受，写进草稿（仍要作者点「保存」才进正式版本）；接受不了就留着等审阅
         onPropose: (p: Proposal) => {
           const id = db.addChangeset(sid, p.summary, p.changes, p.diff)
           proposed.push(id)
-          return id
+          if (!body.auto) return id
+          try {
+            db.decide(id, p.changes.map((_, i) => i), true)
+            return { id, applied: true }
+          } catch (e) {
+            if (e instanceof Conflict) return id
+            throw e
+          }
         },
       }).catch((e: unknown) => (sig.aborted ? ({ stopped: true } as const) : ({ failed: modelFailure(assistant.ref, e) } as const)))
       const cs = proposed.length ? proposed.join(',') : null
@@ -513,6 +521,11 @@ export function createApp(opts: AppOptions) {
   api.post('/changesets/:cid/decide', async (c) => {
     const body = z.object({ accept: z.array(z.number().int()), session: z.string() }).parse(await c.req.json())
     db.decide(c.req.param('cid'), body.accept)
+    return c.json(sessionPayload(body.session, threadQ(c)))
+  })
+  api.post('/changesets/:cid/undo', async (c) => {
+    const body = z.object({ session: z.string() }).parse(await c.req.json())
+    db.undoChangeset(c.req.param('cid'))
     return c.json(sessionPayload(body.session, threadQ(c)))
   })
   api.post('/sessions/:sid/merge-preview', async (c) => {
