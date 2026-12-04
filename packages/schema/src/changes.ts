@@ -411,3 +411,22 @@ export function driftSince(doc: WorldDoc, base: Record<string, string | null>): 
   }
   return out
 }
+
+/**
+ * 接受时真正要拦的过期：提案要改的字段在提案之后被动过，且照原样应用会覆盖别人的修改。
+ * 只被局部替换（edit）改的字段例外：原文还在、仍然只出现一次，就说明作者改的是别处，照样能套上（像 git 补丁带上下文应用）。
+ */
+export function staleFor(doc: WorldDoc, base: Record<string, string | null>, changes: Change[]): Drift[] {
+  const keys = new Set(touchedKeys(changes))
+  const drift = driftSince(doc, Object.fromEntries(Object.entries(base).filter(([k]) => keys.has(k))))
+  return drift.filter((d) => {
+    const mine = changes.filter((c) => touchedKeys([c]).includes(d.key))
+    if (d.how !== 'changed' || !mine.every((c) => c.op === 'edit')) return true
+    try {
+      applyChanges(doc, mine)
+      return false
+    } catch {
+      return true
+    }
+  })
+}

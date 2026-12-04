@@ -1,9 +1,10 @@
 // 新建作品用的起点：原创演示模组「渡口夜灯」（seed/ferry-lantern/），以及只有一个地点的空白作品。
 // 仅 Node：演示模组从文件夹读取，所以导出的 zip 和仓库里的文件逐字节一致。
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { type FileTree, parseModule, serializeModule } from './files'
-import { readTree } from './fs'
+import { readBinaries, readTree } from './fs'
 import { DEFAULT_RULESET, type Ruleset, RULESETS } from './rulesets'
 import { INVESTIGATOR_TEMPLATES } from './templates'
 import type { WorldDoc } from './world'
@@ -23,6 +24,20 @@ export const ROOMMATE_DIR = path.resolve(import.meta.dirname, '../seed/roommate'
 const roommate = load(ROOMMATE_DIR)
 export const ROOMMATE_SEED: WorldDoc = roommate.doc
 export const roommateFiles = (): FileTree => ({ ...roommate.files })
+/**
+ * 试题作品的完整版本链（初始版 → 加客厅 → 局部调整 → 世界书），由 server/tools/export-history.ts 从真实创作过程导出：
+ * 每版一个文件夹，图片按 hash 放在 assets/。第一次启动时整条链导入，评审者能从历史版本里玩任何一版。
+ */
+export const ROOMMATE_HISTORY_DIR = path.resolve(import.meta.dirname, '../seed/roommate-history')
+export function roommateHistory(): { versions: { message: string; files: FileTree }[]; images: Record<string, Uint8Array> } | null {
+  const list = path.join(ROOMMATE_HISTORY_DIR, 'versions.json')
+  if (!existsSync(list)) return null
+  const meta = JSON.parse(readFileSync(list, 'utf8')) as { version: number; message: string }[]
+  return {
+    versions: meta.map((v) => ({ message: v.message, files: readTree(path.join(ROOMMATE_HISTORY_DIR, `v${v.version}`)) })),
+    images: readBinaries(path.join(ROOMMATE_HISTORY_DIR, 'assets')),
+  }
+}
 /** 演示模组「渡口夜灯」 */
 export const DEMO_SEED: WorldDoc = demo.doc
 export const demoFiles = (): FileTree => ({ ...demo.files })

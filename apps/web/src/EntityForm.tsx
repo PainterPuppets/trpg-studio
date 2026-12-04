@@ -284,7 +284,7 @@ export function EntityForm(props: {
           <label className="field">
             <span className="label">触发词（逗号分隔）</span>
             <input value={(d.keys as string[]).join('，')} onChange={(e) => set('keys', e.target.value.split(/[,，]\s*/).filter(Boolean))} readOnly={ro} />
-            <span className="hint">玩家输入、上一段叙述或当前场景里出现这些词时，才把这条注入给 AI。</span>
+            <span className="hint">出现这些词（在哪里找见下面的「触发词在哪里找」）、并且满足使用条件时，才把这条注入给 AI。</span>
           </label>
           <div className="row">
             <label className="row" style={{ gap: 8 }}>

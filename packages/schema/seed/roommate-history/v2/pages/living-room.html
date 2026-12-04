@@ -1,0 +1,55 @@
+<!---
+id: living-room
+type: page
+title: 客厅
+kind: scene
+description: 深夜的合租客厅。阿柚在房里直播，门缝透出蓝光。玩家可以在这里放下夜宵，再回到私信。
+--->
+
+<style>
+  :root { --ink: #fff8ee; --me: #8f6bff; --live: #5aa7ff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #171019; color: var(--ink); font: 15px/1.5 -apple-system, 'PingFang SC', 'Noto Sans SC', sans-serif; -webkit-tap-highlight-color: transparent; }
+  .scene { position: relative; width: 100%; height: 100%; }
+  .bg { position: absolute; inset: 0; }
+  .bg img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .topbar { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px; z-index: 3; }
+  .back { border: 1px solid rgba(255,255,255,.2); border-radius: 999px; background: rgba(20,14,24,.5); color: var(--ink); font: 600 14px/1 -apple-system, 'PingFang SC', sans-serif; padding: 10px 15px; backdrop-filter: blur(6px); cursor: pointer; }
+  .back:active { transform: scale(.96); }
+  .roomtag { border: 1px solid rgba(90,167,255,.45); border-radius: 999px; background: rgba(28,58,110,.55); color: #cfe4ff; font-size: 12px; font-weight: 600; padding: 6px 12px; backdrop-filter: blur(6px); }
+  .spot { position: absolute; left: 50%; top: 63%; transform: translate(-50%, -50%); z-index: 3; }
+  .snack { border: 0; border-radius: 999px; background: var(--me); color: #fff; font: 700 15px/1 -apple-system, 'PingFang SC', sans-serif; padding: 14px 22px; box-shadow: 0 8px 24px rgba(0,0,0,.35); cursor: pointer; }
+  .snack:active { transform: scale(.96); }
+  .snack.done { background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.22); color: rgba(255,248,238,.9); box-shadow: none; cursor: default; }
+</style>
+
+<div class='scene'>
+  <div class='bg'><img src='asset:living-room-bg' alt='深夜的合租客厅'></div>
+  <div class='topbar'>
+    <button class='back' data-goto='dm' data-el='back'>← 私信</button>
+    <span class='roomtag' data-el='roomtag'>阿柚的房间 · 直播中</span>
+  </div>
+  <div class='spot' data-el='snack-spot'>
+    <button class='snack' id='snack' data-action='put-snack' data-el='snack'>🥡 放下夜宵</button>
+  </div>
+</div>
+
+<script>
+  const btn = document.getElementById('snack')
+  function done() {
+    const d = studio.state && studio.state.done
+    if (!d) return false
+    if (Array.isArray(d)) return d.indexOf('put-snack') >= 0
+    if (typeof d.has === 'function') return d.has('put-snack')
+    if (typeof d === 'object') return !!d['put-snack']
+    return false
+  }
+  function draw() {
+    const isDone = done()
+    btn.classList.toggle('done', isDone)
+    btn.textContent = isDone ? '✓ 夜宵放在桌上了' : '🥡 放下夜宵'
+    btn.disabled = isDone
+  }
+  studio.on('state', draw)
+  draw()
+</script>

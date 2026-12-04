@@ -231,7 +231,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
         {noKp && page.kind === 'chat' && <NotConnected role="kp" />}
         {frame}
         <button className="stage-fab" type="button" onClick={() => setSheet(true)} aria-label="创作者视角">
-          ⋯
+          视角
         </button>
         <div className={`scrim${sheet ? ' open' : ''}`} onClick={() => setSheet(false)} aria-hidden="true" />
         <div className={`bsheet${sheet ? ' open' : ''}`} inert={!sheet}>

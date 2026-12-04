@@ -2,8 +2,8 @@
 import { envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
 import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
 import { checkSheet, type GameEvent, type GameState, gotoPage, initialState, noticesFor, performAction, playerView, Rejected, scriptIssues } from '@trpg/runtime'
-import { Change, ChangeError, diffDocs, driftSince, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
-import { NO_RULESET, RULESETS, STARTERS } from '@trpg/schema/seed'
+import { Change, ChangeError, diffDocs, KIND_LABEL, staleFor, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
+import { NO_RULESET, roommateHistory, RULESETS, STARTERS } from '@trpg/schema/seed'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -218,7 +218,17 @@ export function createApp(opts: AppOptions) {
   })
   if (!db.listWorks().length) db.createWork(STARTERS.demo.doc(), `从${STARTERS.demo.label}创建`, STARTERS.demo.files())
   // 试题作品：没有就建一份初始版（私信页、阿柚、开场、世界书）
-  if (!opts.noRoommate && !db.listWorks().some((w: { title: string }) => w.title === STARTERS.roommate.doc().meta.title)) db.createWork(STARTERS.roommate.doc(), '初始版：私信、阿柚、开场、世界书', STARTERS.roommate.files())
+  if (!opts.noRoommate && !db.listWorks().some((w: { title: string }) => w.title === STARTERS.roommate.doc().meta.title)) {
+    // 有导出的版本链就整条导入（每一版都能玩），否则只建初始版
+    const h = roommateHistory()
+    if (h?.versions.length) {
+      for (const [name, img] of Object.entries(h.images)) db.putBlob(img, mimeOf(name))
+      const first = parseModule(h.versions[0].files)
+      if (!first.doc) throw new Error('试题作品版本链 v1 解析失败')
+      const id = db.createWork(first.doc, h.versions[0].message, h.versions[0].files)
+      h.versions.slice(1).forEach((v, i) => db.importVersion(id, i + 1, v.files, v.message))
+    } else db.createWork(STARTERS.roommate.doc(), '初始版：私信、阿柚、开场、世界书', STARTERS.roommate.files())
+  }
 
   // ---------- 导入导出：文件夹（JSON：路径 → 文本）或 zip ----------
   const readUpload = async (c: { req: { header(n: string): string | undefined; arrayBuffer(): Promise<ArrayBuffer>; json(): Promise<unknown> } }) => {
@@ -311,7 +321,7 @@ export function createApp(opts: AppOptions) {
       draftDiff: diffDocs(db.versionDoc(s.work_id, s.base_version), doc),
       messages: db.messages(sid, thread),
       // 待审的提案附上「提出之后草稿被动过的地方」：界面提前标出「已过期」
-      changesets: db.changesets(sid).map((cs) => (cs.status === 'pending' && cs.base ? { ...cs, drift: driftSince(doc, cs.base).map((d) => ({ ...d, label: driftLabel(d) })) } : cs)),
+      changesets: db.changesets(sid).map((cs) => (cs.status === 'pending' && cs.base ? { ...cs, drift: staleFor(doc, cs.base, cs.changes).map((d) => ({ ...d, label: driftLabel(d) })) } : cs)),
       thread: thread ? db.thread(thread) : null,
     }
   }
@@ -648,10 +658,21 @@ export function createApp(opts: AppOptions) {
   })
   // 编辑器：每个剧本一个工作区（常开的草稿会话）；保存 = 生成新版本，工作区接着用
   api.get('/works/:id/workspace', (c) => c.json({ id: db.workspace(c.req.param('id')) }))
+  /** 没写版本说明时：按改动生成一句，例如「新增 页面「客厅」、动作「放下夜宵」；修改 页面「私信」」 */
+  const autoMessage = (sid: string) => {
+    const s = db.session(sid)
+    const diff = diffDocs(db.versionDoc(s.work_id, s.base_version), db.sessionDoc(s))
+    const label = (d: { kind: string; name: string }) => (d.kind === 'meta' ? '剧本总览' : `${KIND_LABEL[d.kind as keyof typeof KIND_LABEL] ?? d.kind}「${d.name}」`)
+    const part = (type: string, word: string) => {
+      const xs = diff.filter((d) => d.type === type)
+      return xs.length ? `${word} ${xs.slice(0, 4).map(label).join('、')}${xs.length > 4 ? ` 等 ${xs.length} 项` : ''}` : ''
+    }
+    return [part('added', '新增'), part('changed', '修改'), part('removed', '删除')].filter(Boolean).join('；') || '保存'
+  }
   api.post('/sessions/:sid/save', async (c) => {
     const body = z.object({ resolutions: z.record(z.string(), z.enum(['ours', 'theirs'])).default({}), message: z.string().max(200).optional() }).parse(await c.req.json().catch(() => ({})))
     const sid = c.req.param('sid')
-    const version = db.saveDraft(sid, body.resolutions, body.message?.trim() || '保存')
+    const version = db.saveDraft(sid, body.resolutions, body.message?.trim() || autoMessage(sid))
     return c.json({ version, payload: sessionPayload(sid, threadQ(c)) })
   })
   api.post('/sessions/:sid/revert', (c) => {

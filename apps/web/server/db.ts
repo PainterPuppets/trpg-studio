@@ -5,7 +5,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import { migrateState } from '@trpg/runtime'
-import { applyChanges, type Change, ChangeError, conflictKey, diffDocs, type Drift, driftSince, touchedKeys, inverseChanges, type EntityDiff, type FileIssue, type FileTree, merge3, parseModule, type Resolution, serializeModule, WorldDoc } from '@trpg/schema'
+import { applyChanges, type Change, ChangeError, conflictKey, diffDocs, type Drift, staleFor, inverseChanges, type EntityDiff, type FileIssue, type FileTree, merge3, parseModule, type Resolution, serializeModule, WorldDoc } from '@trpg/schema'
 import { ensureRules } from '@trpg/schema/seed'
 
 /** 读出来的文档：旧作品（规则写死在引擎里的时候存的）补上 CoC 7 版规则包 */
@@ -472,7 +472,7 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
       if (!r) throw new NotFound(`提案 ${csId} 不存在`)
       const cs = parseCs(r)
       if (cs.status !== 'pending' || !cs.base) return []
-      return driftSince(sessionDoc(session(cs.session_id)), cs.base)
+      return staleFor(sessionDoc(session(cs.session_id)), cs.base, cs.changes)
     },
     changesets: (sid: string) => all<Record<string, string>>('SELECT * FROM changesets WHERE session_id = ? ORDER BY created_at', sid).map(parseCs),
     /** 审阅提案：accept 为要接受的 change 下标；其余视为拒绝。接受的部分写入草稿，同时记下撤回用的反向修改。auto：自动模式代作者接受 */
@@ -487,7 +487,7 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
         const chosen = cs.changes.filter((_, i) => accept.includes(i))
         // 草稿在提案之后被改过（手改、别的提案、撤回）：它要改的字段对不上就整份拒绝，草稿不动
         if (chosen.length && cs.base) {
-          const drift = driftSince(sessionDoc(s), Object.fromEntries(Object.entries(cs.base).filter(([k]) => touchedKeys(chosen).includes(k))))
+          const drift = staleFor(sessionDoc(s), cs.base, chosen)
           if (drift.length) throw new Conflict(`草稿已经变了，这份提案无法应用：${drift.map(driftLabel).join('；')}`, { code: 'stale', drift })
         }
         let undo: string | null = null

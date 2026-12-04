@@ -181,6 +181,8 @@ export function assistantTools(
 ): ToolSet {
   /** 这一轮已经提出、还没被接受的修改 */
   const staged: Change[] = []
+  /** 读工具看到的作品：草稿，加上这一轮自己还在待审的提案（不然刚生成的素材、刚加的动作读不到） */
+  const cur = () => (staged.length ? applyChanges(doc(), staged) : doc())
   const caps = opts.caps ?? TEXT_ONLY
   /** 提案：同一轮里的提案叠在一起校验，后一个提案可以引用前一个新建的实体（作者接受时按顺序接受） */
   const propose = (summary: string, changes: Change[]) => {
@@ -310,7 +312,7 @@ export function assistantTools(
       description: '列出作品里的实体（id、名称、一句话）。kind 可选：locations npcs items quests lore investigators vars scripts pages actions assets',
       input: z.object({ kind: z.enum(KINDS).optional() }),
       run: ({ kind }) => {
-        const d = doc()
+        const d = cur()
         const kinds = kind ? [kind] : KINDS
         return kinds.map((k) => ({
           kind: k,
@@ -326,7 +328,7 @@ export function assistantTools(
       description: '读取一个实体的完整内容；id 为 meta 时读取剧本总览',
       input: z.object({ id: z.string() }),
       run: ({ id }) => {
-        const d = doc()
+        const d = cur()
         if (id === 'meta') return d.meta
         const hit = locate(d, id)
         if (!hit) throw new Error(`没有 id 为「${id}」的实体`)
@@ -342,7 +344,7 @@ export function assistantTools(
       description: '读页面里某个 data-el 元素那一段 HTML（原文，可以直接作为 edit 的 old_text）',
       input: z.object({ page: z.string(), el: z.string() }),
       run: ({ page, el }) => {
-        const p = doc().pages.find((x) => x.id === page)
+        const p = cur().pages.find((x) => x.id === page)
         if (!p) throw new Error(`没有页面「${page}」`)
         const snip = elementSnippet(p.html, el)
         if (!snip) throw new Error(`页面「${p.name}」里没有 data-el="${el}"。有：${pageRefs(p.html).elements.map((e) => e.id).join('、') || '无'}`)
@@ -372,7 +374,7 @@ export function assistantTools(
             description: '看一张素材图片（摆热区、写 alt 前先看）',
             input: z.object({ id: z.string() }),
             run: ({ id }) => {
-              const a = doc().assets.find((x) => x.id === id)
+              const a = cur().assets.find((x) => x.id === id)
               if (!a) throw new Error(`没有素材「${id}」`)
               if (!caps.images) return `当前模型看不了图片。素材说明：${a.alt || '（没有写）'}`
               const media = opts.images!.read(a.hash)
@@ -386,7 +388,7 @@ export function assistantTools(
       description: '在所有文字里搜索关键词，返回命中的实体',
       input: z.object({ query: z.string().min(1) }),
       run: ({ query }) => {
-        const d = doc()
+        const d = cur()
         const hits: { kind: string; id: string; name: string }[] = []
         if (JSON.stringify(d.meta).includes(query)) hits.push({ kind: 'meta', id: 'meta', name: '剧本总览' })
         for (const k of KINDS) for (const e of d[k] as { id: string }[]) if (JSON.stringify(e).includes(query)) hits.push({ kind: k, id: e.id, name: entityName(e as never) })

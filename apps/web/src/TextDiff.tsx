@@ -2,10 +2,14 @@
 import type { ReactNode } from 'react'
 
 const tokenize = (s: string) => s.match(/[A-Za-z0-9_]+|\s+|./gsu) ?? []
+/** 代码这类多行文本按行比：按字比的话，插入的几行会和后面的行错位对齐，看起来像删掉了 */
+const lines = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? []
+const isCode = (a: string, b: string) => a.split('\n').length > 8 || b.split('\n').length > 8
 
 export function diffTokens(a: string, b: string): { op: '=' | '-' | '+'; text: string }[] {
-  const x = tokenize(a)
-  const y = tokenize(b)
+  const split = isCode(a, b) ? lines : tokenize
+  const x = split(a)
+  const y = split(b)
   // 去掉公共前后缀，减少 LCS 规模
   let pre = 0
   while (pre < x.length && pre < y.length && x[pre] === y[pre]) pre++

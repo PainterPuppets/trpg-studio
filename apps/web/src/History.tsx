@@ -3,13 +3,15 @@ import { KIND_LABEL } from '@trpg/schema'
 import { useCallback, useEffect, useState } from 'react'
 
 import { type EntityDiff, get, post, type WorkInfo, type WorldDoc } from './api'
-import { Header, navigate, useToast } from './shell'
+import { Header, navigate, StartPlay, useToast } from './shell'
 import { FIELD_LABEL, TextDiff } from './TextDiff'
 
 export function History({ workId }: { workId: string }) {
   const [info, setInfo] = useState<WorkInfo | null>(null)
   const [view, setView] = useState<{ v: number; diff: EntityDiff[] } | null>(null)
   const [title, setTitle] = useState('')
+  /** 从某个历史版本开一局：旧版本一直能玩 */
+  const [playing, setPlaying] = useState<{ v: number; doc: WorldDoc } | null>(null)
   const toast = useToast()
 
   const load = useCallback(async () => {
@@ -55,6 +57,19 @@ export function History({ workId }: { workId: string }) {
                   <button className="btn sm ghost" type="button" onClick={() => showVersion(v.version)}>
                     查看
                   </button>
+                  <button
+                    className="btn sm"
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        setPlaying({ v: v.version, doc: (await get<{ doc: WorldDoc }>(`/works/${workId}/versions/${v.version}`)).doc })
+                      } catch (e) {
+                        toast.show(e)
+                      }
+                    }}
+                  >
+                    ▶ 玩这一版
+                  </button>
                   {v.version !== info.work.head && (
                     <button className="btn sm ghost" type="button" onClick={() => restore(v.version)}>
                       还原为新版本
@@ -91,6 +106,7 @@ export function History({ workId }: { workId: string }) {
           {!view && <div className="dim" style={{ padding: 20 }}>选择左侧的版本查看这一版改了什么。还原会生成一个新版本，不会删掉之后的历史。</div>}
         </div>
       </div>
+      {playing && <StartPlay doc={playing.doc} workId={workId} source={{ version: playing.v }} onClose={() => setPlaying(null)} />}
       {toast.node}
     </>
   )

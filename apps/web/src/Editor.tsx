@@ -284,9 +284,9 @@ export function Editor({ workId }: { workId: string }) {
           ) : null}
 
           {sel.kind === 'assets' && sel.id === '__new' ? (
-            <NewAsset sid={sid} onPayload={(p) => { seq.current++; setSp(p) }} onError={toast.show} onCreated={(id) => setSel({ kind: 'assets', id })} />
+            <NewAsset sid={sid} onPayload={() => void load().catch(toast.show)} onError={toast.show} onCreated={(id) => setSel({ kind: 'assets', id })} />
           ) : (
-            <EntityForm key={`${sel.kind}/${sel.id}`} doc={doc} kind={sel.kind} id={sel.id} issues={issues} readOnly={false} flushRef={flushForm} onDirty={setFormDirty} onSave={save} onAsk={setCtx} onSelect={(k, id) => setSel({ kind: k, id })} sid={sid} onPayload={(p) => { seq.current++; setSp(p) }} onError={toast.show} />
+            <EntityForm key={`${sel.kind}/${sel.id}`} doc={doc} kind={sel.kind} id={sel.id} issues={issues} readOnly={false} flushRef={flushForm} onDirty={setFormDirty} onSave={save} onAsk={setCtx} onSelect={(k, id) => setSel({ kind: k, id })} sid={sid} onPayload={() => void load().catch(toast.show)} onError={toast.show} />
           )}
         </section>
 

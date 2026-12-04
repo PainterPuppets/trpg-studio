@@ -457,7 +457,7 @@ export function AgentPanel(props: {
                 <h3>和 Agent 一起改剧本</h3>
                 <span className="dim">{mode === 'auto' ? '它会先读剧本，再把修改直接写进草稿；每份修改都能撤回，点「保存」才写进剧本。' : '它会先读剧本，再提出修改；每一条你都可以接受或拒绝，点「保存」才写进剧本。'}</span>
               </div>
-              {['让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影', '加一个 NPC：药铺的孙婆婆，在青石老街', '剧本的结局有哪几种？'].map((x) => (
+              {starterPrompts(payload.doc).map((x) => (
                 <button key={x} className="sugg-chip" type="button" onClick={() => { setText(x); input.current?.focus() }}>
                   {x}
                 </button>
@@ -1015,7 +1015,18 @@ function UserBubble({ raw, atts }: { raw: string; atts: AttachmentInfo[] }) {
   )
 }
 
-const TOOL_LABEL: Record<string, string> = { read_entity: '读取', list_entities: '列出', search: '搜索', propose_changes: '提出修改', read_attachment: '读附件', search_attachment: '在附件里搜索', list_attachments: '列出附件', web_search: '搜索网页', web_fetch: '读网页', run_script: '运行脚本' }
+/** 空对话里的示例：按作品给（演示模组有自己的，其他作品给通用的） */
+function starterPrompts(doc: SessionPayload['doc']): string[] {
+  if (doc.npcs.some((n) => n.id === 'ge-laosi')) return ['让葛老四更难开口：只有把水灾记录拿给他看，他才肯说出夜里的人影', '加一个 NPC：药铺的孙婆婆，在青石老街', '剧本的结局有哪几种？']
+  if (doc.pages.length) {
+    const scene = doc.pages.find((p) => p.kind === 'scene')
+    return [scene ? `给「${scene.name}」再加一个可以点的地方` : '加一个可以互动的场景页面，私信里有入口', '加一条世界书：只在满足条件时才告诉 AI', '现在玩家能做哪些事？']
+  }
+  const npc = doc.npcs[0]
+  return [npc ? `给${npc.name}加一个只有 KP 知道的秘密` : '加一个 NPC', '加一个地点，和现有地点连起来', '剧本的结局有哪几种？']
+}
+
+const TOOL_LABEL: Record<string, string> = { read_entity: '读取', list_entities: '列出', search: '搜索', propose_changes: '提出修改', read_attachment: '读附件', search_attachment: '在附件里搜索', list_attachments: '列出附件', web_search: '搜索网页', web_fetch: '读网页', run_script: '运行脚本', generate_image: '生成图片', view_asset: '看图', read_element: '读元素' }
 function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPayload }) {
   const inp = (it.input ?? {}) as Record<string, unknown>
   const what =
@@ -1035,6 +1046,12 @@ function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPa
                 : ''
           : it.name === 'web_fetch'
             ? String(inp.url ?? '').replace(/^https?:\/\//, '').slice(0, 60)
+          : it.name === 'generate_image'
+            ? `「${String(inp.name ?? '')}」`
+          : it.name === 'view_asset'
+            ? nameOf(p, String(inp.id))
+          : it.name === 'read_element'
+            ? `${nameOf(p, String(inp.page))} · ${String(inp.el ?? '')}`
           : it.name === 'run_script'
             ? String(inp.summary ?? String(inp.code ?? '').split('\n').find((l) => l.trim() && !l.trim().startsWith('//')) ?? '').slice(0, 60)
           : it.name === 'propose_changes'
@@ -1160,7 +1177,12 @@ function ChangesetCard({ cs, onDecide, onUndo, onRetry }: { cs: Changeset; onDec
               <strong style={{ fontWeight: 500 }}>{d?.name ?? (c.op === 'meta' ? '剧本总览' : c.op === 'upsert' ? String(c.entity.name ?? c.entity.title ?? c.entity.id) : c.id)}</strong>
               {cs.decisions && <span className="mute" style={{ fontSize: 12 }}>{cs.decisions[i] === 'accepted' ? '· 已接受' : '· 已拒绝'}</span>}
             </label>
-            {d?.fields
+            {c.op === 'edit' ? (
+              <div className="cs-f">
+                <span className="mute">{FIELD_LABEL[c.field] ?? c.field} · 局部替换</span>
+                <TextDiff before={c.old_text} after={c.new_text} />
+              </div>
+            ) : d?.fields
               .filter((f) => f.field !== 'id')
               .map((f) => (
                 <div className="cs-f" key={f.field}>

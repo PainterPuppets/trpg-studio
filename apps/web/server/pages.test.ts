@@ -156,4 +156,47 @@ describe('Agent 提案：校验失败、草稿已变', () => {
     expect(html).toContain('data-el="desk"')
     expect(html).toContain('data-action="place-snack"')
   })
+
+  it('局部替换的提案：作者改的是同一页的别处，原文还在，照样能接受', async () => {
+    const { w } = await makeWork()
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    const edit = { op: 'edit', kind: 'pages', id: 'living-room', field: 'html', old_text: '<button data-el="snack-btn" data-action="place-snack">放下夜宵</button>', new_text: '<div data-el="desk" data-action="place-snack"></div>' }
+    agent.turns.push({ text: '', toolCalls: [{ id: 'c1', name: 'propose_changes', input: { summary: '热区', changes: [edit] } }] }, { text: '好了。', toolCalls: [] })
+    const cs = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '改成热区' })).json.changesets.at(-1)
+    // 作者改的是返回链接，和提案要替换的那段不重叠
+    await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'edit', kind: 'pages', id: 'living-room', field: 'html', old_text: '回私信</a>', new_text: '← 回私信</a>' }] })
+    expect((await req('GET', `/sessions/${sid}`)).json.changesets.at(-1).drift).toEqual([])
+    expect((await req('POST', `/changesets/${cs.id}/decide`, { accept: [0], session: sid })).status).toBe(200)
+    const html = (await req('GET', `/sessions/${sid}`)).json.doc.pages.find((p: any) => p.id === 'living-room').html
+    expect(html).toContain('data-el="desk"')
+    expect(html).toContain('← 回私信')
+  })
+})
+
+describe('试题作品的版本链种子', () => {
+  it('空数据库第一次启动：导入 v1–v4 和背景图，每一版都能开局', async () => {
+    const fresh = openDb(':memory:')
+    const a = createApp({ db: fresh, kpModel: kp, assistantModel: agent })
+    const get = async (p: string) => (await (await a.request(`/api${p}`)).json()) as any
+    const w = (await get('/works')).find((x: any) => x.title === '我的合租室友是主播')
+    expect(w.head).toBe(4)
+    const info = await get(`/works/${w.id}`)
+    expect(info.versions.map((v: any) => v.version)).toEqual([4, 3, 2, 1])
+    for (const version of [1, 2, 3, 4]) {
+      const doc = (await get(`/works/${w.id}/versions/${version}`)).doc
+      const r = await a.request(`/api/works/${w.id}/saves`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version, investigators: [doc.investigators[0].id] }) })
+      const save = ((await r.json()) as any).id
+      const p = await get(`/play/${save}`)
+      expect(p.stage.page).toBe('dm')
+      expect(p.stage.pages.length).toBe(version === 1 ? 1 : 2)
+      for (const url of Object.values(p.stage.assets) as string[]) {
+        const img = await a.request(url)
+        expect(img.status).toBe(200)
+        expect(img.headers.get('content-type')).toBe('image/jpeg')
+      }
+    }
+    const v4 = (await get(`/works/${w.id}/versions/4`)).doc
+    expect(v4.lore.find((l: any) => l.id === 'ayou-snack-taste')).toMatchObject({ when: [{ var: 'snack_placed', value: true }], scan: 'input', pages: ['dm'] })
+    expect(v4.pages.find((p: any) => p.id === 'living-room').html).toContain('data-action=\'put-snack\'')
+  })
 })
