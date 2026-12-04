@@ -1,0 +1,77 @@
+<!---
+id: wang-chat
+type: page
+title: 王阿姨
+kind: chat
+npc: wang
+minutes: 10
+description: 和房东王阿姨的聊天。她是长辈，字大、绿色调的聊天软件。她会为楼下邻居投诉的事来问，也会提醒 5 号交房租。
+--->
+
+<style>
+  :root { --bg: #eef5e6; --me: #9be07a; --them: #ffffff; --ink: #1c2b14; --sub: #6f8660; --green: #2f8f3a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 19px/1.55 -apple-system, "PingFang SC", "Noto Sans SC", sans-serif; }
+  .app { display: flex; flex-direction: column; height: 100%; }
+  .top { display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: var(--green); color: #fff; }
+  .back { border: 0; border-radius: 10px; background: rgba(255,255,255,.2); color: #fff; font: 700 17px/1 -apple-system, 'PingFang SC', sans-serif; padding: 10px 13px; cursor: pointer; }
+  .back:active { transform: scale(.96); }
+  .avatar { width: 44px; height: 44px; border-radius: 8px; background: #f2c14e; display: grid; place-items: center; color: #5b3a00; font-weight: 800; font-size: 22px; }
+  .who b { display: block; font-size: 20px; }
+  .who small { font-size: 14px; opacity: .85; }
+  .log { flex: 1; overflow: auto; padding: 16px 12px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 82%; padding: 11px 15px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
+  .npc { align-self: flex-start; background: var(--them); border: 1px solid #d9e6cc; }
+  .user { align-self: flex-end; background: var(--me); }
+  .notice { align-self: center; font-size: 14px; color: var(--sub); background: #dfeccf; border-radius: 8px; padding: 4px 12px; }
+  .typing { align-self: flex-start; color: var(--sub); font-size: 16px; padding: 2px 6px; }
+  .bar { display: flex; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: #e3eed6; border-top: 1px solid #cfe0bd; }
+  .bar input { flex: 1; min-width: 0; border: 1px solid #c3d8ad; border-radius: 10px; padding: 12px 14px; font: inherit; background: #fff; outline: none; }
+  .bar button { border: 0; border-radius: 10px; padding: 0 20px; background: var(--green); color: #fff; font: inherit; font-weight: 700; }
+  .bar button:disabled { opacity: .4; }
+</style>
+
+<div class="app">
+  <div class="top" data-el="header">
+    <button class="back" data-goto="messages" data-el="to-list">‹ 消息</button>
+    <div class="avatar">王</div>
+    <div class="who"><b>王阿姨（房东）</b><small>在线</small></div>
+  </div>
+  <div class="log" id="log" data-el="log"></div>
+  <form class="bar" id="form" data-el="composer">
+    <input id="text" placeholder="回复王阿姨…" autocomplete="off">
+    <button id="send" data-el="send">发送</button>
+  </form>
+</div>
+
+<script>
+  const log = document.getElementById('log')
+  const input = document.getElementById('text')
+  const send = document.getElementById('send')
+  function draw() {
+    log.innerHTML = ''
+    for (const m of studio.chat.messages) {
+      const d = document.createElement('div')
+      d.className = 'msg ' + m.role
+      d.textContent = m.text
+      log.appendChild(d)
+    }
+    if (studio.chat.busy && !studio.chat.messages.some((m) => m.streaming)) {
+      const d = document.createElement('div')
+      d.className = 'typing'
+      d.textContent = '王阿姨正在输入…'
+      log.appendChild(d)
+    }
+    send.disabled = studio.chat.busy
+    log.scrollTop = log.scrollHeight
+  }
+  studio.chat.on('change', draw)
+  draw()
+  document.getElementById('form').addEventListener('submit', (e) => {
+    e.preventDefault()
+    const v = input.value.trim()
+    if (!v || studio.chat.busy) return
+    input.value = ''
+    studio.chat.send(v)
+  })
+</script>

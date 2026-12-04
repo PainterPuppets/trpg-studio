@@ -2,7 +2,7 @@
 // 需要一个正在运行的服务（pnpm dev），并在模型设置里选好主持人模型。
 //
 //   node scripts/record/roommate-phone.mjs [前端地址] [输出目录] [版本号]
-//   默认：http://localhost:5173  docs/record/phone  最新版
+//   默认：http://localhost:5173  docs/record/phone  v4（这段录的是 v4 的世界书命中 / 未命中；v6 的剧情线见 roommate-story.mjs）
 //
 // 流程：私信（提到口味，但还没放夜宵 → 世界书未命中：条件不满足）→ 去客厅 → 点茶几放下夜宵 → 回私信（系统提示）
 //      → 提到口味（命中）→ 聊别的（未命中：没有触发词）。每一轮之后打开「创作者视角」截一张本轮上下文。
@@ -23,7 +23,7 @@ const api = async (p, init) => {
 }
 const work = (await api('/works')).find((w) => w.title === '我的合租室友是主播')
 if (!work) throw new Error('没有找到作品《我的合租室友是主播》')
-const version = wantVersion ?? work.head
+const version = wantVersion ?? 4
 const doc = (await api(`/works/${work.id}/versions/${version}`)).doc
 const save = (await api(`/works/${work.id}/saves`, { method: 'POST', body: JSON.stringify({ version, investigators: [doc.investigators[0].id] }) })).id
 console.log(`v${version} 存档 ${save}`)

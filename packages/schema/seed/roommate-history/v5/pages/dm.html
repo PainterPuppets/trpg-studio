@@ -1,0 +1,81 @@
+<!---
+id: dm
+type: page
+title: 私信
+kind: chat
+npc: ayou
+start: true
+minutes: 10
+description: 你和阿柚的私信。她在直播，只能偷偷回消息：每次回一到三条短消息，口语，可以带表情和直播间里正在发生的事。
+--->
+
+<style>
+  :root { --bg: #f6f1fb; --me: #8f6bff; --them: #ffffff; --ink: #231d2e; --sub: #8d84a0; --live: #ff4d6d; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, "PingFang SC", "Noto Sans SC", sans-serif; }
+  .app { display: flex; flex-direction: column; height: 100%; }
+  .top { display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: #fff; border-bottom: 1px solid #ece6f4; }
+  .to-room { margin-left: auto; border: 1px solid #e3dcef; border-radius: 999px; background: #faf8fd; color: var(--me); font: 600 13px/1 -apple-system, 'PingFang SC', sans-serif; padding: 8px 13px; cursor: pointer; }
+  .to-room:active { transform: scale(.96); }
+  .to-list { border: 0; background: none; color: var(--me); font: 600 15px/1 -apple-system, 'PingFang SC', sans-serif; padding: 8px 4px; cursor: pointer; }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(135deg, #ffb86b, #ff6fa0); display: grid; place-items: center; color: #fff; font-weight: 700; position: relative; }
+  .avatar::after { content: ""; position: absolute; right: 0; bottom: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--live); border: 2px solid #fff; }
+  .who b { display: block; font-size: 15px; }
+  .who small { color: var(--live); font-size: 12px; font-weight: 600; }
+  .log { flex: 1; overflow: auto; padding: 16px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 76%; padding: 9px 13px; border-radius: 18px; white-space: pre-wrap; word-break: break-word; }
+  .npc { align-self: flex-start; background: var(--them); border-top-left-radius: 6px; box-shadow: 0 1px 2px rgba(60, 30, 90, .06); }
+  .user { align-self: flex-end; background: var(--me); color: #fff; border-top-right-radius: 6px; }
+  .notice { align-self: center; font-size: 12px; color: var(--sub); background: #ebe4f5; border-radius: 999px; padding: 4px 12px; }
+  .typing { align-self: flex-start; color: var(--sub); font-size: 13px; padding: 2px 6px; }
+  .bar { display: flex; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: #fff; border-top: 1px solid #ece6f4; }
+  .bar input { flex: 1; border: 1px solid #e3dcef; border-radius: 22px; padding: 10px 14px; font: inherit; background: #faf8fd; outline: none; }
+  .bar button { border: 0; border-radius: 22px; padding: 0 18px; background: var(--me); color: #fff; font: inherit; font-weight: 600; }
+  .bar button:disabled { opacity: .4; }
+</style>
+
+<div class="app">
+  <div class="top" data-el="header">
+    <button class="to-list" data-goto="messages" data-el="to-list">‹ 消息</button>
+    <div class="avatar">柚</div>
+    <div class="who"><b>阿柚</b><small>● 直播中</small></div>
+    <button class="to-room" data-goto="living-room" data-el="to-room">去客厅</button>
+  </div>
+  <div class="log" id="log" data-el="log"></div>
+  <form class="bar" id="form" data-el="composer">
+    <input id="text" placeholder="给阿柚发消息…" autocomplete="off">
+    <button id="send" data-el="send">发送</button>
+  </form>
+</div>
+
+<script>
+  const log = document.getElementById('log')
+  const input = document.getElementById('text')
+  const send = document.getElementById('send')
+  function draw() {
+    log.innerHTML = ''
+    for (const m of studio.chat.messages) {
+      const d = document.createElement('div')
+      d.className = 'msg ' + m.role
+      d.textContent = m.text
+      log.appendChild(d)
+    }
+    if (studio.chat.busy && !studio.chat.messages.some((m) => m.streaming)) {
+      const d = document.createElement('div')
+      d.className = 'typing'
+      d.textContent = '阿柚正在输入…'
+      log.appendChild(d)
+    }
+    send.disabled = studio.chat.busy
+    log.scrollTop = log.scrollHeight
+  }
+  studio.chat.on('change', draw)
+  draw()
+  document.getElementById('form').addEventListener('submit', (e) => {
+    e.preventDefault()
+    const v = input.value.trim()
+    if (!v || studio.chat.busy) return
+    input.value = ''
+    studio.chat.send(v)
+  })
+</script>

@@ -174,21 +174,21 @@ describe('Agent 提案：校验失败、草稿已变', () => {
 })
 
 describe('试题作品的版本链种子', () => {
-  it('空数据库第一次启动：导入 v1–v4 和背景图，每一版都能开局', async () => {
+  it('空数据库第一次启动：导入 v1–v6 和背景图，每一版都能开局', async () => {
     const fresh = openDb(':memory:')
     const a = createApp({ db: fresh, kpModel: kp, assistantModel: agent })
     const get = async (p: string) => (await (await a.request(`/api${p}`)).json()) as any
     const w = (await get('/works')).find((x: any) => x.title === '我的合租室友是主播')
-    expect(w.head).toBe(4)
+    expect(w.head).toBe(6)
     const info = await get(`/works/${w.id}`)
-    expect(info.versions.map((v: any) => v.version)).toEqual([4, 3, 2, 1])
-    for (const version of [1, 2, 3, 4]) {
+    expect(info.versions.map((v: any) => v.version)).toEqual([6, 5, 4, 3, 2, 1])
+    for (const version of [1, 2, 3, 4, 5, 6]) {
       const doc = (await get(`/works/${w.id}/versions/${version}`)).doc
       const r = await a.request(`/api/works/${w.id}/saves`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version, investigators: [doc.investigators[0].id] }) })
       const save = ((await r.json()) as any).id
       const p = await get(`/play/${save}`)
       expect(p.stage.page).toBe('dm')
-      expect(p.stage.pages.length).toBe(version === 1 ? 1 : 2)
+      expect(p.stage.pages.length).toBe(version === 1 ? 1 : version < 5 ? 2 : 4)
       for (const url of Object.values(p.stage.assets) as string[]) {
         const img = await a.request(url)
         expect(img.status).toBe(200)
@@ -198,5 +198,8 @@ describe('试题作品的版本链种子', () => {
     const v4 = (await get(`/works/${w.id}/versions/4`)).doc
     expect(v4.lore.find((l: any) => l.id === 'ayou-snack-taste')).toMatchObject({ when: [{ var: 'snack_placed', value: true }], scan: 'input', pages: ['dm'] })
     expect(v4.pages.find((p: any) => p.id === 'living-room').html).toContain('data-action=\'put-snack\'')
+    const v6 = (await get(`/works/${w.id}/versions/6`)).doc
+    expect(v6.triggers.map((t: any) => t.id)).toEqual(expect.arrayContaining(['wang-complaint', 'nudge-snack', 'stream-end-invite', 'goodnight', 'end-together']))
+    expect(v6.pages.find((p: any) => p.id === 'wang-chat')).toMatchObject({ kind: 'chat', npc: 'wang', minutes: 10 })
   })
 })

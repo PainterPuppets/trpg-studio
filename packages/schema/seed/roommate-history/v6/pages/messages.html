@@ -1,0 +1,58 @@
+<!---
+id: messages
+type: page
+title: 消息
+kind: scene
+description: 手机上的消息列表：每个联系人一行，显示最后一条消息和未读红点，点进去是对应对话。
+--->
+
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #f4f4f6; color: #222; font: 16px/1.4 -apple-system, 'PingFang SC', 'Noto Sans SC', sans-serif; }
+  .head { padding: 16px 16px 12px; font-size: 22px; font-weight: 800; background: #fff; border-bottom: 1px solid #e8e8ee; }
+  .list { background: #fff; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #f0f0f4; cursor: pointer; }
+  .row:active { background: #f3f0fa; }
+  .av { flex: none; width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 20px; position: relative; }
+  .av.dm { background: linear-gradient(135deg, #ffb86b, #ff6fa0); }
+  .av.wang-chat { background: #f2a93b; border-radius: 10px; }
+  .dot { position: absolute; right: -4px; top: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #ff3b30; color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; border: 2px solid #fff; }
+  .mid { flex: 1; min-width: 0; }
+  .mid b { display: block; font-size: 16px; }
+  .mid span { display: block; color: #8a8a96; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.unread .mid span { color: #222; font-weight: 600; }
+  .empty { padding: 30px; text-align: center; color: #aaa; }
+</style>
+
+<div class="head" data-el="title">消息</div>
+<div class="list" id="list" data-el="list"></div>
+
+<script>
+  const list = document.getElementById('list')
+  function draw() {
+    const th = (studio.state && studio.state.threads) || []
+    list.innerHTML = ''
+    if (!th.length) { list.innerHTML = '<div class="empty">还没有消息</div>'; return }
+    for (const t of th) {
+      const row = document.createElement('div')
+      row.className = 'row' + (t.unread ? ' unread' : '')
+      row.dataset.el = 'row-' + t.page
+      const av = document.createElement('div')
+      av.className = 'av ' + t.page
+      av.textContent = (t.npcName || t.name || '?').slice(0, 1)
+      if (t.unread) { const dot = document.createElement('div'); dot.className = 'dot'; dot.textContent = t.unread > 99 ? '99+' : t.unread; av.appendChild(dot) }
+      const mid = document.createElement('div')
+      mid.className = 'mid'
+      const b = document.createElement('b'); b.textContent = t.npcName || t.name
+      const s = document.createElement('span')
+      const last = t.last
+      s.textContent = t.typing ? '对方正在输入…' : (last ? (typeof last === 'string' ? last : (last.text || '')) : '暂无消息')
+      mid.appendChild(b); mid.appendChild(s)
+      row.appendChild(av); row.appendChild(mid)
+      row.addEventListener('click', () => studio.goto(t.page))
+      list.appendChild(row)
+    }
+  }
+  studio.on('state', draw)
+  draw()
+</script>
