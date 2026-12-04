@@ -67,6 +67,14 @@ export const Quest = z.object({
   startActive: z.boolean().default(false),
 })
 
+/** 条件：var 是变量 id（整局变量，或玩家角色的变量），也可以是动作 id（做过 = true）。全部满足才算 */
+export const Condition = z.object({
+  var: Id,
+  op: z.enum(['=', '!=', '>', '>=', '<', '<=']).default('='),
+  value: z.union([z.number(), z.boolean(), z.string()]).default(true),
+})
+export type Condition = z.infer<typeof Condition>
+
 export const Lore = z.object({
   id: Id,
   title: z.string().min(1),
@@ -76,7 +84,73 @@ export const Lore = z.object({
   always: z.boolean().default(false),
   /** public：玩家也可以知道；kp：只给 AI */
   visibility: z.enum(['public', 'kp']).default('kp'),
+  /** 使用条件：状态满足这些条件时才可能注入（和关键词同时成立） */
+  when: z.array(Condition).default([]),
+  /** 关键词在哪里找：input = 只看本轮玩家输入；recent = 本轮输入加最近两轮对话和在场的名字 */
+  scan: z.enum(['input', 'recent']).default('recent'),
+  /** 只在这些页面上生效；空 = 所有页面 */
+  pages: z.array(Id).default([]),
   content: prose,
+})
+
+// ---------- 页面、动作、素材 ----------
+
+/**
+ * 页面：作品里的一个 HTML 文件，试玩时放在沙箱 iframe 里运行，只能通过注入的 studio 对象和外面打交道。
+ * chat = 对话页（私信）：绑定一个 NPC，消息收发走对话引擎；scene = 场景页：自由布局，靠动作改变状态。
+ * 可点的元素用 data-el（稳定 id，编辑器定位用）和 data-action（动作 id）标注。
+ */
+export const Page = z.object({
+  id: Id,
+  name: z.string().min(1),
+  kind: z.enum(['chat', 'scene']).default('scene'),
+  /** chat：和谁对话 */
+  npc: Id.nullable().default(null),
+  /** 开局停在这个页面 */
+  start: z.boolean().default(false),
+  /** 页面说明：给 AI 主持人和编辑 Agent 看（这个页面是什么、在这里怎么回应） */
+  description: prose,
+  html: prose,
+})
+
+/** 动作的效果：引擎按顺序执行，不经过模型 */
+export const Effect = z.discriminatedUnion('do', [
+  /** 改变量（整局变量，或玩家角色的变量） */
+  z.object({ do: z.literal('set'), var: Id, value: z.union([z.number(), z.boolean(), z.string()]) }),
+  z.object({ do: z.literal('add'), var: Id, value: z.number() }),
+  z.object({ do: z.literal('give'), item: Id }),
+  z.object({ do: z.literal('take'), item: Id }),
+  /** 记进时间线：主持人下一轮会看到；pages 上显示一条系统提示（不写 = 所有对话页） */
+  z.object({ do: z.literal('event'), text: z.string().min(1), pages: z.array(Id).default([]) }),
+])
+export type Effect = z.infer<typeof Effect>
+
+export const Action = z.object({
+  id: Id,
+  name: z.string().min(1),
+  /** 给 AI 看：这个动作在故事里意味着什么 */
+  description: prose,
+  /** 前置条件：不满足时引擎拒绝 */
+  when: z.array(Condition).default([]),
+  /** 只能做一次 */
+  once: z.boolean().default(false),
+  effects: z.array(Effect).default([]),
+})
+
+/** 素材：图片本体存在内容寻址的 blob 里（hash），作品里只记元信息；页面里写 asset:<id> 引用 */
+export const Asset = z.object({
+  id: Id,
+  name: z.string().min(1),
+  /** 文件名，例如 living-room.jpg（导出时放在 assets/ 下） */
+  file: z.string().min(1),
+  mime: z.string().default('image/png'),
+  hash: z.string().regex(/^[a-f0-9]{16,64}$/),
+  width: z.number().int().optional(),
+  height: z.number().int().optional(),
+  /** 生成用的提示词（重新生成时用） */
+  prompt: prose,
+  /** 图上有什么、东西大概在哪：给看不到图的模型用 */
+  alt: prose,
 })
 
 /** 角色卡上的数值：键是规则包里角色变量的 id（例如 CoC 的 hp、san、skills），值的类型由变量声明决定 */
@@ -215,6 +289,9 @@ export const WorldDoc = z.object({
   investigators: z.array(Investigator).default([]),
   vars: z.array(VarDef).default([]),
   scripts: z.array(Script).default([]),
+  pages: z.array(Page).default([]),
+  actions: z.array(Action).default([]),
+  assets: z.array(Asset).default([]),
 })
 
 export type Exit = z.infer<typeof Exit>
@@ -229,12 +306,17 @@ export type Meta = z.infer<typeof Meta>
 export type VarDef = z.infer<typeof VarDef>
 export type ParamDef = z.infer<typeof ParamDef>
 export type Script = z.infer<typeof Script>
+export type Page = z.infer<typeof Page>
+export type Action = z.infer<typeof Action>
+export type Asset = z.infer<typeof Asset>
 export type WorldDoc = z.infer<typeof WorldDoc>
 
-export const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators', 'vars', 'scripts'] as const
+export const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators', 'vars', 'scripts', 'pages', 'actions', 'assets'] as const
 /** 世界设定（地图、人物、物品……）和规则（变量、脚本）分开显示 */
 export const WORLD_KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators'] as const
 export const RULE_KINDS = ['vars', 'scripts'] as const
+/** 玩家看到的界面：页面、动作、素材 */
+export const UI_KINDS = ['pages', 'actions', 'assets'] as const
 export type Kind = (typeof KINDS)[number]
 export const KIND_LABEL: Record<Kind | 'meta', string> = {
   meta: '剧本总览',
@@ -246,6 +328,9 @@ export const KIND_LABEL: Record<Kind | 'meta', string> = {
   investigators: '角色',
   vars: '变量',
   scripts: '脚本',
+  pages: '页面',
+  actions: '动作',
+  assets: '素材',
 }
 /** 实体类型的显示名：「角色」随规则包的叫法（CoC 叫调查员） */
 export const kindLabel = (kind: Kind | 'meta', meta: { terms?: Terms }) => (kind === 'investigators' ? termsOf(meta).character : KIND_LABEL[kind])
@@ -258,9 +343,12 @@ export const ENTITY_SCHEMA = {
   investigators: Investigator,
   vars: VarDef,
   scripts: Script,
+  pages: Page,
+  actions: Action,
+  assets: Asset,
 } as const
 
-export type Entity = Location | Npc | Item | Quest | Lore | Investigator | VarDef | Script
+export type Entity = Location | Npc | Item | Quest | Lore | Investigator | VarDef | Script | Page | Action | Asset
 export const entityName = (e: Entity): string => ('name' in e ? e.name : e.title)
 
 export function findEntity(doc: WorldDoc, kind: Kind, id: string): Entity | undefined {

@@ -1,10 +1,11 @@
 // 持久化：作品主线版本（不可变）、会话（自带草稿）、Agent 提案、试玩存档与回合。
+import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import { migrateState } from '@trpg/runtime'
-import { applyChanges, type Change, ChangeError, conflictKey, diffDocs, inverseChanges, type EntityDiff, type FileIssue, type FileTree, merge3, parseModule, type Resolution, serializeModule, WorldDoc } from '@trpg/schema'
+import { applyChanges, type Change, ChangeError, conflictKey, diffDocs, type Drift, driftSince, touchedKeys, inverseChanges, type EntityDiff, type FileIssue, type FileTree, merge3, parseModule, type Resolution, serializeModule, WorldDoc } from '@trpg/schema'
 import { ensureRules } from '@trpg/schema/seed'
 
 /** 读出来的文档：旧作品（规则写死在引擎里的时候存的）补上 CoC 7 版规则包 */
@@ -61,6 +62,8 @@ export class ImportError extends Error {
 }
 
 const now = () => new Date().toISOString()
+const HOW = { changed: '在提案之后被改过', removed: '在提案之后被删掉了', added: '在提案之后被新建了' } as const
+export const driftLabel = (d: Drift) => `${d.name}${d.field === '*' ? '' : ` 的 ${d.field}`}${HOW[d.how]}`
 /** 对话标题：取第一条消息，去掉引用和模式前缀 */
 export function threadTitle(raw: string) {
   const t = raw
@@ -129,6 +132,10 @@ export interface ChangesetRow {
   undone: boolean
   /** 还能撤回：接受过、没撤回过 */
   undoable: boolean
+  /** 提出时草稿里要改的字段的值（旧提案没有） */
+  base: Record<string, string | null> | null
+  /** 没通过校验：原因（这种提案状态是 rejected，从没进过草稿） */
+  error: string | null
   created_at: string
 }
 
@@ -149,6 +156,9 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
   if (!ccols.has('auto')) db.exec('ALTER TABLE changesets ADD COLUMN auto INTEGER NOT NULL DEFAULT 0')
   if (!ccols.has('undo')) db.exec('ALTER TABLE changesets ADD COLUMN undo TEXT')
   if (!ccols.has('undone')) db.exec('ALTER TABLE changesets ADD COLUMN undone INTEGER NOT NULL DEFAULT 0')
+  // 提案的基线（提出时草稿里这些字段的值，接受时对比）和没通过校验的原因（这种提案直接记为 rejected，作者能看到）
+  if (!ccols.has('base')) db.exec('ALTER TABLE changesets ADD COLUMN base TEXT')
+  if (!ccols.has('error')) db.exec('ALTER TABLE changesets ADD COLUMN error TEXT')
   if (!vcols.has('files')) db.exec('ALTER TABLE versions ADD COLUMN files TEXT')
   // 对话：同一个工作区（草稿）里可以有多段和 Agent 的对话，像 Claude Code 里同一个仓库开多个会话
   db.exec(`CREATE TABLE IF NOT EXISTS threads (
@@ -191,6 +201,14 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     state TEXT, parts TEXT, edited INTEGER NOT NULL DEFAULT 0, archived_at TEXT NOT NULL, reason TEXT NOT NULL
   )`)
 
+  // 素材的本体：按内容 hash 存一份，作品里只记 hash（版本、草稿、存档都只存元信息）
+  db.exec(`CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL, created_at TEXT NOT NULL)`)
+  // 场景动作记录：玩家在页面上点了什么、引擎执行了还是拒绝了（创作者视角看）
+  db.exec(`CREATE TABLE IF NOT EXISTS action_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, save_id TEXT NOT NULL, after_turn INTEGER NOT NULL, page TEXT, element TEXT,
+    action TEXT NOT NULL, ok INTEGER NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL
+  )`)
+
   const tx = <T>(fn: () => T): T => {
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -202,7 +220,7 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
       throw e
     }
   }
-  type Arg = string | number | null
+  type Arg = string | number | null | Uint8Array
   const one = <T>(sql: string, ...args: Arg[]) => db.prepare(sql).get(...args) as T | undefined
   const all = <T>(sql: string, ...args: Arg[]) => db.prepare(sql).all(...args) as T[]
   const attachmentInfo = (id: string): AttachmentInfo | null => {
@@ -262,8 +280,10 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     return s
   }
   const sessionDoc = (s: SessionRow) => (s.draft ? loadDoc(s.draft) : versionDoc(s.work_id, s.base_version))
-  const parseCs = ({ undo, ...r }: Record<string, string>): ChangesetRow => ({
+  const parseCs = ({ undo, base, ...r }: Record<string, string>): ChangesetRow => ({
     ...(r as unknown as ChangesetRow),
+    base: base ? JSON.parse(base) : null,
+    error: r.error ?? null,
     changes: JSON.parse(r.changes),
     diff: JSON.parse(r.diff),
     decisions: r.decisions ? JSON.parse(r.decisions) : null,
@@ -430,10 +450,29 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     deleteThread(tid: string) {
       run('UPDATE threads SET deleted = 1 WHERE id = ?', tid)
     },
-    addChangeset(sid: string, summary: string, changes: Change[], diff: EntityDiff[]) {
+    addChangeset(sid: string, summary: string, changes: Change[], diff: EntityDiff[], opt: { base?: Record<string, string | null>; error?: string } = {}) {
       const id = newId('cs')
-      run('INSERT INTO changesets (id, session_id, summary, changes, diff, status, created_at) VALUES (?,?,?,?,?,?,?)', id, sid, summary, JSON.stringify(changes), JSON.stringify(diff), 'pending', now())
+      run(
+        'INSERT INTO changesets (id, session_id, summary, changes, diff, status, created_at, base, error) VALUES (?,?,?,?,?,?,?,?,?)',
+        id,
+        sid,
+        summary,
+        JSON.stringify(changes),
+        JSON.stringify(diff),
+        opt.error ? 'rejected' : 'pending',
+        now(),
+        opt.base ? JSON.stringify(opt.base) : null,
+        opt.error ?? null,
+      )
       return id
+    },
+    /** 待审的提案：提出之后草稿里它要改的字段被动过的地方 */
+    drift(csId: string): Drift[] {
+      const r = one<Record<string, string>>('SELECT * FROM changesets WHERE id = ?', csId)
+      if (!r) throw new NotFound(`提案 ${csId} 不存在`)
+      const cs = parseCs(r)
+      if (cs.status !== 'pending' || !cs.base) return []
+      return driftSince(sessionDoc(session(cs.session_id)), cs.base)
     },
     changesets: (sid: string) => all<Record<string, string>>('SELECT * FROM changesets WHERE session_id = ? ORDER BY created_at', sid).map(parseCs),
     /** 审阅提案：accept 为要接受的 change 下标；其余视为拒绝。接受的部分写入草稿，同时记下撤回用的反向修改。auto：自动模式代作者接受 */
@@ -446,6 +485,11 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
         const s = session(cs.session_id)
         if (s.status !== 'open') throw new Conflict('会话已关闭')
         const chosen = cs.changes.filter((_, i) => accept.includes(i))
+        // 草稿在提案之后被改过（手改、别的提案、撤回）：它要改的字段对不上就整份拒绝，草稿不动
+        if (chosen.length && cs.base) {
+          const drift = driftSince(sessionDoc(s), Object.fromEntries(Object.entries(cs.base).filter(([k]) => touchedKeys(chosen).includes(k))))
+          if (drift.length) throw new Conflict(`草稿已经变了，这份提案无法应用：${drift.map(driftLabel).join('；')}`, { code: 'stale', drift })
+        }
         let undo: string | null = null
         if (chosen.length) {
           const before = sessionDoc(s)
@@ -571,6 +615,37 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
       const doc = loadDoc(r.doc)
       // 旧存档的调查员数值是固定字段：换成规则包的变量
       return { ...r, doc, state: migrateState(doc, JSON.parse(r.state)) }
+    },
+    /** 场景动作、换页面：改存档状态，同时改最后一回合的快照（重新生成下一回合时从这里开始，动作不会丢） */
+    setState(saveId: string, state: unknown) {
+      tx(() => {
+        run('UPDATE saves SET state = ?, updated_at = ? WHERE id = ?', JSON.stringify(state), now(), saveId)
+        run('UPDATE turns SET state = ? WHERE save_id = ? AND idx = (SELECT MAX(idx) FROM turns WHERE save_id = ?) AND state IS NOT NULL', JSON.stringify(state), saveId, saveId)
+      })
+    },
+    logAction(saveId: string, e: { afterTurn: number; page: string | null; element: string | null; action: string; ok: boolean; detail: unknown }) {
+      run('INSERT INTO action_log (save_id, after_turn, page, element, action, ok, detail, created_at) VALUES (?,?,?,?,?,?,?,?)', saveId, e.afterTurn, e.page, e.element, e.action, e.ok ? 1 : 0, JSON.stringify(e.detail), now())
+    },
+    actionLog(saveId: string) {
+      return (db.prepare('SELECT * FROM action_log WHERE save_id = ? ORDER BY id').all(saveId) as { id: number; after_turn: number; page: string | null; element: string | null; action: string; ok: number; detail: string; created_at: string }[]).map((r) => ({
+        id: r.id,
+        afterTurn: r.after_turn,
+        page: r.page,
+        element: r.element,
+        action: r.action,
+        ok: !!r.ok,
+        detail: JSON.parse(r.detail) as unknown,
+        at: r.created_at,
+      }))
+    },
+    putBlob(data: Uint8Array, mime: string): string {
+      const hash = createHash('sha256').update(data).digest('hex').slice(0, 32)
+      run('INSERT OR IGNORE INTO blobs (hash, mime, data, created_at) VALUES (?,?,?,?)', hash, mime, data, now())
+      return hash
+    },
+    blob(hash: string): { mime: string; data: Uint8Array } | null {
+      const r = one<{ mime: string; data: Uint8Array }>('SELECT mime, data FROM blobs WHERE hash = ?', hash)
+      return r ? { mime: r.mime, data: new Uint8Array(r.data) } : null
     },
     recap(saveId: string): { text: string; upto: number } | null {
       const r = one<{ recap: string | null }>('SELECT recap FROM saves WHERE id = ?', saveId)

@@ -4,7 +4,9 @@ import path from 'node:path'
 
 import type { FileTree } from './files'
 
-const TEXT = /\.(md|json|txt|ya?ml|js)$/i
+const TEXT = /\.(md|json|txt|ya?ml|js|html)$/i
+/** 素材图片：不进 FileTree（只放文本），单独读成字节 */
+export const BINARY = /\.(png|jpe?g|webp|gif|svg)$/i
 
 export function readTree(dir: string): FileTree {
   const out: FileTree = {}
@@ -15,6 +17,21 @@ export function readTree(dir: string): FileTree {
       const full = path.join(dir, r)
       if (statSync(full).isDirectory()) walk(r)
       else if (TEXT.test(name)) out[r] = readFileSync(full, 'utf8')
+    }
+  }
+  walk('')
+  return out
+}
+
+export function readBinaries(dir: string): Record<string, Uint8Array> {
+  const out: Record<string, Uint8Array> = {}
+  const walk = (rel: string) => {
+    for (const name of readdirSync(path.join(dir, rel))) {
+      if (name === '.git') continue
+      const r = rel ? `${rel}/${name}` : name
+      const full = path.join(dir, r)
+      if (statSync(full).isDirectory()) walk(r)
+      else if (BINARY.test(name)) out[r] = new Uint8Array(readFileSync(full))
     }
   }
   walk('')

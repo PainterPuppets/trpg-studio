@@ -3,7 +3,8 @@
 import type { WorldDoc } from '@trpg/schema'
 
 import { placeLabel } from './commands'
-import { clockLabel, exitOpen, type GameState, isImprovised, isNight, knowsNpc, type Vars, worldOf } from './state'
+import { checkLore, type LoreCheck } from './pages'
+import { clockLabel, exitOpen, type GameState, isImprovised, isNight, knowsNpc, type TimelineEvent, type Vars, worldOf } from './state'
 import { formatVar, isEmptyVar } from './vars'
 
 /** 规则包里标了 context 的变量，按 format 写成一行；空的跳过 */
@@ -22,9 +23,19 @@ export interface ContextInfo {
   text: string
   /** 本轮注入了哪些实体（KP 视角里展示） */
   injected: { locations: string[]; npcs: string[]; items: string[]; quests: string[]; lore: string[]; relations: number }
+  /** 每条世界书这一轮命中没有、为什么 */
+  lore?: LoreCheck[]
+  /** 这一轮带上的、上次对话之后发生的场景事件 */
+  events?: TimelineEvent[]
+  /** 当前页面 */
+  page?: string
 }
 
-export function buildKpContext(script: WorldDoc, s: GameState, recentText: string): ContextInfo {
+/**
+ * input：本轮玩家输入（只看本轮输入的世界书用它）；recentText：本轮输入 + 最近两轮。
+ * unseen：上次对话之后玩家在场景页上做的事（引擎执行的动作），这一轮告诉主持人
+ */
+export function buildKpContext(script: WorldDoc, s: GameState, recentText: string, opts: { input?: string; unseen?: TimelineEvent[] } = {}): ContextInfo {
   const doc = worldOf(script, s)
   const out: string[] = []
   const inj: ContextInfo['injected'] = { locations: [], npcs: [], items: [], quests: [], lore: [], relations: 0 }
@@ -65,8 +76,32 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
     }
   }
 
+  const page = s.page ? doc.pages.find((p) => p.id === s.page) : undefined
+  if (page) {
+    const npc = page.npc ? doc.npcs.find((n) => n.id === page.npc) : undefined
+    out.push(`\n# 当前页面：${page.name}（${page.id}，${page.kind === 'chat' ? `对话页${npc ? `，和 ${npc.name} 的对话` : ''}` : '场景页'}）`)
+    if (page.description.trim()) out.push(page.description.trim())
+    if (npc && !inj.npcs.includes(npc.id)) {
+      inj.npcs.push(npc.id)
+      out.push(`\n## 对话对象：${npc.name}（${npc.id}）· ${npc.title}`, `【玩家可见】${npc.public}`)
+      if (npc.kp.trim()) out.push(`【仅主持人】${npc.kp}`)
+      const rel = s.relations.filter((r) => r.npc === npc.id)
+      inj.relations += rel.length
+      if (rel.length) out.push(`【关系表】${rel.map((r) => `${r.id}：${r.note}`).join('；')}`)
+    }
+    const others = doc.pages.filter((p) => p.id !== page.id)
+    if (others.length) out.push(`其他页面：${others.map((p) => `${p.id}=${p.name}`).join('、')}`)
+  }
+  const unseen = opts.unseen ?? []
+  if (unseen.length) {
+    out.push('\n# 上次对话之后发生的事（玩家在其他页面上做的，已经由引擎执行；这一轮要自然地体现出来）')
+    for (const e of unseen) out.push(`- [${doc.pages.find((p) => p.id === e.page)?.name ?? e.page ?? '场景'}] ${e.text}`)
+  }
+  if (s.done?.length) out.push(`\n# 玩家做过的动作\n${s.done.map((id) => `${id}=${doc.actions.find((a) => a.id === id)?.name ?? id}`).join('、')}`)
+
   const scan = [recentText, ...inj.locations.map((id) => doc.locations.find((l) => l.id === id)?.name ?? ''), ...inj.npcs.map((id) => doc.npcs.find((n) => n.id === id)?.name ?? '')].join('\n')
-  const lore = doc.lore.filter((x) => x.always || x.keys.some((k) => k && scan.includes(k)))
+  const checks = checkLore(doc, s, { input: opts.input ?? recentText, recent: scan })
+  const lore = doc.lore.filter((x) => checks.find((c) => c.id === x.id)?.hit)
   if (lore.length) {
     out.push('\n# 世界书')
     for (const x of lore) {
@@ -91,7 +126,7 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
     '\n# 不在场的 NPC',
     offstage.map((n) => `${n.id}=${n.name}${s.npcs[n.id]?.location ? `（在 ${doc.locations.find((l) => l.id === s.npcs[n.id].location)?.name}）` : '（未登场）'}`).join('、'),
   )
-  return { text: out.join('\n'), injected: inj }
+  return { text: out.join('\n'), injected: inj, lore: checks, events: unseen, ...(s.page ? { page: s.page } : {}) }
 }
 
 /** 一个地点的完整场景：地点文字、在场 NPC（含与在场玩家角色的关系）、这里的物品 */

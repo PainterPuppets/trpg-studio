@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react'
 import { get, type KpPayload, patch, type PlayMessage, type PlayPayload, type PlayTurn, post, type PubEvent } from './api'
 import { isSendKey, ScrollToBottom, useAutosize, useCoarse, useIsMobile, useStickToBottom } from './chat-ui'
 import { Header, navigate, NotConnected, useMode, useToast } from './shell'
+import { StagePlay } from './stage/StagePlay'
 
 type View = PlayPayload['view']
 
@@ -129,6 +130,8 @@ export function Play({ saveId }: { saveId: string }) {
   }, [error])
 
   if (!p) return <div style={{ padding: 40 }} className="dim">加载中…</div>
+  // 作品有页面（私信、客厅……）：玩家看到的是页面本身
+  if (p.stage) return <StagePlay saveId={saveId} initial={p} />
   const v: View = p.view
   /** 叫法随规则包：CoC 是调查员 / KP，不写就是角色 / 主持人 */
   const T = v.terms

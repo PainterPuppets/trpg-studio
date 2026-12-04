@@ -85,6 +85,26 @@ export interface GameState {
   ended: { title: string; epilogue: string } | null
   /** 主持人临场加的 NPC 和物品（improvise）。旧存档没有这个字段 */
   improvised?: Improvised
+  /** 玩家现在在哪个页面（作品有页面时） */
+  page?: string
+  /** 做过的动作（id） */
+  done?: string[]
+  /** 时间线：场景动作留下的事件。主持人还没「看到」的（seen=false）会在下一轮对话的上下文里给出 */
+  timeline?: TimelineEvent[]
+}
+
+export interface TimelineEvent {
+  seq: number
+  /** 发生在第几回合之后（state.turn） */
+  turn: number
+  /** 在哪个页面上做的 */
+  page: string | null
+  action: string
+  text: string
+  /** 在哪些页面上显示提示；空 = 所有对话页 */
+  pages: string[]
+  /** 主持人已经在某一轮对话里看到过 */
+  seen: boolean
 }
 
 export function initialState(doc: WorldDoc, investigatorIds: string[], seed: string | number): GameState {
@@ -119,6 +139,7 @@ export function initialState(doc: WorldDoc, investigatorIds: string[], seed: str
     rng: seedFrom(seed),
     seq: 0,
     ended: null,
+    ...(doc.pages.length ? { page: (doc.pages.find((p) => p.start) ?? doc.pages[0]).id, done: [], timeline: [] } : {}),
   }
 }
 

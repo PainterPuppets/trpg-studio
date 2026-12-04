@@ -1,0 +1,286 @@
+// 页面模式的试玩：作品有页面（私信、客厅……）时用它。
+// 玩家看到的就是当前页面（沙箱 iframe，手机宽度）；桌面上右边是创作者视角：本轮上下文、世界书命中与否、场景动作记录。
+// 对话页的消息走和叙述界面同一条对话引擎（/play/:id/chat）；场景动作走 /play/:id/act，由引擎执行。
+import { useChat } from '@ai-sdk/react'
+import { DefaultChatTransport } from 'ai'
+import { useEffect, useMemo, useRef, useState } from 'react'
+
+import { get, type KpPayload, type PlayMessage, type PlayPayload, post } from '../api'
+import { useIsMobile } from '../chat-ui'
+import { Header, navigate, NotConnected, useMode, useToast } from '../shell'
+import { PageFrame } from './PageFrame'
+import type { ChatMsg } from './srcdoc'
+
+type Stage = NonNullable<PlayPayload['stage']>
+type ActResult = PlayPayload & { ok: boolean; reason?: string }
+
+const textOf = (m: PlayMessage) => m.parts.map((x) => (x.type === 'text' ? x.text : '')).join('')
+/** 一段回复按空行拆成几条消息气泡 */
+const bubbles = (t: string) => t.split(/\n{2,}/).map((x) => x.trim()).filter(Boolean)
+
+export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPayload }) {
+  const [p, setP] = useState<PlayPayload>(initial)
+  const [kp, setKp] = useState<KpPayload | null>(null)
+  const [sheet, setSheet] = useState(false)
+  const [panel, setPanel] = useState<'context' | 'actions' | 'state'>('context')
+  const toast = useToast()
+  const mobile = useIsMobile()
+  const mode = useMode()
+  const noKp = !!mode && !mode.connected.kp
+  const stage = p.stage as Stage
+  const page = stage.pages.find((x) => x.id === stage.page) ?? stage.pages[0]
+
+  const { messages, setMessages, sendMessage, status, error, clearError } = useChat<PlayMessage>({
+    id: `stage-${saveId}`,
+    transport: new DefaultChatTransport({
+      api: `/api/play/${saveId}/chat`,
+      prepareSendMessagesRequest: ({ messages: ms, trigger }) => ({ body: { trigger, input: trigger === 'submit-message' ? textOf(ms.at(-1)!) : undefined } }),
+    }),
+    onFinish: () => reload().catch(toast.show),
+  })
+  const busy = status === 'submitted' || status === 'streaming'
+  const toMsgs = (np: PlayPayload): PlayMessage[] =>
+    np.turns.flatMap((t): PlayMessage[] => [
+      ...(t.input ? [{ id: `u-${t.idx}`, role: 'user' as const, parts: [{ type: 'text' as const, text: t.input }] }] : []),
+      { id: `turn-${t.idx}`, role: 'assistant' as const, parts: t.parts as PlayMessage['parts'] },
+    ])
+  const apply = (np: PlayPayload) => {
+    setP(np)
+    setMessages(toMsgs(np))
+  }
+  const reload = async () => apply(await get<PlayPayload>(`/play/${saveId}`))
+  const loadKp = async () => setKp(await get<KpPayload>(`/play/${saveId}/kp`))
+  useEffect(() => {
+    setMessages(toMsgs(initial))
+  }, [])
+  useEffect(() => {
+    loadKp().catch(() => {})
+  }, [p])
+  useEffect(() => {
+    if (error) {
+      toast.show(error.message.replace(/^\{"error":"(.*)"\}$/, '$1'))
+      clearError()
+    }
+  }, [error])
+
+  /** 当前对话页的消息：这一页上的回合（开场算第一页的）+ 时间线提示，按回合插在对应位置 */
+  const chat = useMemo(() => {
+    if (page.kind !== 'chat') return undefined
+    const onPage = new Map(p.turns.map((t) => [t.idx, t.page ?? (t.idx === 0 ? (stage.pages.find((x) => x.kind === 'chat')?.id ?? null) : null)]))
+    const notices = page.notices
+    const out: ChatMsg[] = []
+    const pushNotices = (idx: number) => {
+      for (const n of notices.filter((x) => x.turn === idx)) out.push({ id: `n-${n.seq}`, role: 'notice', text: n.text })
+    }
+    let lastIdx = -1
+    messages.forEach((m, i) => {
+      const idx = m.id.startsWith('turn-') ? Number(m.id.slice(5)) : m.id.startsWith('u-') ? Number(m.id.slice(2)) : null
+      const mine = idx === null || onPage.get(idx) === page.id
+      if (!mine) return
+      const live = busy && i === messages.length - 1 && m.role === 'assistant'
+      if (m.role === 'user') out.push({ id: m.id, role: 'user', text: textOf(m) })
+      else bubbles(textOf(m)).forEach((b, j) => out.push({ id: `${m.id}-${j}`, role: 'npc', text: b, streaming: live }))
+      if (m.role === 'assistant' && idx !== null) {
+        pushNotices(idx)
+        lastIdx = idx
+      }
+    })
+    // 最后一回合之后（还没聊）的提示
+    for (const n of notices.filter((x) => x.turn > lastIdx)) if (!out.some((o) => o.id === `n-${n.seq}`)) out.push({ id: `n-${n.seq}`, role: 'notice', text: n.text })
+    return { messages: out, busy }
+  }, [messages, busy, p, page.id])
+
+  const act = async (action: string, el?: string) => {
+    const r = await post<ActResult>(`/play/${saveId}/act`, { action, element: el, page: page.id })
+    setP(r)
+    return { ok: r.ok, reason: r.reason }
+  }
+  const goto = async (to: string) => {
+    try {
+      setP(await post<PlayPayload>(`/play/${saveId}/goto`, { page: to }))
+    } catch (e) {
+      toast.show(e)
+    }
+  }
+  const send = (text: string) => {
+    if (busy || noKp) return
+    sendMessage({ text })
+  }
+
+  const lastCtx = kp?.turns.filter((t) => t.context).at(-1)
+  const ctx = lastCtx?.context
+  const creator = kp && (
+    <div className="stage-panel" data-testid="creator-panel">
+      <div className="row" style={{ flexWrap: 'nowrap' }}>
+        <span className="label" style={{ color: 'var(--teal)' }}>
+          创作者视角
+        </span>
+        <span className="dim" style={{ fontSize: 12 }}>
+          玩家看不到
+        </span>
+        <span className="spacer" />
+        {mobile && (
+          <button className="btn sm ghost" type="button" onClick={() => setSheet(false)} aria-label="关闭">
+            ✕
+          </button>
+        )}
+      </div>
+      <div className="tabs" role="tablist">
+        {(
+          [
+            ['context', '本轮上下文'],
+            ['actions', `场景动作 ${kp.actions.length}`],
+            ['state', '状态'],
+          ] as const
+        ).map(([k, l]) => (
+          <button key={k} role="tab" type="button" aria-selected={panel === k} onClick={() => setPanel(k)}>
+            {l}
+          </button>
+        ))}
+      </div>
+      {panel === 'context' &&
+        (ctx ? (
+          <div className="field" data-testid="turn-context">
+            <span className="dim" style={{ fontSize: 12 }}>
+              第 {lastCtx!.idx} 回合 · {ctx.model ?? ''} · 页面 {stage.pages.find((x) => x.id === ctx.page)?.name ?? ctx.page ?? '—'}
+            </span>
+            <span className="label">世界书 · 这一轮进没进上下文</span>
+            <ul className="lorechecks" data-testid="lore-checks">
+              {(ctx.lore ?? []).map((l) => (
+                <li key={l.id} className={l.hit ? 'hit' : 'miss'} data-testid={`lore-${l.id}`}>
+                  <span className="chip">{l.hit ? '命中' : '未命中'}</span>
+                  <strong>{l.title}</strong>
+                  <span className="dim">{l.reason}</span>
+                </li>
+              ))}
+              {!(ctx.lore ?? []).length && <li className="mute">这个作品没有世界书</li>}
+            </ul>
+            {!!ctx.events?.length && (
+              <>
+                <span className="label">上次对话之后发生的事（这一轮带上了）</span>
+                <ul className="lorechecks">
+                  {ctx.events.map((e) => (
+                    <li key={e.seq} className="hit">
+                      <span className="chip">{stage.pages.find((x) => x.id === e.page)?.name ?? e.page}</span>
+                      {e.text}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            <details open={!mobile}>
+              <summary className="dim" style={{ cursor: 'pointer', fontSize: 12 }}>
+                发给模型的本轮上下文（全文）
+              </summary>
+              <pre className="mono ctxtext">{ctx.text}</pre>
+            </details>
+          </div>
+        ) : (
+          <span className="mute">还没有对话回合。在私信里发一条消息，这里会显示这一轮实际用到的上下文。</span>
+        ))}
+      {panel === 'actions' && (
+        <ul className="lorechecks" data-testid="action-log">
+          {kp.actions.length === 0 && <li className="mute">还没有在页面上做过动作</li>}
+          {[...kp.actions].reverse().map((a) => (
+            <li key={a.id} className={a.ok ? 'hit' : 'miss'}>
+              <span className="chip">{a.ok ? '执行' : '拒绝'}</span>
+              <strong>{a.action}</strong>
+              <span className="dim">
+                {stage.pages.find((x) => x.id === a.page)?.name ?? a.page}
+                {a.element ? ` · ${a.element}` : ''} · 第 {a.afterTurn} 回合后
+              </span>
+              <span className="dim">{a.ok ? [...((a.detail as { changes?: string[] }).changes ?? []), ...((a.detail as { events?: string[] }).events ?? [])].join('；') : (a.detail as { reason?: string }).reason}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {panel === 'state' && (
+        <div className="field">
+          <span className="label">页面能读到的状态（studio.state）</span>
+          <pre className="mono ctxtext">{JSON.stringify(stage.state, null, 2)}</pre>
+          <span className="label">跳到页面</span>
+          <div className="row">
+            {stage.pages.map((x) => (
+              <button key={x.id} className={`btn sm${x.id === page.id ? ' on' : ''}`} type="button" onClick={() => goto(x.id)}>
+                {x.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+
+  const frame = (
+    <PageFrame
+      key={page.id}
+      html={page.html}
+      init={{ page: page.id, kind: page.kind, state: stage.state, assets: stage.assets, npc: page.npc ? { id: page.npc, name: page.npcName ?? page.npc } : null, mode: 'play' }}
+      state={stage.state}
+      chat={chat}
+      on={{ act, goto, send, error: (m) => console.warn(`[页面 ${page.id}]`, m) }}
+      className="pageframe"
+      title={page.name}
+    />
+  )
+  const backToEditor = () => navigate(`/w/${p.save.work_id}`)
+
+  if (mobile)
+    return (
+      <div className="stage-m">
+        {noKp && page.kind === 'chat' && <NotConnected role="kp" />}
+        {frame}
+        <button className="stage-fab" type="button" onClick={() => setSheet(true)} aria-label="创作者视角">
+          ⋯
+        </button>
+        <div className={`scrim${sheet ? ' open' : ''}`} onClick={() => setSheet(false)} aria-hidden="true" />
+        <div className={`bsheet${sheet ? ' open' : ''}`} inert={!sheet}>
+          <div className="row" style={{ padding: '10px 14px 0' }}>
+            <span className="chip teal">试玩 {p.save.label}</span>
+            <span className="spacer" />
+            <button className="btn sm" type="button" onClick={backToEditor}>
+              回到编辑器
+            </button>
+          </div>
+          {creator}
+        </div>
+        {toast.node}
+      </div>
+    )
+
+  return (
+    <div className="play-page">
+      <Header
+        title={p.view.subtitle ? `${p.view.title} · ${p.view.subtitle}` : p.view.title}
+        center={
+          <nav aria-label="页面" className="row dim" style={{ fontSize: 13 }}>
+            {stage.pages.map((x) => (
+              <span key={x.id} className={x.id === page.id ? 'chip gold' : 'chip'}>
+                {x.name}
+              </span>
+            ))}
+          </nav>
+        }
+        right={
+          <>
+            <span className="chip teal">试玩 {p.save.label}</span>
+            <button className="btn" type="button" onClick={backToEditor}>
+              回到编辑器
+            </button>
+          </>
+        }
+      />
+      <div className="stage">
+        <div className="stage-phone-wrap">
+          {noKp && page.kind === 'chat' && <NotConnected role="kp" />}
+          <div className="stage-phone">{frame}</div>
+          <span className="mute" style={{ fontSize: 12 }}>
+            手机宽度 390 · 当前页面：{page.name}（{page.kind === 'chat' ? '对话页' : '场景页'}）
+          </span>
+        </div>
+        <aside className="stage-side">{creator}</aside>
+      </div>
+      {toast.node}
+    </div>
+  )
+}

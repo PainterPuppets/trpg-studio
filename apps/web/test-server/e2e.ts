@@ -7,6 +7,7 @@ import { createApp } from '../server/app'
 import { openDb } from '../server/db'
 
 const app = createApp({
+  noRoommate: process.env.E2E_ROOMMATE !== "1",
   db: openDb(),
   kpModel: (doc) => (get, player) => new ScriptedKp(doc, get, player),
   assistantModel: (doc) => new ScriptedAssistant(doc),

@@ -12,6 +12,9 @@
 //   rules/tools/<id>.js           /*--- type: tool ---*/   KP 能调用的工具：开头的注释块是 YAML（说明、参数），其余是代码
 //   rules/hooks/<id>.js           /*--- type: hook ---*/   自动运行的脚本（on: turn_end / time / enter）
 //   rules/lib/<id>.js             /*--- type: lib ---*/    所有脚本共用的函数
+//   pages/<id>.html               <!--- type: page ---> 页面：开头的注释块是 YAML（名字、类型、说明），其余是 HTML
+//   actions/<id>.md               type: action     条件、效果在 frontmatter；正文是说明
+//   assets/<id>.md                type: asset      素材的元信息（文件名、hash、提示词）；图片本体是旁边的 assets/<file>
 //   .studio/layout.json           编辑器地图坐标，只影响显示
 //
 // 解析器只看 frontmatter 的 type，目录名只是惯例。其他文件（reference/、以 _ 或 . 开头的、没有 frontmatter 的）原样保留。
@@ -20,7 +23,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { z } from 'zod'
 
 import { validate } from './changes'
-import { ENTITY_SCHEMA, type Entity, type Kind, KINDS, Meta, type Script, VarDef, WorldDoc } from './world'
+import { type Action, type Asset, ENTITY_SCHEMA, type Entity, type Kind, KINDS, Meta, type Page, type Script, VarDef, WorldDoc } from './world'
 
 /** 路径（相对模组根目录，用 /）→ 文本 */
 export type FileTree = Record<string, string>
@@ -32,14 +35,14 @@ export interface FileIssue {
   message: string
 }
 
-const TYPE_OF: Record<Kind, string> = { locations: 'place', npcs: 'character', items: 'item', quests: 'quest', lore: 'lore', investigators: 'investigator', vars: 'var', scripts: 'script' }
+const TYPE_OF: Record<Kind, string> = { locations: 'place', npcs: 'character', items: 'item', quests: 'quest', lore: 'lore', investigators: 'investigator', vars: 'var', scripts: 'script', pages: 'page', actions: 'action', assets: 'asset' }
 const KIND_OF: Record<string, Kind> = { ...Object.fromEntries(Object.entries(TYPE_OF).map(([k, t]) => [t, k as Kind])), tool: 'scripts', hook: 'scripts', lib: 'scripts' }
-const DIR: Record<Kind, string> = { locations: 'world/places', npcs: 'world/characters', items: 'world/items', quests: 'quests', lore: 'lore', investigators: 'investigators', vars: 'rules/vars', scripts: 'rules/tools' }
+const DIR: Record<Kind, string> = { locations: 'world/places', npcs: 'world/characters', items: 'world/items', quests: 'quests', lore: 'lore', investigators: 'investigators', vars: 'rules/vars', scripts: 'rules/tools', pages: 'pages', actions: 'actions', assets: 'assets' }
 const SCRIPT_DIR = { tool: 'rules/tools', hook: 'rules/hooks', lib: 'rules/lib' } as const
 export const LAYOUT_PATH = '.studio/layout.json'
 export const RULES_PATH = 'rules/rules.md'
 export const defaultPath = (kind: Kind | 'meta', id: string, scriptKind?: keyof typeof SCRIPT_DIR) =>
-  kind === 'meta' ? 'module.md' : kind === 'scripts' ? `${SCRIPT_DIR[scriptKind ?? 'tool']}/${id}.js` : `${DIR[kind]}/${id}.md`
+  kind === 'meta' ? 'module.md' : kind === 'scripts' ? `${SCRIPT_DIR[scriptKind ?? 'tool']}/${id}.js` : kind === 'pages' ? `pages/${id}.html` : `${DIR[kind]}/${id}.md`
 
 /** 各类型正文里允许的二级标题 → 字段 */
 const SECTIONS: Partial<Record<Kind | 'meta', Record<string, string>>> = {
@@ -48,6 +51,7 @@ const SECTIONS: Partial<Record<Kind | 'meta', Record<string, string>>> = {
   npcs: { 玩家可见: 'public', '仅 KP': 'kp' },
   items: { 玩家可见: 'public', '仅 KP': 'kp' },
   quests: { 玩家可见: 'public', 步骤: 'steps', '仅 KP': 'kp' },
+  assets: { 提示词: 'prompt', 画面: 'alt' },
 }
 
 const skipped = (path: string) => path.split('/').some((seg) => seg.startsWith('_') || seg.startsWith('.'))
@@ -90,6 +94,25 @@ function splitJsHeader(text: string): Parsed | null | { error: string; line: num
     const fm = parseYaml(yamlText) ?? {}
     if (typeof fm !== 'object' || Array.isArray(fm)) return { error: '开头的注释块必须是「键: 值」的形式', line: 2 }
     const after = src.indexOf('\n', end + 6)
+    const body = after < 0 ? '' : src.slice(after + 1).replace(/^\n/, '')
+    return { fm: fm as Record<string, unknown>, body, bodyLine: src.slice(0, after + 1).split('\n').length }
+  } catch (e) {
+    const line = (e as { linePos?: { line: number }[] }).linePos?.[0]?.line
+    return { error: `开头的注释块不是合法的 YAML：${(e as Error).message.split('\n')[0]}`, line: line ? line + 1 : 2 }
+  }
+}
+
+// 页面文件：开头一个 <!--- … ---> 注释块是 YAML，其余是 HTML
+function splitHtmlHeader(text: string): Parsed | null | { error: string; line: number } {
+  const src = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  if (!src.startsWith('<!---\n')) return null
+  const end = src.indexOf('\n--->')
+  if (end < 0) return { error: '开头的 <!--- 注释块没有结束的 --->', line: 1 }
+  const yamlText = src.slice(6, end + 1)
+  try {
+    const fm = parseYaml(yamlText) ?? {}
+    if (typeof fm !== 'object' || Array.isArray(fm)) return { error: '开头的注释块必须是「键: 值」的形式', line: 2 }
+    const after = src.indexOf('\n', end + 5)
     const body = after < 0 ? '' : src.slice(after + 1).replace(/^\n/, '')
     return { fm: fm as Record<string, unknown>, body, bodyLine: src.slice(0, after + 1).split('\n').length }
   } catch (e) {
@@ -149,16 +172,17 @@ export interface ParseResult {
 export function parseModule(files: FileTree): ParseResult {
   const issues: FileIssue[] = []
   const sources: Record<string, string> = {}
-  const raw: Record<Kind, Record<string, unknown>[]> = { locations: [], npcs: [], items: [], quests: [], lore: [], investigators: [], vars: [], scripts: [] }
+  const raw: Record<Kind, Record<string, unknown>[]> = { locations: [], npcs: [], items: [], quests: [], lore: [], investigators: [], vars: [], scripts: [], pages: [], actions: [], assets: [] }
   let meta: Record<string, unknown> | null = null
   let rules: { ruleset: string; rules: string; terms?: Record<string, unknown> } | null = null
   const itemAt: { path: string; rec: Record<string, unknown>; at: string }[] = []
   const seen = new Map<string, string>()
-  const paths = Object.keys(files).filter((p) => (p.endsWith('.md') || p.endsWith('.js')) && !skipped(p)).sort((a, b) => a.localeCompare(b))
+  const paths = Object.keys(files).filter((p) => /\.(md|js|html)$/.test(p) && !skipped(p)).sort((a, b) => a.localeCompare(b))
 
   for (const path of paths) {
     const isJs = path.endsWith('.js')
-    const sp = isJs ? splitJsHeader(files[path]) : splitFrontmatter(files[path])
+    const isHtml = path.endsWith('.html')
+    const sp = isJs ? splitJsHeader(files[path]) : isHtml ? splitHtmlHeader(files[path]) : splitFrontmatter(files[path])
     if (sp === null) {
       if (isJs) issues.push({ level: 'warn', path, line: 1, message: '脚本文件开头没有 /*--- … ---*/ 说明块，这个文件会被忽略' })
       continue
@@ -190,6 +214,10 @@ export function parseModule(files: FileTree): ParseResult {
     }
     if (!kind) {
       issues.push({ level: 'warn', path, line: 1, message: `不认识的 type「${type}」，这个文件会被忽略` })
+      continue
+    }
+    if ((kind === 'pages') !== isHtml) {
+      issues.push({ level: 'error', path, line: 1, message: kind === 'pages' ? '页面要写成 .html 文件（开头用 <!--- … ---> 写说明）' : '.html 文件只能是页面（type: page）' })
       continue
     }
     const id = str(fm.id)
@@ -241,7 +269,10 @@ export function parseModule(files: FileTree): ParseResult {
       if (at === 'player') rec.at = { kind: 'player' }
       else if (at) itemAt.push({ path, rec, at })
     } else if (kind === 'quests') rec = { id, name: title, public: sec.public ?? '', kp: sec.kp ?? '', steps: listItems(sec.steps ?? ''), startActive: fm.start_active ?? false }
-    else if (kind === 'lore') rec = { id, title, keys: fm.keys ?? [], always: fm.always ?? false, visibility: fm.visibility ?? 'kp', content: body.trim() }
+    else if (kind === 'lore') rec = { id, title, keys: fm.keys ?? [], always: fm.always ?? false, visibility: fm.visibility ?? 'kp', when: fm.when ?? [], scan: fm.scan, pages: fm.pages ?? [], content: body.trim() }
+    else if (kind === 'pages') rec = { id, name: title, kind: fm.kind, npc: str(fm.npc) ?? null, start: fm.start === true, description: str(fm.description)?.trim() ?? '', html: body.replace(/\s+$/, '') }
+    else if (kind === 'actions') rec = { id, name: title, once: fm.once === true, when: fm.when ?? [], effects: fm.effects ?? [], description: body.trim() }
+    else if (kind === 'assets') rec = { id, name: title, file: str(fm.file), mime: fm.mime, hash: str(fm.hash), width: fm.width, height: fm.height, prompt: sec.prompt ?? '', alt: sec.alt ?? '' }
     else if (kind === 'vars')
       rec = {
         id,
@@ -372,7 +403,36 @@ export function renderEntity(kind: Kind, e: Entity): string {
   }
   if (kind === 'lore') {
     const x = e as Extract<Entity, { keys: unknown }>
-    return file({ id: x.id, type, title: x.title, ...(x.keys.length ? { keys: x.keys } : {}), ...(x.always ? { always: true } : {}), ...(x.visibility !== 'kp' ? { visibility: x.visibility } : {}) }, x.content)
+    return file(
+      {
+        id: x.id,
+        type,
+        title: x.title,
+        ...(x.keys.length ? { keys: x.keys } : {}),
+        ...(x.always ? { always: true } : {}),
+        ...(x.visibility !== 'kp' ? { visibility: x.visibility } : {}),
+        ...(x.when.length ? { when: x.when } : {}),
+        ...(x.scan !== 'recent' ? { scan: x.scan } : {}),
+        ...(x.pages.length ? { pages: x.pages } : {}),
+      },
+      x.content,
+    )
+  }
+  if (kind === 'pages') {
+    const p = e as Page
+    const fm = { id: p.id, type, title: p.name, kind: p.kind, ...(p.npc ? { npc: p.npc } : {}), ...(p.start ? { start: true } : {}), ...(p.description ? { description: p.description } : {}) }
+    return `<!---\n${yaml(fm)}\n--->\n${p.html.trim() ? `\n${p.html.replace(/\s+$/, '')}\n` : ''}`
+  }
+  if (kind === 'actions') {
+    const a = e as Action
+    return file({ id: a.id, type, title: a.name, ...(a.once ? { once: true } : {}), ...(a.when.length ? { when: a.when } : {}), ...(a.effects.length ? { effects: a.effects } : {}) }, a.description)
+  }
+  if (kind === 'assets') {
+    const a = e as Asset
+    return file(
+      { id: a.id, type, title: a.name, file: a.file, mime: a.mime, hash: a.hash, ...(a.width ? { width: a.width } : {}), ...(a.height ? { height: a.height } : {}) },
+      [section('提示词', a.prompt), section('画面', a.alt)].filter(Boolean).join('\n'),
+    )
   }
   if (kind === 'vars') {
     const v = e as VarDef
@@ -484,5 +544,18 @@ export function serializeModule(doc: WorldDoc, prev?: FileTree): FileTree {
 /** 只比较实体集合（不看数组顺序）：文件夹里的顺序由路径决定 */
 export function normalizeDoc(doc: WorldDoc): WorldDoc {
   const by = <T extends { id: string }>(xs: T[]) => [...xs].sort((a, b) => a.id.localeCompare(b.id))
-  return { ...doc, locations: by(doc.locations), npcs: by(doc.npcs), items: by(doc.items), quests: by(doc.quests), lore: by(doc.lore), investigators: by(doc.investigators), vars: by(doc.vars), scripts: by(doc.scripts) }
+  return {
+    ...doc,
+    locations: by(doc.locations),
+    npcs: by(doc.npcs),
+    items: by(doc.items),
+    quests: by(doc.quests),
+    lore: by(doc.lore),
+    investigators: by(doc.investigators),
+    vars: by(doc.vars),
+    scripts: by(doc.scripts),
+    pages: by(doc.pages),
+    actions: by(doc.actions),
+    assets: by(doc.assets),
+  }
 }

@@ -1,8 +1,9 @@
 // 创作助手：读作品、提出修改（changeset）。修改先进会话草稿，由作者逐条或整体接受，不直接写主线。
-import { applyChanges, Change, ChangeError, diffDocs, type EntityDiff, entityName, KINDS, locate, type Terms, type WorldDoc } from '@trpg/schema'
+import { applyChanges, baselineOf, Change, ChangeError, diffDocs, elementSnippet, type EntityDiff, entityName, KINDS, locate, pageRefs, type Terms, type WorldDoc } from '@trpg/schema'
 import { z } from 'zod'
 
 import { COMPACT_AT, contextWindowFor, estimateTokens, offloader, trimTurn, type OutputStore, readOutput, recentUserTexts, summarize, toReplay } from './compact'
+import { ASPECTS, type Aspect } from './image'
 import { type AgentHandlers, type AgentMessage, type ChatModel, type Media, type ModelCaps, runAgent, TEXT_ONLY, tool, type ToolSet, withMedia } from './loop'
 import { formatScriptResult, runScript, SCRIPT_TIMEOUT_MS } from './script'
 import { FETCH_CHARS, webFetch } from './web'
@@ -14,6 +15,20 @@ export interface Proposal {
   summary: string
   changes: Change[]
   diff: EntityDiff[]
+  /** 提出时草稿里这些字段的值：接受时对不上就是「草稿已经变了」 */
+  base: Record<string, string | null>
+}
+/** 没通过校验的提案（作者也要看到：红色卡片 + 原因） */
+export interface RejectedProposal {
+  summary: string
+  changes: Change[]
+  error: string
+}
+
+/** 生图：服务端用设置里的图像模型生成，存成 blob，返回 hash；看图：按 hash 取回给模型看 */
+export interface ImageTools {
+  generate(prompt: string, aspect: Aspect, signal?: AbortSignal): Promise<{ hash: string; mime: string; width?: number; height?: number }>
+  read(hash: string): Media | null
 }
 
 export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作助手，帮作者修改一个剧本。剧本由 AI 主持人带玩家玩，可能是跑团模组，也可能是综艺、恋爱、日常、悬疑等任何题材，不要默认是跑团或 CoC。规则由作品自带的规则包决定（见 meta.ruleset 和「规则」部分），可以没有。
@@ -46,6 +61,29 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
 - patch 只写要改的字段；改长文字时给出完整的新文字。新建实体用 upsert，id 用小写英文和连字符。
 - 提案的去向看工具结果：等作者审阅，或者（作者开了自动模式）已经自动写进草稿。两种都还不是正式版本，作者点「保存」才算数，自动写进的也能撤回。提案后用一两句话说明改了什么、为什么。
 - 只是提问时直接回答，不要提案。
+
+页面、动作、素材（玩家看到的界面；作品没有页面时，试玩是默认的叙述界面）：
+- pages：{ id, name, kind: "chat" | "scene", npc: 对话对象的 NPC id（chat 必填）, start: 开局页面, description: 给主持人和你看的页面说明, html: 页面的完整 HTML }。
+  · 页面在手机上的沙箱 iframe 里运行（宽 375 左右，要做竖屏适配），不能联网、不能读外面，只能通过注入的全局对象 studio：
+    studio.state（{ vars, items, done, turn }：玩家看得到的变量、背包、做过的动作）、studio.on('state', fn)、studio.act(动作id) → Promise<{ ok, reason? }>、studio.goto(页面id)、studio.asset(素材id) → 地址、studio.page（当前页面 id）。
+    对话页另外有 studio.chat：messages（[{ role: 'user' | 'npc' | 'notice', text }]）、send(text)、on('message', fn)、on('stream', fn)、busy、npc（{ id, name }）。
+  · 可点的元素用属性标注，平台自动接好点击：data-action="动作id"（执行动作）、data-goto="页面id"（换页面）；每个可点或可能被单独修改的元素都要有唯一的 data-el="元素id"，作者在编辑器里点它就能把它交给你改。
+  · 图片写 src="asset:素材id"，CSS 里写 url(asset:素材id)，平台会换成真实地址。场景页的背景图上放热区：用一个 position:relative 的容器包住图片，热区 position:absolute，left/top/width/height 用百分比，这样换屏幕尺寸也对得上。
+  · 可以写 <script type="module">，平台在 import map 里提供 preact 和 htm（import { h, render } from 'preact'; import htm from 'htm'），不需要编译。也可以只写 HTML + CSS，靠 data-action / data-goto 交互。
+  · 写完整的 <style>，页面要有自己的视觉风格（私信是聊天软件，场景页是一张图加热区）。状态变化（studio.on('state')）要在页面上看得出来，例如动作做过以后元素变样子、出现新东西。
+  · 对话页平台有一个默认的聊天外壳：新建对话页时 html 可以先留空（用默认外壳），要改样子再写完整 HTML，用 studio.chat 渲染消息、发送。
+- actions：{ id, name, description: 这个动作在故事里意味着什么, once: 只能做一次, when: [条件], effects: [效果] }。动作由引擎执行，不经过模型，结果确定。
+  · 效果：{ do: "set", var, value } | { do: "add", var, value: 数字 } | { do: "give", item } | { do: "take", item } | { do: "event", text: 写进时间线的一句话, pages: [在哪些页面显示提示，空 = 所有对话页] }。
+  · event 的 text 主持人下一轮对话时会看到（「上次对话之后发生的事」），对话页上也会显示成一条提示，所以写成玩家视角的一句话，例如「你把夜宵放在了客厅桌上」。
+  · 要记住的状态用整局变量（vars，scope: "game"，type: "boolean" 或 "number"，context: true 让主持人每轮都看到）。
+- 条件（动作的 when、世界书的 when）：{ var: 变量id 或 动作id（做过 = true）, op: "=" | "!=" | ">" | ">=" | "<" | "<=", value }，全部满足才算。
+- assets：图片素材，{ id, name, file, mime, hash, width, height, prompt, alt }。只用 generate_image 新建（它会生成图片并提出一份新增素材的提案），不要手写 hash。alt 写清画面里有什么、东西大概在哪（百分比位置），看不到图的时候靠它摆热区。
+- 世界书（lore）的使用条件：when（状态条件）、scan（"input" 只看本轮玩家输入里的触发词，"recent" 还看最近两轮和在场的名字）、pages（只在这些页面生效）。要让命中和不命中容易验证时用 scan: "input"。
+
+改页面（局部修改）：
+- 只改页面的一部分时用 { op: "edit", kind: "pages", id, field: "html", old_text: 原文, new_text: 新文字 }：old_text 必须是从 read_entity 读到的、在 html 里正好出现一次的原文（带上足够的上下文）。不要为改一个元素整页 upsert。
+- 动作已经存在时，新元素复用它（data-action 写原来的 id），不要新建一个同样的动作。
+- 作者引用了某个元素（【元素 data-el=…】）时，先 read_entity 那个页面，找到它，只改它和必要的样式。
 
 从零起草（作者消息以「（从零起草）」开头，作品是空白的：一个「起点」地点、一名默认角色「主角」，还没有规则包，没有变量和骰子工具）：
 - 先定题材和规则，按题材设好 meta.terms（跑团以外的题材尤其要设，比如综艺的嘉宾 / 导演）。作者点名了规则就照办；克苏鲁、调查恐怖这类跑团题材，用 apply_ruleset 套上 coc7，并把默认角色改成一名合适的调查员（values 写全 stats、skills、hp、san、mp、money）；其他题材（综艺、恋爱、日常、宫斗、纯故事……）用不上骰子就不套规则包，需要追踪的数值（比如综艺的人气、好感）用 propose_changes 加几个 vars，在 meta.rules 里用几句话写清主持人怎么裁定。拿不准就不套，在说明里告诉作者以后可以加。
@@ -135,7 +173,12 @@ export function rulePackChanges(d: WorldDoc, rs: RulePack): Change[] {
 /** 提案入库后的结果：只有 id = 等作者审阅；applied = 自动模式下已经写进草稿 */
 export type ProposeResult = string | { id: string; applied: boolean }
 
-export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => ProposeResult, files?: AttachmentSource, opts: { caps?: ModelCaps; fetcher?: typeof fetch; outputs?: OutputStore; rulesets?: RulePack[] } = {}): ToolSet {
+export function assistantTools(
+  doc: () => WorldDoc,
+  onPropose: (p: Proposal) => ProposeResult,
+  files?: AttachmentSource,
+  opts: { caps?: ModelCaps; fetcher?: typeof fetch; outputs?: OutputStore; rulesets?: RulePack[]; onReject?: (p: RejectedProposal) => void; images?: ImageTools; signal?: AbortSignal } = {},
+): ToolSet {
   /** 这一轮已经提出、还没被接受的修改 */
   const staged: Change[] = []
   const caps = opts.caps ?? TEXT_ONLY
@@ -146,12 +189,15 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
     try {
       after = applyChanges(before, changes)
     } catch (e) {
-      if (e instanceof ChangeError) throw new Error(`提案不合法：${e.message}`)
+      if (e instanceof ChangeError) {
+        opts.onReject?.({ summary, changes, error: e.message })
+        throw new Error(`提案不合法，没有进草稿：${e.message}。作者能看到这次被拒绝的提案；改正后重新提出`)
+      }
       throw e
     }
     const diff = diffDocs(before, after)
     staged.push(...changes)
-    const r = onPropose({ summary, changes, diff })
+    const r = onPropose({ summary, changes, diff, base: baselineOf(before, changes) })
     const { id, applied } = typeof r === 'string' ? { id: r, applied: false } : r
     // 已经写进草稿：doc() 里就有了，不能再叠一遍
     if (applied) staged.length = 0
@@ -261,12 +307,19 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
     ...webTools,
     ...outputTools,
     list_entities: tool({
-      description: '列出作品里的实体（id、名称、一句话）。kind 可选：locations npcs items quests lore investigators vars scripts',
+      description: '列出作品里的实体（id、名称、一句话）。kind 可选：locations npcs items quests lore investigators vars scripts pages actions assets',
       input: z.object({ kind: z.enum(KINDS).optional() }),
       run: ({ kind }) => {
         const d = doc()
         const kinds = kind ? [kind] : KINDS
-        return kinds.map((k) => ({ kind: k, entities: (d[k] as { id: string }[]).map((e) => ({ id: e.id, name: entityName(e as never), public: ((e as { public?: string; content?: string }).public ?? (e as { content?: string }).content ?? '').slice(0, 40) })) }))
+        return kinds.map((k) => ({
+          kind: k,
+          entities: (d[k] as { id: string }[]).map((e) => {
+            const x = e as { public?: string; content?: string; description?: string; html?: string }
+            const extra = k === 'pages' ? { elements: pageRefs(x.html ?? '').elements.map((r) => r.id), actions: [...new Set(pageRefs(x.html ?? '').actions.map((r) => r.id))] } : {}
+            return { id: e.id, name: entityName(e as never), public: (x.public ?? x.content ?? x.description ?? '').slice(0, 40), ...extra }
+          }),
+        }))
       },
     }),
     read_entity: tool({
@@ -277,9 +330,58 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
         if (id === 'meta') return d.meta
         const hit = locate(d, id)
         if (!hit) throw new Error(`没有 id 为「${id}」的实体`)
+        if (hit.kind === 'pages') {
+          const html = (hit.entity as { html: string }).html
+          const r = pageRefs(html)
+          return { kind: hit.kind, ...hit.entity, 元素: r.elements.map((e) => e.id), 用到的动作: [...new Set(r.actions.map((a) => a.id))], 跳转: [...new Set(r.pages.map((a) => a.id))], 素材: [...new Set(r.assets.map((a) => a.id))] }
+        }
         return { kind: hit.kind, ...hit.entity }
       },
     }),
+    read_element: tool({
+      description: '读页面里某个 data-el 元素那一段 HTML（原文，可以直接作为 edit 的 old_text）',
+      input: z.object({ page: z.string(), el: z.string() }),
+      run: ({ page, el }) => {
+        const p = doc().pages.find((x) => x.id === page)
+        if (!p) throw new Error(`没有页面「${page}」`)
+        const snip = elementSnippet(p.html, el)
+        if (!snip) throw new Error(`页面「${p.name}」里没有 data-el="${el}"。有：${pageRefs(p.html).elements.map((e) => e.id).join('、') || '无'}`)
+        return snip
+      },
+    }),
+    ...(opts.images
+      ? {
+          generate_image: tool({
+            description: `用图像模型生成一张图，作为一份「新增素材」提案（和 propose_changes 一样等作者审阅）。prompt 写清画面、风格、构图和要放热区的物件的位置；aspect：场景页背景在手机上用 9:16。生成要几十秒，一次只生成需要的。`,
+            input: z.object({
+              id: z.string().describe('素材 id，小写英文和连字符，例如 living-room-bg'),
+              name: z.string().describe('素材名字，例如「客厅背景」'),
+              prompt: z.string().min(10),
+              aspect: z.enum(ASPECTS).default('9:16'),
+              alt: z.string().describe('画面里有什么、关键物件大概在哪（百分比位置），生成后看图再改准确也行'),
+            }),
+            run: async ({ id, name, prompt, aspect, alt }) => {
+              const img = await opts.images!.generate(prompt, aspect, opts.signal)
+              const ext = img.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'
+              const text = propose(`生成素材「${name}」`, [{ op: 'upsert', kind: 'assets', entity: { id, name, file: `${id}.${ext}`, mime: img.mime, hash: img.hash, width: img.width, height: img.height, prompt, alt } }])
+              const media = opts.images!.read(img.hash)
+              return caps.images && media ? withMedia(`${text}\n图片见附件（${img.width ?? '?'}×${img.height ?? '?'}）。摆热区前先看清物件的位置。`, [media]) : text
+            },
+          }),
+          view_asset: tool({
+            description: '看一张素材图片（摆热区、写 alt 前先看）',
+            input: z.object({ id: z.string() }),
+            run: ({ id }) => {
+              const a = doc().assets.find((x) => x.id === id)
+              if (!a) throw new Error(`没有素材「${id}」`)
+              if (!caps.images) return `当前模型看不了图片。素材说明：${a.alt || '（没有写）'}`
+              const media = opts.images!.read(a.hash)
+              if (!media) throw new Error('图片文件不见了')
+              return withMedia(`素材「${a.name}」（${a.width ?? '?'}×${a.height ?? '?'}）`, [media])
+            },
+          }),
+        }
+      : {}),
     search: tool({
       description: '在所有文字里搜索关键词，返回命中的实体',
       input: z.object({ query: z.string().min(1) }),
@@ -311,17 +413,29 @@ export function assistantTools(doc: () => WorldDoc, onPropose: (p: Proposal) => 
         }
       : {}),
     propose_changes: tool({
-      description: '提出一组修改（进入草稿，等作者审阅或按作者设置自动接受）。changes 的格式：{op:"patch",kind,id,fields} | {op:"upsert",kind,entity} | {op:"delete",kind,id} | {op:"meta",fields}',
+      description: '提出一组修改（进入草稿，等作者审阅或按作者设置自动接受）。changes 的格式：{op:"patch",kind,id,fields} | {op:"upsert",kind,entity} | {op:"delete",kind,id} | {op:"meta",fields} | {op:"edit",kind,id,field,old_text,new_text}（局部改文字，old_text 必须正好出现一次）',
       input: z.object({ summary: z.string().describe('一句话说明这组修改'), changes: z.array(Change).min(1) }),
       run: ({ summary, changes }) => propose(summary, changes),
     }),
   }
 }
 
-export async function runAssistant(opts: { model: ChatModel; doc: () => WorldDoc; history: AgentMessage[]; onPropose: (p: Proposal) => ProposeResult; attachments?: AttachmentSource; outputs?: OutputStore; rulesets?: RulePack[]; on?: AgentHandlers; signal?: AbortSignal }) {
+export async function runAssistant(opts: {
+  model: ChatModel
+  doc: () => WorldDoc
+  history: AgentMessage[]
+  onPropose: (p: Proposal) => ProposeResult
+  onReject?: (p: RejectedProposal) => void
+  images?: ImageTools
+  attachments?: AttachmentSource
+  outputs?: OutputStore
+  rulesets?: RulePack[]
+  on?: AgentHandlers
+  signal?: AbortSignal
+}) {
   // 有附件时要读文档、可能分几次提案；查资料、跑脚本也要多走几步
   const maxSteps = opts.attachments?.list().length ? 24 : 16
-  const tools = assistantTools(opts.doc, opts.onPropose, opts.attachments, { caps: opts.model.caps, outputs: opts.outputs, rulesets: opts.rulesets })
+  const tools = assistantTools(opts.doc, opts.onPropose, opts.attachments, { caps: opts.model.caps, outputs: opts.outputs, rulesets: opts.rulesets, onReject: opts.onReject, images: opts.images, signal: opts.signal })
   const store = opts.outputs
   const budget = windowOf(opts.model) * 0.85 - estimateTokens(ASSISTANT_SYSTEM)
   return runAgent({

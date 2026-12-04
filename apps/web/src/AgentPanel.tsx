@@ -20,7 +20,7 @@ const MODE_LABEL: Record<Mode, string> = { auto: '自动', ask: '问答', plan: 
 const MODE_HINT: Record<Mode, string> = { auto: '修改直接写进草稿，可以撤回；点「保存」才进剧本', edit: '提出修改后等你逐条接受', plan: '先列计划，你确认后再提修改', ask: '只回答问题，不提修改' }
 const MODE_ICON: Record<Mode, 'bolt' | 'check' | 'list' | 'chat'> = { auto: 'bolt', edit: 'check', plan: 'list', ask: 'chat' }
 const MODE_KEY = 'agent.mode.v2'
-const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators'] as const
+const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators', 'pages', 'actions', 'assets'] as const
 
 /** 存的是带前缀的原文（系统提示靠模式前缀区分问答 / 计划 / 直接改）；显示时拆成「引用 / 模式 / 正文」 */
 function parseUser(raw: string): { refs: string[]; mode: Mode | null; text: string } {
@@ -492,7 +492,7 @@ export function AgentPanel(props: {
                       <Markdown text={m.content} />
                     </div>
                     {css.map((c) => (
-                      <ChangesetCard key={c.id} cs={c} onDecide={props.onDecide} onUndo={props.onUndo} />
+                      <ChangesetCard key={c.id} cs={c} onDecide={props.onDecide} onUndo={props.onUndo} onRetry={(t) => void send(t)} />
                     ))}
                     <div className="msg-acts">
                       <CopyButton text={m.content} />
@@ -1076,10 +1076,18 @@ function locateAndSelect(p: SessionPayload, id: string, onSelect: (k: string, id
   for (const k of KINDS) if ((p.doc[k] as { id: string }[]).some((x) => x.id === id)) return onSelect(k, id)
 }
 
-function ChangesetCard({ cs, onDecide, onUndo }: { cs: Changeset; onDecide: (cs: Changeset, accept: number[]) => Promise<void>; onUndo: (cs: Changeset) => Promise<void> }) {
+function ChangesetCard({ cs, onDecide, onUndo, onRetry }: { cs: Changeset; onDecide: (cs: Changeset, accept: number[]) => Promise<void>; onUndo: (cs: Changeset) => Promise<void>; onRetry: (text: string) => void }) {
   const [picked, setPicked] = useState<number[]>(() => cs.changes.map((_, i) => i))
   const [busy, setBusy] = useState(false)
   const pending = cs.status === 'pending'
+  /** 草稿在提案之后被改过：不能照原样应用，只能拒绝或让 Agent 基于当前草稿重做 */
+  const stale = pending && !!cs.drift?.length
+  const retry = async () => {
+    const why = cs.error ? `上一份提案「${cs.summary}」没能应用：${cs.error}` : `上一份提案「${cs.summary}」提出之后草稿变了：${cs.drift!.map((d) => d.label).join('；')}`
+    // 过期的那份先拒掉，免得和新提案混在一起
+    if (stale) await decide([])
+    onRetry(`${why}。请重新读一下现在的草稿，基于当前内容重新提出。`)
+  }
   const decide = async (accept: number[]) => {
     setBusy(true)
     try {
@@ -1118,10 +1126,20 @@ function ChangesetCard({ cs, onDecide, onUndo }: { cs: Changeset; onDecide: (cs:
             撤回
           </button>
         )}
-        <span className={`chip ${cs.undone ? '' : cs.status === 'accepted' ? 'teal' : cs.status === 'rejected' ? 'red' : cs.status === 'partial' ? 'gold' : ''}`}>
-          {cs.undone ? '已撤回' : cs.auto ? '已自动接受' : { pending: '待审阅', accepted: '已接受', partial: '部分接受', rejected: '已拒绝' }[cs.status]}
+        <span className={`chip ${cs.undone ? '' : cs.status === 'accepted' ? 'teal' : cs.status === 'rejected' || stale ? 'red' : cs.status === 'partial' ? 'gold' : ''}`}>
+          {cs.undone ? '已撤回' : cs.error ? '未通过校验' : stale ? '草稿已变' : cs.auto ? '已自动接受' : { pending: '待审阅', accepted: '已接受', partial: '部分接受', rejected: '已拒绝' }[cs.status]}
         </span>
       </div>
+      {(cs.error || stale) && (
+        <div className="cs-item cs-bad" data-testid="changeset-problem">
+          <span>{cs.error ? `没能应用：${cs.error}。草稿没有改动。` : `提案之后草稿变了：${cs.drift!.map((d) => d.label).join('；')}。照原样应用会覆盖这些修改。`}</span>
+          <div className="row">
+            <button className="btn sm primary" type="button" onClick={() => void retry()} disabled={busy}>
+              基于当前草稿重新生成
+            </button>
+          </div>
+        </div>
+      )}
       {cs.changes.map((c, i) => {
         const d = diffFor(i)
         const kind = c.op === 'meta' ? 'meta' : c.kind
@@ -1156,7 +1174,7 @@ function ChangesetCard({ cs, onDecide, onUndo }: { cs: Changeset; onDecide: (cs:
       {pending && (
         <div className="cs-item">
           <div className="row">
-            <button className="btn primary sm" type="button" onClick={() => decide(cs.changes.map((_, i) => i))}>
+            <button className="btn primary sm" type="button" disabled={stale} title={stale ? '草稿已变，先重新生成' : undefined} onClick={() => decide(cs.changes.map((_, i) => i))}>
               全部接受
             </button>
             {picked.length > 0 && picked.length < cs.changes.length && (

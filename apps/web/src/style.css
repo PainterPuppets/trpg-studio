@@ -406,3 +406,33 @@ textarea.code { font-family: var(--mono, ui-monospace, monospace); font-size: 12
 .compact-mark > summary::before, .compact-mark > summary::after, .compact-mark > span::before, .compact-mark > span::after { content: ''; flex: 1; border-top: 1px dashed currentColor; opacity: 0.4; }
 .compact-mark > summary::-webkit-details-marker { display: none; }
 .compact-mark[open] > .msg { margin-top: 8px; font-size: 13px; }
+
+/* ---------- 页面模式试玩 ---------- */
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 440px; height: calc(100vh - 58px); }
+.stage-phone-wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; min-height: 0; }
+.stage-phone { width: 390px; height: min(800px, calc(100vh - 140px)); border-radius: 34px; border: 10px solid #050807; box-shadow: 0 0 0 1px #2c403a, 0 20px 60px rgba(0,0,0,.5); overflow: hidden; background: #000; }
+.pageframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
+.stage-side { border-left: 1px solid #1f2d29; overflow: auto; }
+.stage-panel { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; }
+.lorechecks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.lorechecks li { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: baseline; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); font-size: 13px; }
+.lorechecks li.hit { border-color: #2f5a4e; background: #10201b; }
+.lorechecks li.hit .chip { color: var(--teal); border-color: #2f5a4e; }
+.lorechecks li.miss .chip { color: var(--mute); }
+.lorechecks li .dim { flex-basis: 100%; font-size: 12px; }
+.ctxtext { white-space: pre-wrap; color: #a9bbb3; max-height: 420px; overflow: auto; background: #0c1311; padding: 10px; border-radius: 8px; margin: 0; }
+.stage-m { position: fixed; inset: 0; display: flex; flex-direction: column; background: #000; }
+.stage-m .pageframe { flex: 1; }
+.stage-fab { position: fixed; right: 10px; top: 10px; z-index: 20; width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgba(255,255,255,.3); background: rgba(15,24,21,.72); color: #fff; font-size: 16px; backdrop-filter: blur(6px); }
+.stage-m .bsheet { max-height: 80vh; overflow: auto; }
+@media (max-width: 1100px) { .stage { grid-template-columns: minmax(0, 1fr) 360px; } }
+.diff-fold { display: block; color: var(--mute); font-style: italic; margin: 2px 0; }
+.cs-bad { border-left: 2px solid #b5483b; background: #1d1311; display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: #e2b3aa; }
+.pageedit { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 14px; align-items: start; }
+.pageedit-preview { display: flex; flex-direction: column; gap: 8px; position: sticky; top: 0; }
+.pageedit-phone { width: 300px; height: 600px; border-radius: 22px; border: 6px solid #050807; box-shadow: 0 0 0 1px #2c403a; overflow: hidden; background: #000; }
+.pageedit-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; min-height: 30px; }
+.pageedit-code textarea { min-height: 600px; font-size: 12px; line-height: 1.5; white-space: pre; }
+.assetview { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.assetview img { max-width: 260px; max-height: 420px; border-radius: 10px; border: 1px solid var(--line); background: #0c1311; }
+@media (max-width: 1280px) { .pageedit { grid-template-columns: 1fr; } .pageedit-preview { position: static; } }

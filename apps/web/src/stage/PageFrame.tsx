@@ -1,0 +1,73 @@
+// 一个页面的沙箱 iframe。父页面这边只做三件事：把页面 HTML 包成 srcdoc、
+// 把状态和对话推进去、接住页面发出的请求（执行动作、换页面、发消息、编辑预览里选中元素）。
+import { useEffect, useMemo, useRef } from 'react'
+
+import { buildSrcdoc, type ChatMsg, type FrameInit, type StageState } from './srcdoc'
+
+export interface FrameHandlers {
+  act?(action: string, el?: string): Promise<{ ok: boolean; reason?: string }>
+  goto?(page: string): void
+  send?(text: string): void
+  select?(sel: { el: string | null; tag: string | null; text: string }): void
+  error?(message: string): void
+}
+
+export function PageFrame(props: {
+  html: string
+  init: FrameInit
+  state: StageState
+  chat?: { messages: ChatMsg[]; busy: boolean }
+  /** 编辑预览：高亮这个元素 */
+  highlight?: string | null
+  on: FrameHandlers
+  title?: string
+  className?: string
+}) {
+  const ref = useRef<HTMLIFrameElement>(null)
+  const ready = useRef(false)
+  const on = useRef(props.on)
+  on.current = props.on
+  const latest = useRef({ state: props.state, chat: props.chat, highlight: props.highlight })
+  latest.current = { state: props.state, chat: props.chat, highlight: props.highlight }
+  // 只有页面 HTML、页面 id、素材、模式变了才重建 iframe；状态和对话用消息推
+  const srcdoc = useMemo(
+    () => buildSrcdoc(props.html, { ...props.init, state: latest.current.state }, window.location.origin),
+    [props.html, props.init.page, props.init.mode, JSON.stringify(props.init.assets), props.init.npc?.id],
+  )
+  const send = (m: Record<string, unknown>) => ref.current?.contentWindow?.postMessage({ __studio: 1, ...m }, '*')
+  const pushAll = () => {
+    const l = latest.current
+    send({ type: 'state', state: l.state })
+    if (l.chat) send({ type: 'chat', ...l.chat })
+    if (l.highlight !== undefined) send({ type: 'highlight', el: l.highlight })
+  }
+  useEffect(() => {
+    ready.current = false
+    const f = async (e: MessageEvent) => {
+      if (e.source !== ref.current?.contentWindow || !e.data?.__studio) return
+      const m = e.data as { type: string; id?: number; action?: string; el?: string | null; page?: string; text?: string; tag?: string | null; message?: string }
+      if (m.type === 'ready') {
+        ready.current = true
+        pushAll()
+      } else if (m.type === 'act' && m.action) {
+        const r = on.current.act ? await on.current.act(m.action, m.el ?? undefined).catch((err: unknown) => ({ ok: false, reason: err instanceof Error ? err.message : String(err) })) : { ok: false, reason: '这里不能执行动作' }
+        send({ type: 'result', id: m.id, ...r })
+      } else if (m.type === 'goto' && m.page) on.current.goto?.(m.page)
+      else if (m.type === 'send' && m.text) on.current.send?.(m.text)
+      else if (m.type === 'select') on.current.select?.({ el: m.el ?? null, tag: m.tag ?? null, text: m.text ?? '' })
+      else if (m.type === 'error' && m.message) on.current.error?.(m.message)
+    }
+    window.addEventListener('message', f)
+    return () => window.removeEventListener('message', f)
+  }, [srcdoc])
+  useEffect(() => {
+    if (ready.current) send({ type: 'state', state: props.state })
+  }, [JSON.stringify(props.state)])
+  useEffect(() => {
+    if (ready.current && props.chat) send({ type: 'chat', ...props.chat })
+  }, [JSON.stringify(props.chat)])
+  useEffect(() => {
+    if (ready.current && props.highlight !== undefined) send({ type: 'highlight', el: props.highlight })
+  }, [props.highlight])
+  return <iframe ref={ref} className={props.className ?? 'pageframe'} title={props.title ?? props.init.page} sandbox="allow-scripts allow-forms" srcDoc={srcdoc} data-testid={`page-${props.init.page}`} />
+}

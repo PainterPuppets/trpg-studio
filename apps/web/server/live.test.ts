@@ -49,7 +49,7 @@ beforeAll(async () => {
 })
 afterAll(() => server.close())
 
-const app = createApp({ db: openDb(':memory:') })
+const app = createApp({ noRoommate: true, db: openDb(':memory:') })
 const req = async (method: string, path: string, body?: unknown) => {
   const r = await app.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
   return { status: r.status, json: (await r.json()) as any }
@@ -57,7 +57,7 @@ const req = async (method: string, path: string, body?: unknown) => {
 
 describe('真实模型路径（假 OpenAI 兼容服务）', () => {
   it('没有配置模型时是「未连接」：回合和 Agent 都返回 503，什么都不写', async () => {
-    expect((await req('GET', '/meta')).json).toEqual({ roles: { kp: null, assistant: null }, connected: { kp: false, assistant: false } })
+    expect((await req('GET', '/meta')).json).toEqual({ roles: { kp: null, assistant: null, image: null }, connected: { kp: false, assistant: false, image: false } })
     const work = (await req('GET', '/works')).json[0].id
     const save = (await req('POST', `/works/${work}/saves`, { investigators: ['lin-zhiyuan'] })).json.id
     const turn = await req('POST', `/play/${save}/turn`, { input: '去老韩的屋子' })

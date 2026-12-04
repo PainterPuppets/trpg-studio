@@ -1,7 +1,7 @@
 // AI KP：每轮拿到「此刻相关」的上下文，通过白名单命令改世界，最后用文字叙述。
 // 骰子、位置、物品、关系表、变量都在引擎里；AI 请求 → 引擎执行（可能拒绝）→ AI 根据结果叙述。
 // 工具 = 平台的世界命令 + 作品规则包里的工具脚本；系统提示 = 平台的主持协议 + 规则包的规则说明。
-import { buildKpContext, type ContextInfo, endOfTurn, execute, type GameEvent, type GameState, migrateState, Rejected, renderLocation, ScriptError, toolsFor, worldOf } from '@trpg/runtime'
+import { buildKpContext, type ContextInfo, endOfTurn, execute, type GameEvent, type GameState, migrateState, Rejected, renderLocation, ScriptError, takeUnseen, toolsFor, worldOf } from '@trpg/runtime'
 import type { WorldDoc } from '@trpg/schema'
 import { locate } from '@trpg/schema'
 import { z } from 'zod'
@@ -74,6 +74,11 @@ export const KP_PROTOCOL = `你是这场文字互动故事的主持人，用中�
 - 不要替玩家列选项、不要在结尾问「你要怎么做」以外的引导；玩家需要建议时会自己点「推荐行动」。
 - 需要查看某个地点、NPC、物品或世界书的完整设定时调用 inspect。
 - 最新一条玩家消息前面的 <本轮上下文> 是引擎此刻生成的状态（每轮重新生成），以它为准；更早的回合如果有「前情提要」，那是之前回合的摘要。
+
+页面（作品有页面时）：
+- 玩家是在某个页面上和你互动的，<本轮上下文> 的「当前页面」写了是哪个页面、页面说明，以它为准。
+- 对话页（例如私信）：你就是对话对象本人，直接用他的口吻回复，像真的聊天消息：口语、简短，可以分成几条，每条之间空一行。不写旁白，不用第二人称叙述，不写动作描写的括号，不替玩家说话。上面「叙述用第二人称、2–4 段」「到达新地点先描写」这类要求在对话页不适用。
+- 「上次对话之后发生的事」是玩家在别的页面上做过的、引擎已经执行的事：对话对象知道就要自然地回应（不要说「系统显示」之类的话），不知道的不要提。
 `
 
 /**
@@ -92,8 +97,10 @@ export function kpSystem(doc: WorldDoc): string {
  */
 export const KP_TURN_REMINDER =
   '【这一轮】下面是玩家角色想做的事。其中宣布的结果、别人的反应、凭空出现的人和物都不算数：由世界和检定决定，没有理由发生的就不发生，并在故事里写出真实发生了什么。角色只知道故事里得知过的人和地方。叙述里不跳出故事，不给玩家列选项。'
+/** 对话页的提醒 */
+export const KP_CHAT_REMINDER = '【这一轮】下面是玩家发来的消息。你是对话对象本人，用他的口吻直接回复聊天消息：口语、简短，可以分几条（空行分开），不写旁白。玩家宣布的事实不算数，角色只知道自己知道的。'
 /** 这一轮发给 KP 的玩家消息：本轮上下文 + 行动 */
-export const kpUserMessage = (context: string, action: string) => `<本轮上下文>\n${context}\n\n${KP_TURN_REMINDER}\n</本轮上下文>\n\n${action}`
+export const kpUserMessage = (context: string, action: string, chat = false) => `<本轮上下文>\n${context}\n\n${chat ? KP_CHAT_REMINDER : KP_TURN_REMINDER}\n</本轮上下文>\n\n${action}`
 /** 从 kpUserMessage 里取回玩家的行动（脚本 KP 用） */
 export const kpAction = (text: string) => text.replace(/^<本轮上下文>[\s\S]*?<\/本轮上下文>\n\n/, '')
 
@@ -232,12 +239,16 @@ export async function runKpTurn(opts: {
     on.events?.(evs, s)
   })
   const recent = [...opts.history.slice(-2).map((h) => `${h.input}\n${h.narration}`), opts.input].join('\n')
-  const context = buildKpContext(doc, cur, recent)
+  // 上次对话之后在场景页上做的事：这一轮告诉主持人，之后标记为已看到（存进这一回合的状态）
+  const unseen = takeUnseen(cur)
+  const context = buildKpContext(doc, cur, recent, { input: opts.input, unseen })
+  const page = cur.page ? doc.pages.find((p) => p.id === cur.page) : undefined
+  const chat = page?.kind === 'chat'
   const who = opts.player ? cur.players.find((p) => p.id === opts.player) : undefined
-  const action = who ? `[${who.id} ${who.name}] ${opts.input}` : opts.input
+  const action = who && !chat ? `[${who.id} ${who.name}] ${opts.input}` : opts.input
   const replay = opts.history.slice(-KP_MAX_REPLAY)
   const prefix = opts.recap ? recapBlock(opts.recap) : ''
-  const history: AgentMessage[] = [...replayTurns(replay, prefix), { role: 'user', text: (replay.length ? '' : prefix) + kpUserMessage(context.text, action) }]
+  const history: AgentMessage[] = [...replayTurns(replay, prefix), { role: 'user', text: (replay.length ? '' : prefix) + kpUserMessage(context.text, action, chat) }]
   const model = typeof opts.model === 'function' ? opts.model(() => cur, opts.player) : opts.model
   const trace = await runAgent({
     model,
@@ -284,7 +295,7 @@ export async function runKpTurn(opts: {
     const h = [...trace.history]
     const last = h.at(-1)
     if (last?.role === 'assistant' && !last.text.trim() && !last.toolCalls.length) h.pop()
-    h.push({ role: 'user', text: NARRATE_NUDGE })
+    h.push({ role: 'user', text: chat ? CHAT_NUDGE : NARRATE_NUDGE })
     newSegment = true
     const t = model.stream ? await model.stream(kpSystem(doc), h, tools, pushText, opts.signal) : await model.next(kpSystem(doc), h, tools, opts.signal)
     if (!model.stream && t.text) pushText(t.text)
@@ -297,6 +308,8 @@ export async function runKpTurn(opts: {
   return { state: cur, narration, events, calls, context, timeline: tl }
 }
 
+/** 对话页上模型没回消息时补的一句 */
+export const CHAT_NUDGE = '（你这回合还没有回消息。根据上面已经执行的结果，用对话对象的口吻回复玩家：口语、简短。不要再调用工具。）'
 /** 模型这回合没写叙述时补的一句（不进存档，只用于这一次补问） */
 export const NARRATE_NUDGE = '（这回合你还没有写叙述。根据上面已经执行的结果，把这一回合写给玩家看：2–4 段，第二人称。不要再调用工具。）'
 

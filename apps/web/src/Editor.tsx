@@ -8,11 +8,13 @@ import { FilesDialog } from './Files'
 import { type Change, type Changeset, type Conflict, get, post, type Resolution, type SessionPayload, type WorkInfo, type WorldDoc } from './api'
 import { EntityForm } from './EntityForm'
 import { Header, navigate, StartPlay, useToast } from './shell'
+import { NewAsset } from './stage/PageForms'
 
-type Kind = 'locations' | 'npcs' | 'items' | 'quests' | 'lore' | 'investigators' | 'vars' | 'scripts'
+type Kind = 'locations' | 'npcs' | 'items' | 'quests' | 'lore' | 'investigators' | 'vars' | 'scripts' | 'pages' | 'actions' | 'assets'
 type Sel = { kind: Kind | 'meta'; id: string }
 const GROUPS: { label: string; kinds: (Kind | 'meta')[] }[] = [
   { label: '剧本', kinds: ['meta'] },
+  { label: '页面', kinds: ['pages', 'actions', 'assets'] },
   { label: '世界', kinds: ['locations', 'npcs', 'items'] },
   { label: '流程', kinds: ['quests', 'lore'] },
   { label: '角色', kinds: ['investigators'] },
@@ -25,7 +27,7 @@ export function Editor({ workId }: { workId: string }) {
   const [sid, setSid] = useState<string | null>(null)
   const [sp, setSp] = useState<SessionPayload | null>(null)
   const [sel, setSel] = useState<Sel>({ kind: 'meta', id: 'meta' })
-  const [open, setOpen] = useState<Record<string, boolean>>({ locations: true, npcs: true })
+  const [open, setOpen] = useState<Record<string, boolean>>({ locations: true, npcs: true, pages: true, actions: true, assets: true })
   const [ctx, setCtx] = useState<string | null>(null)
   const [playOpen, setPlayOpen] = useState(false)
   const [mapOn, setMapOn] = useState(true)
@@ -151,13 +153,15 @@ export function Editor({ workId }: { workId: string }) {
     }
   }
   const create = async (kind: Kind) => {
+    // 素材要先有图：打开「新素材」（上传或生成）
+    if (kind === 'assets') return setSel({ kind, id: '__new' })
     const list = doc[kind] as { id: string }[]
     let n = list.length + 1
-    const prefix = { locations: 'place', npcs: 'npc', items: 'item', quests: 'quest', lore: 'lore', investigators: 'inv', vars: 'var', scripts: 'tool' }[kind]
+    const prefix = { locations: 'place', npcs: 'npc', items: 'item', quests: 'quest', lore: 'lore', investigators: 'inv', vars: 'var', scripts: 'tool', pages: 'page', actions: 'action', assets: 'asset' }[kind]
     while (JSON.stringify(doc).includes(`"${prefix}-${n}"`)) n++
     const id = `${prefix}-${n}`
     const entity: Record<string, unknown> =
-      kind === 'lore' ? { id, title: '新条目' } : kind === 'locations' ? { id, name: '新地点', map: { x: 120, y: 80 } } : kind === 'investigators' ? { id, name: `新${termsOf(doc.meta).character}`, values: {} } : kind === 'scripts' ? { id: id.replace(/-/g, '_'), name: '新工具', kind: 'tool', description: '什么时候用这个工具', params: { reason: { type: 'string', description: spaced(`为什么（只给${termsOf(doc.meta).host}记录）`) } }, code: "const p = player()\nreturn `${p.name}：……`" } : kind === 'vars' ? { id: id.replace(/-/g, '_'), name: '新变量', scope: 'character', type: 'number', initial: 0 } : { id, name: `新${kindLabel(kind, doc.meta)}` }
+      kind === 'lore' ? { id, title: '新条目' } : kind === 'locations' ? { id, name: '新地点', map: { x: 120, y: 80 } } : kind === 'investigators' ? { id, name: `新${termsOf(doc.meta).character}`, values: {} } : kind === 'scripts' ? { id: id.replace(/-/g, '_'), name: '新工具', kind: 'tool', description: '什么时候用这个工具', params: { reason: { type: 'string', description: spaced(`为什么（只给${termsOf(doc.meta).host}记录）`) } }, code: "const p = player()\nreturn `${p.name}：……`" } : kind === 'vars' ? { id: id.replace(/-/g, '_'), name: '新变量', scope: 'character', type: 'number', initial: 0 } : kind === 'pages' ? { id, name: '新页面', kind: 'scene', html: '<div style="padding:24px">\n  <button data-el="btn">一个按钮</button>\n</div>' } : kind === 'actions' ? { id, name: '新动作', effects: [] } : { id, name: `新${kindLabel(kind, doc.meta)}` }
     await save([{ op: 'upsert', kind, entity }], `新建${kindLabel(kind, doc.meta)}`)
     setSel({ kind, id: String(entity.id) })
   }
@@ -279,7 +283,11 @@ export function Editor({ workId }: { workId: string }) {
             </div>
           ) : null}
 
-          <EntityForm key={`${sel.kind}/${sel.id}`} doc={doc} kind={sel.kind} id={sel.id} issues={issues} readOnly={false} flushRef={flushForm} onDirty={setFormDirty} onSave={save} onAsk={setCtx} onSelect={(k, id) => setSel({ kind: k, id })} />
+          {sel.kind === 'assets' && sel.id === '__new' ? (
+            <NewAsset sid={sid} onPayload={(p) => { seq.current++; setSp(p) }} onError={toast.show} onCreated={(id) => setSel({ kind: 'assets', id })} />
+          ) : (
+            <EntityForm key={`${sel.kind}/${sel.id}`} doc={doc} kind={sel.kind} id={sel.id} issues={issues} readOnly={false} flushRef={flushForm} onDirty={setFormDirty} onSave={save} onAsk={setCtx} onSelect={(k, id) => setSel({ kind: k, id })} sid={sid} onPayload={(p) => { seq.current++; setSp(p) }} onError={toast.show} />
+          )}
         </section>
 
         <aside className="side">

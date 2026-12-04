@@ -1,0 +1,159 @@
+// 页面、动作、世界书条件、提案过期：私信 → 客厅动作 → 回到私信，下一轮上下文里有这次动作和命中的世界书。
+import type { AgentMessage, ChatModel, ModelTurn } from '@trpg/agents'
+import { describe, expect, it } from 'vitest'
+
+import { createApp } from './app'
+import { openDb } from './db'
+
+/** 记下每次收到的最后一条用户消息，回一句固定的话 */
+class EchoKp implements ChatModel {
+  name = 'test:echo-kp'
+  seen: string[] = []
+  async next(_s: string, history: AgentMessage[]): Promise<ModelTurn> {
+    const last = [...history].reverse().find((m) => m.role === 'user')
+    this.seen.push(last?.role === 'user' ? last.text : '')
+    return { text: '看到啦，谢谢你～', toolCalls: [] }
+  }
+}
+/** 按顺序回放写好的回合（工具调用或文字） */
+class QueueModel implements ChatModel {
+  name = 'test:queue'
+  constructor(public turns: ModelTurn[]) {}
+  async next(): Promise<ModelTurn> {
+    return this.turns.shift() ?? { text: '好了。', toolCalls: [] }
+  }
+}
+
+const kp = new EchoKp()
+const agent = new QueueModel([])
+const db = openDb(':memory:')
+const app = createApp({ db, kpModel: kp, assistantModel: agent })
+const req = async (method: string, path: string, body?: unknown) => {
+  const r = await app.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  return { status: r.status, json: (await r.json()) as any }
+}
+
+const ROOM = `<div class="room"><img src="asset:room-bg" alt="">
+<button data-el="snack-btn" data-action="place-snack">放下夜宵</button>
+<a data-el="back" data-goto="dm">回私信</a></div>`
+
+async function makeWork() {
+  const w = (await req('POST', '/works', { starter: 'blank', ruleset: 'none', title: '合租' })).json.id
+  const hash = db.putBlob(new Uint8Array([1, 2, 3]), 'image/png')
+  const changes = [
+    { op: 'upsert', kind: 'npcs', entity: { id: 'ayou', name: '阿柚', title: '主播室友', public: '在隔壁直播', kp: '嘴硬心软', location: 'start', known: true } },
+    { op: 'upsert', kind: 'vars', entity: { id: 'snack_delivered', name: '夜宵已放下', scope: 'game', type: 'boolean', initial: false, context: true } },
+    { op: 'upsert', kind: 'assets', entity: { id: 'room-bg', name: '客厅', file: 'room-bg.png', mime: 'image/png', hash } },
+    { op: 'upsert', kind: 'actions', entity: { id: 'place-snack', name: '放下夜宵', once: true, effects: [{ do: 'set', var: 'snack_delivered', value: true }, { do: 'event', text: '你把夜宵放在了客厅桌上' }] } },
+    { op: 'upsert', kind: 'pages', entity: { id: 'dm', name: '私信', kind: 'chat', npc: 'ayou', start: true, html: '' } },
+    { op: 'upsert', kind: 'pages', entity: { id: 'living-room', name: '客厅', kind: 'scene', html: ROOM } },
+    { op: 'upsert', kind: 'lore', entity: { id: 'pk', title: '直播 PK', keys: ['PK'], scan: 'input', when: [{ var: 'place-snack', op: '=', value: true }], content: '阿柚今晚和隔壁主播 PK，输了要吃芥末。' } },
+  ]
+  const v = await req('POST', `/works/${w}/edit`, { base: 1, changes, message: '初始版' })
+  expect(v.status).toBe(200)
+  return { w, version: v.json.version as number }
+}
+
+describe('页面与动作', () => {
+  it('私信 → 客厅动作（引擎执行）→ 回到私信：提示出现，下一轮上下文带上事件和命中的世界书', async () => {
+    const { w, version } = await makeWork()
+    const save = (await req('POST', `/works/${w}/saves`, { version, investigators: ['investigator'] })).json.id
+    let p = (await req('GET', `/play/${save}`)).json
+    expect(p.stage.page).toBe('dm')
+    expect(p.stage.pages.map((x: any) => x.id)).toEqual(['dm', 'living-room'])
+    expect(p.stage.assets['room-bg']).toMatch(/^\/api\/blobs\//)
+
+    // 一轮私信：世界书条件还不满足（没放夜宵），提到 PK 也不注入
+    await req('POST', `/play/${save}/turn`, { input: '今晚 PK 吗？' })
+    let ctx = (await req('GET', `/play/${save}/kp`)).json.turns.at(-1).context
+    expect(ctx.page).toBe('dm')
+    expect(ctx.lore.find((x: any) => x.id === 'pk')).toMatchObject({ hit: false, reason: expect.stringContaining('条件不满足') })
+
+    await req('POST', `/play/${save}/goto`, { page: 'living-room' })
+    const ok = (await req('POST', `/play/${save}/act`, { action: 'place-snack', element: 'snack-btn' })).json
+    expect(ok.ok).toBe(true)
+    expect(ok.stage.state.vars.snack_delivered).toBe(true)
+    // 只能做一次：第二次被拒绝，状态不变
+    const again = (await req('POST', `/play/${save}/act`, { action: 'place-snack' })).json
+    expect(again).toMatchObject({ ok: false, reason: expect.stringContaining('已经做过') })
+    // 不存在的动作（页面脚本里写成变量、静态检查不到的）：运行时拒绝
+    expect((await req('POST', `/play/${save}/act`, { action: 'serve-snack' })).json).toMatchObject({ ok: false, reason: expect.stringContaining('没有动作') })
+
+    p = (await req('POST', `/play/${save}/goto`, { page: 'dm' })).json
+    expect(p.stage.pages[0].notices.map((n: any) => n.text)).toEqual(['你把夜宵放在了客厅桌上'])
+
+    // 下一轮：命中关键词的输入
+    await req('POST', `/play/${save}/turn`, { input: '你看到夜宵了吗？今晚 PK 加油' })
+    const sent = kp.seen.at(-1)!
+    expect(sent).toContain('上次对话之后发生的事')
+    expect(sent).toContain('你把夜宵放在了客厅桌上')
+    expect(sent).toContain('夜宵已放下 true')
+    expect(sent).toContain('输了要吃芥末')
+    const kpv = (await req('GET', `/play/${save}/kp`)).json
+    ctx = kpv.turns.at(-1).context
+    expect(ctx.events.map((e: any) => e.text)).toEqual(['你把夜宵放在了客厅桌上'])
+    expect(ctx.lore.find((x: any) => x.id === 'pk')).toMatchObject({ hit: true, reason: expect.stringContaining('「PK」') })
+    expect(kpv.actions.map((a: any) => [a.action, a.ok])).toEqual([['place-snack', true], ['place-snack', false], ['serve-snack', false]])
+
+    // 再下一轮：事件已经交代过，不再重复；没提到 PK 就不注入
+    await req('POST', `/play/${save}/turn`, { input: '晚安' })
+    expect(kp.seen.at(-1)).not.toContain('上次对话之后发生的事')
+    ctx = (await req('GET', `/play/${save}/kp`)).json.turns.at(-1).context
+    expect(ctx.lore.find((x: any) => x.id === 'pk')).toMatchObject({ hit: false, reason: expect.stringContaining('没有触发词') })
+  })
+
+  it('导出的 zip 带上素材图片，导入回来还原', async () => {
+    const { w } = await makeWork()
+    const zip = await app.request(`/api/works/${w}/export.zip`)
+    const imp = await app.request('/api/works/import', { method: 'POST', headers: { 'content-type': 'application/zip' }, body: await zip.arrayBuffer() })
+    expect(imp.status).toBe(200)
+    const id = ((await imp.json()) as any).id
+    const doc = (await req('GET', `/works/${id}/versions/1`)).json.doc
+    expect(doc.pages.find((p: any) => p.id === 'living-room').html).toBe(ROOM)
+  })
+})
+
+describe('Agent 提案：校验失败、草稿已变', () => {
+  it('引用不存在的动作：提案被拒绝，作者能看到原因；草稿不变', async () => {
+    const { w } = await makeWork()
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    agent.turns.push(
+      { text: '', toolCalls: [{ id: 'c1', name: 'propose_changes', input: { summary: '桌面热区', changes: [{ op: 'edit', kind: 'pages', id: 'living-room', field: 'html', old_text: 'data-action="place-snack"', new_text: 'data-action="serve-snack"' }] } }] },
+      { text: '改用已有的动作。', toolCalls: [] },
+    )
+    const r = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '把放下夜宵改成桌面热区' })).json
+    const cs = r.changesets.at(-1)
+    expect(cs).toMatchObject({ status: 'rejected', error: expect.stringContaining('不存在的动作「serve-snack」') })
+    expect(r.doc.pages.find((p: any) => p.id === 'living-room').html).toBe(ROOM)
+  })
+
+  it('提案待审时作者手改了同一段：接受返回 409「草稿已经变了」，草稿不动；重新提出后可以接受', async () => {
+    const { w } = await makeWork()
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    const hotspot = '<div data-el="desk" class="hot" data-action="place-snack" style="left:40%;top:62%;width:30%;height:12%"></div>'
+    const edit = { op: 'edit', kind: 'pages', id: 'living-room', field: 'html', old_text: '<button data-el="snack-btn" data-action="place-snack">放下夜宵</button>', new_text: hotspot }
+    agent.turns.push({ text: '', toolCalls: [{ id: 'c1', name: 'propose_changes', input: { summary: '按钮换成桌面热区', changes: [edit] } }] }, { text: '好了。', toolCalls: [] })
+    let r = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '把放下夜宵从按钮移到桌面热区' })).json
+    const cs = r.changesets.at(-1)
+    expect(cs.status).toBe('pending')
+    expect(cs.drift).toEqual([])
+    // 作者在提案待审时手改了这个页面
+    await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'edit', kind: 'pages', id: 'living-room', field: 'html', old_text: '放下夜宵</button>', new_text: '放下宵夜</button>' }] })
+    r = (await req('GET', `/sessions/${sid}`)).json
+    expect(r.changesets.at(-1).drift[0]).toMatchObject({ id: 'living-room', field: 'html', how: 'changed' })
+    const d = await req('POST', `/changesets/${cs.id}/decide`, { accept: [0], session: sid })
+    expect(d.status).toBe(409)
+    expect(d.json.error).toContain('草稿已经变了')
+    expect(d.json.detail.code).toBe('stale')
+    const now = (await req('GET', `/sessions/${sid}`)).json.doc.pages.find((p: any) => p.id === 'living-room').html
+    expect(now).toContain('放下宵夜')
+    // 恢复：基于当前草稿重新提出
+    agent.turns.push({ text: '', toolCalls: [{ id: 'c2', name: 'propose_changes', input: { summary: '按钮换成桌面热区（基于当前草稿）', changes: [{ ...edit, old_text: '<button data-el="snack-btn" data-action="place-snack">放下宵夜</button>' }] } }] }, { text: '好了。', toolCalls: [] })
+    r = (await req('POST', `/sessions/${sid}/chat`, { text: '草稿已经变了，请基于当前草稿重新提出', thread: r.messages.at(-1)?.thread_id ?? undefined })).json
+    const cs2 = r.changesets.at(-1)
+    expect((await req('POST', `/changesets/${cs2.id}/decide`, { accept: [0], session: sid })).status).toBe(200)
+    const html = (await req('GET', `/sessions/${sid}`)).json.doc.pages.find((p: any) => p.id === 'living-room').html
+    expect(html).toContain('data-el="desk"')
+    expect(html).toContain('data-action="place-snack"')
+  })
+})

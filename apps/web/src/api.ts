@@ -44,6 +44,10 @@ export interface Changeset {
   auto: boolean
   undone: boolean
   undoable: boolean
+  /** 提案没通过校验（引用不存在的动作、原文找不到……）：原因，提案直接记为已拒绝 */
+  error?: string | null
+  /** 待审提案提出之后，草稿里它要改的字段被动过的地方（非空 = 不能照原样应用） */
+  drift?: { kind: string; id: string; field: string; name: string; how: 'changed' | 'removed' | 'added'; label: string }[]
 }
 export interface SessionPayload {
   session: SessionInfo & { dirty: boolean }
@@ -85,17 +89,48 @@ export interface PlayTurn {
   edited: boolean
   canRewind: boolean
   parts: Part[]
+  /** 这一回合发生在哪个页面（作品有页面时） */
+  page?: string | null
+}
+/** 页面模式：存档那份作品快照里的页面、素材地址，和页面能读到的状态 */
+export interface StagePayload {
+  page: string
+  pages: { id: string; name: string; kind: 'chat' | 'scene'; npc: string | null; npcName: string | null; html: string; notices: { seq: number; turn: number; text: string }[] }[]
+  assets: Record<string, string>
+  state: { vars: Record<string, unknown>; items: string[]; done: string[]; turn: number }
+  actions: { id: string; name: string }[]
 }
 export interface PlayPayload {
   save: { id: string; label: string; version: number; session_id: string | null; work_id: string }
   view: PlayerView
   running: boolean
   turns: PlayTurn[]
+  stage?: StagePayload
+}
+export interface LoreCheck {
+  id: string
+  title: string
+  hit: boolean
+  reason: string
 }
 export type { Part, PlayMessage, PubEvent }
 export interface KpPayload {
   relations: { id: string; npc: string; player: string; note: string; turn: number; updated: number; npcName: string; playerName: string }[]
   facts: { id: string; text: string; turn: number }[]
   npcs: { id: string; name: string; location: string | null; locationName: string | null; status: string; damage: number }[]
-  turns: { idx: number; events: PubEvent[]; calls: { name: string; input: unknown; result: string; isError: boolean }[]; context: { injected: Record<string, unknown>; text: string; model?: string; recap?: { text: string; upto: number } } | null }[]
+  turns: {
+    idx: number
+    events: PubEvent[]
+    calls: { name: string; input: unknown; result: string; isError: boolean }[]
+    context: {
+      injected: Record<string, unknown>
+      text: string
+      model?: string
+      recap?: { text: string; upto: number }
+      lore?: LoreCheck[]
+      events?: { seq: number; page: string | null; text: string }[]
+      page?: string
+    } | null
+  }[]
+  actions: { id: number; afterTurn: number; page: string | null; element: string | null; action: string; ok: boolean; detail: unknown; at: string }[]
 }

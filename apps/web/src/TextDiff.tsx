@@ -48,11 +48,28 @@ export function diffTokens(a: string, b: string): { op: '=' | '-' | '+'; text: s
 
 const show = (v: unknown): string => (v === undefined || v === null ? '' : typeof v === 'string' ? v : JSON.stringify(v, null, 1))
 
+/** 没变的长段（页面 HTML 常见）折叠成「… N 行未变 …」，只留改动前后各两行 */
+function Same({ text, first, last }: { text: string; first: boolean; last: boolean }) {
+  const lines = text.split('\n')
+  const keep = 2
+  if (lines.length <= keep * 2 + 2) return <span>{text}</span>
+  const head = first ? '' : lines.slice(0, keep + 1).join('\n')
+  const tail = last ? '' : lines.slice(-keep - 1).join('\n')
+  const hidden = lines.length - (first ? 0 : keep + 1) - (last ? 0 : keep + 1)
+  return (
+    <>
+      {head && <span>{head}</span>}
+      <span className="diff-fold">{`${head ? '\n' : ''}… ${hidden} 行未变 …${tail ? '\n' : ''}`}</span>
+      {tail && <span>{tail}</span>}
+    </>
+  )
+}
+
 export function TextDiff({ before, after }: { before: unknown; after: unknown }): ReactNode {
   const parts = diffTokens(show(before), show(after))
   return (
     <div className="diff">
-      {parts.map((p, i) => (p.op === '=' ? <span key={i}>{p.text}</span> : p.op === '-' ? <del key={i}>{p.text}</del> : <ins key={i}>{p.text}</ins>))}
+      {parts.map((p, i) => (p.op === '=' ? <Same key={i} text={p.text} first={i === 0} last={i === parts.length - 1} /> : p.op === '-' ? <del key={i}>{p.text}</del> : <ins key={i}>{p.text}</ins>))}
     </div>
   )
 }
@@ -75,5 +92,18 @@ export const FIELD_LABEL: Record<string, string> = {
   startLocation: '开局地点',
   startActive: '开局激活',
   map: '地图位置',
+  html: '页面 HTML',
+  description: '说明',
+  kind: '类型',
+  npc: '对话对象',
+  start: '开局页面',
+  when: '条件',
+  scan: '匹配范围',
+  pages: '限定页面',
+  effects: '效果',
+  once: '只能做一次',
+  prompt: '生图提示词',
+  alt: '画面描述',
+  hash: '图片',
   '*': '整个实体',
 }

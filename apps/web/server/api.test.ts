@@ -9,7 +9,7 @@ import { openDb } from './db'
 // 脚本假模型：只在测试里注入（产品不注入，没配模型就是「未连接」）
 const scripted = { kpModel: (doc: any) => (get: any, pl: any) => new ScriptedKp(doc, get, pl), assistantModel: (doc: any) => new ScriptedAssistant(doc), suggest: async (i: any) => scriptedSuggest(i) }
 const db = openDb(':memory:')
-const app = createApp({ db, ...scripted })
+const app = createApp({ noRoommate: true, db, ...scripted })
 /** 1×1 的 PNG */
 const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))
 const req = async (method: string, path: string, body?: unknown) => {
@@ -401,7 +401,7 @@ describe('试玩：流式、重新生成、编辑、回退、推荐', () => {
         return { text: '不该被保存', toolCalls: [] }
       },
     }
-    const a2 = createApp({ db: openDb(':memory:'), kpModel: slow })
+    const a2 = createApp({ noRoommate: true, db: openDb(':memory:'), kpModel: slow })
     const r2 = async (method: string, path: string, body?: unknown) => {
       const r = await a2.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
       return { status: r.status, json: (await r.json()) as any }
@@ -433,7 +433,7 @@ describe('创作助手流式', () => {
         return { text: '不该被保存', toolCalls: [] }
       },
     }
-    const a2 = createApp({ db: openDb(':memory:'), assistantModel: slow })
+    const a2 = createApp({ noRoommate: true, db: openDb(':memory:'), assistantModel: slow })
     const call = (method: string, path: string, body?: unknown) => a2.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
     const w = ((await (await call('GET', '/works')).json()) as any)[0].id
     const sid = ((await (await call('POST', `/works/${w}/sessions`, { title: 't' })).json()) as any).id
@@ -589,7 +589,7 @@ describe('上下文压缩', () => {
     return { calls, model }
   }
   const appWith = (opts: Parameters<typeof createApp>[0]) => {
-    const a = createApp(opts)
+    const a = createApp({ noRoommate: true, ...opts })
     return async (method: string, path: string, body?: unknown) => {
       const r = await a.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
       return { status: r.status, json: (await r.json()) as any }

@@ -24,7 +24,7 @@ export function useRoute(): string {
 export interface Meta {
   /** null = 未连接 */
   roles: { kp: string | null; assistant: string | null }
-  connected: { kp: boolean; assistant: boolean }
+  connected: { kp: boolean; assistant: boolean; image?: boolean }
 }
 /** 任何地方都能打开模型设置（顶栏监听这个事件） */
 export const openSettings = () => window.dispatchEvent(new Event('open-settings'))

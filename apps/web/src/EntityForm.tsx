@@ -3,9 +3,10 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { kindLabel, references, sp, termsOf } from '@trpg/schema'
 
-import type { Change, Issue, WorldDoc } from './api'
+import type { Change, Issue, SessionPayload, WorldDoc } from './api'
+import { ActionFields, AssetFields, LoreExtra, PageFields } from './stage/PageForms'
 
-type Kind = 'locations' | 'npcs' | 'items' | 'quests' | 'lore' | 'investigators' | 'vars' | 'scripts'
+type Kind = 'locations' | 'npcs' | 'items' | 'quests' | 'lore' | 'investigators' | 'vars' | 'scripts' | 'pages' | 'actions' | 'assets'
 type Rec = Record<string, any>
 
 export function EntityForm(props: {
@@ -20,6 +21,10 @@ export function EntityForm(props: {
   /** 编辑器顶栏「保存」前先把表单里还没应用的改动应用掉 */
   flushRef?: { current: (() => Promise<boolean>) | null }
   onDirty?: (n: number) => void
+  /** 素材重新生成 / 换图：直接改草稿，需要会话 id */
+  sid?: string
+  onPayload?: (p: SessionPayload) => void
+  onError?: (e: unknown) => void
 }) {
   const { doc, kind, id } = props
   const T = termsOf(doc.meta)
@@ -291,9 +296,21 @@ export function EntityForm(props: {
               <option value="public">玩家也可以知道</option>
             </select>
           </div>
+          <LoreExtra doc={doc} d={d} set={set} readOnly={ro} />
           {text('content', '内容', '', 8)}
         </>
       )}
+
+      {kind === 'pages' && <PageFields doc={doc} d={d} set={set} readOnly={ro} onAsk={props.onAsk} />}
+      {kind === 'actions' && (
+        <ActionFields doc={doc} d={d} set={set} readOnly={ro} json={(label, value, onChange, rows, hint) => (
+          <>
+            <JsonField label={label} value={value} onChange={onChange} readOnly={ro} rows={rows} />
+            <span className="hint" style={{ marginTop: -6 }}>{hint}</span>
+          </>
+        )} />
+      )}
+      {kind === 'assets' && <AssetFields doc={doc} d={d} set={set} readOnly={ro} sid={props.sid} onPayload={props.onPayload} onError={props.onError} />}
 
       {kind === 'investigators' && (
         <>

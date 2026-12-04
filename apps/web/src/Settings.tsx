@@ -24,7 +24,7 @@ interface Preset {
 }
 export interface SettingsPayload {
   /** null = 未选择（未连接） */
-  roles: { kp: string | null; assistant: string | null }
+  roles: { kp: string | null; assistant: string | null; image?: string | null }
   providers: Provider[]
   presets: Preset[]
 }
@@ -51,7 +51,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   }, [])
   if (!s) return null
 
-  const setRole = async (role: 'kp' | 'assistant', ref: string | null) => {
+  const setRole = async (role: 'kp' | 'assistant' | 'image', ref: string | null) => {
     setErr(null)
     try {
       await put('/settings/roles', { [role]: ref })
@@ -98,6 +98,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         )}
         <RolePicker label="主持人（主持试玩）" hint="每回合调用多次工具，建议用强一些的模型" value={s.roles.kp} providers={s.providers} onChange={(r) => setRole('kp', r)} />
         <RolePicker label="Agent（编辑作品）" hint="读作品、提出修改" value={s.roles.assistant} providers={s.providers} onChange={(r) => setRole('assistant', r)} />
+        <RolePicker label="图像（页面背景、素材）" hint="可选。Agent 和素材面板用它生图；OpenAI 兼容网关上的 Gemini 图像模型、OpenAI gpt-image 都可以" value={s.roles.image ?? null} providers={s.providers} onChange={(r) => setRole('image', r)} />
 
         <div className="row" style={{ marginTop: 8 }}>
           <h2>服务商</h2>

@@ -2,7 +2,8 @@
 // 所以校验、级联删除、diff、三路合并都只有一份实现。
 import { z } from 'zod'
 
-import { ENTITY_SCHEMA, type Entity, entityName, findEntity, Id, KINDS, type Kind, locate, Meta, WorldDoc } from './world'
+import { pageRefs } from './pages'
+import { type Condition, ENTITY_SCHEMA, type Entity, entityName, findEntity, Id, KINDS, type Kind, locate, Meta, WorldDoc } from './world'
 
 const KindEnum = z.enum(KINDS)
 
@@ -13,6 +14,11 @@ export const Change = z.discriminatedUnion('op', [
   z.object({ op: z.literal('patch'), kind: KindEnum, id: Id, fields: z.record(z.string(), z.unknown()) }),
   z.object({ op: z.literal('delete'), kind: KindEnum, id: Id }),
   z.object({ op: z.literal('meta'), fields: z.record(z.string(), z.unknown()) }),
+  /**
+   * 局部改一个文字字段（页面的 html、长说明）：old_text 在字段里必须正好出现一次。
+   * 找不到（草稿已经被改过）或出现多次都拒绝，所以不会改错地方。
+   */
+  z.object({ op: z.literal('edit'), kind: KindEnum, id: Id, field: z.string().min(1), old_text: z.string().min(1), new_text: z.string() }),
 ])
 export type Change = z.infer<typeof Change>
 
@@ -45,6 +51,18 @@ function applyOne(doc: WorldDoc, c: Change): WorldDoc {
     return { ...doc, meta: parsed.data }
   }
   const list = doc[c.kind] as Entity[]
+  if (c.op === 'edit') {
+    const cur = list.find((e) => e.id === c.id) as Record<string, unknown> | undefined
+    if (!cur) throw new ChangeError(`找不到要修改的 ${c.kind}/${c.id}`)
+    const text = cur[c.field]
+    if (typeof text !== 'string') throw new ChangeError(`${c.kind}/${c.id} 没有文字字段「${c.field}」`)
+    const n = text.split(c.old_text).length - 1
+    if (n === 0) throw new ChangeError(`${c.kind}/${c.id}.${c.field} 里找不到要替换的原文（草稿可能已经被改过，请重新读取后再改）`)
+    if (n > 1) throw new ChangeError(`${c.kind}/${c.id}.${c.field} 里要替换的原文出现了 ${n} 次，请多带一些上下文让它唯一`)
+    const i = text.indexOf(c.old_text)
+    const next = text.slice(0, i) + c.new_text + text.slice(i + c.old_text.length)
+    return { ...doc, [c.kind]: list.map((e) => (e.id === c.id ? { ...e, [c.field]: next } : e)) } as WorldDoc
+  }
   if (c.op === 'delete') {
     if (!list.some((e) => e.id === c.id)) throw new ChangeError(`找不到要删除的 ${c.kind}/${c.id}`)
     return cascadeDelete({ ...doc, [c.kind]: list.filter((e) => e.id !== c.id) } as WorldDoc, c.id)
@@ -75,8 +93,14 @@ function cascadeDelete(doc: WorldDoc, id: string): WorldDoc {
     npcs: doc.npcs.map((n) => (n.location === id ? { ...n, location: null } : n)),
     items: doc.items.map((i) => ('id' in i.at && i.at.id === id ? { ...i, at: { kind: 'nowhere' as const } } : i)),
     investigators: doc.investigators.map((v) => ({ ...v, items: v.items.filter((x) => x !== id) })),
+    lore: doc.lore.map((x) => (x.pages.includes(id) ? { ...x, pages: x.pages.filter((p) => p !== id) } : x)),
+    pages: doc.pages.map((p) => (p.npc === id ? { ...p, npc: null } : p)),
+    actions: doc.actions.map((a) => ({ ...a, effects: a.effects.map((e) => (e.do === 'event' && e.pages.includes(id) ? { ...e, pages: e.pages.filter((p) => p !== id) } : e)) })),
   }
 }
+
+/** 条件里用到的 id 能不能解析：变量或动作 */
+const condTargets = (doc: WorldDoc) => new Set([...doc.vars.map((v) => v.id), ...doc.actions.map((a) => a.id)])
 
 /** 谁引用了这个 id（删除前给作者看） */
 export function references(doc: WorldDoc, id: string): { kind: Kind; id: string; name: string; how: string }[] {
@@ -85,6 +109,21 @@ export function references(doc: WorldDoc, id: string): { kind: Kind; id: string;
   for (const n of doc.npcs) if (n.location === id) out.push({ kind: 'npcs', id: n.id, name: n.name, how: '所在地点' })
   for (const i of doc.items) if ('id' in i.at && i.at.id === id) out.push({ kind: 'items', id: i.id, name: i.name, how: '物品位置' })
   for (const v of doc.investigators) if (v.items.includes(id)) out.push({ kind: 'investigators', id: v.id, name: v.name, how: '随身物品' })
+  for (const p of doc.pages) {
+    const r = pageRefs(p.html)
+    if (r.actions.some((x) => x.id === id)) out.push({ kind: 'pages', id: p.id, name: p.name, how: '页面里的动作' })
+    if (r.pages.some((x) => x.id === id)) out.push({ kind: 'pages', id: p.id, name: p.name, how: '页面跳转' })
+    if (r.assets.some((x) => x.id === id)) out.push({ kind: 'pages', id: p.id, name: p.name, how: '页面用的素材' })
+    if (p.npc === id) out.push({ kind: 'pages', id: p.id, name: p.name, how: '对话对象' })
+  }
+  for (const a of doc.actions) {
+    if (a.when.some((c) => c.var === id)) out.push({ kind: 'actions', id: a.id, name: a.name, how: '前置条件' })
+    if (a.effects.some((e) => ('var' in e && e.var === id) || ('item' in e && e.item === id) || (e.do === 'event' && e.pages.includes(id)))) out.push({ kind: 'actions', id: a.id, name: a.name, how: '效果' })
+  }
+  for (const x of doc.lore) {
+    if (x.when.some((c) => c.var === id)) out.push({ kind: 'lore', id: x.id, name: x.title, how: '使用条件' })
+    if (x.pages.includes(id)) out.push({ kind: 'lore', id: x.id, name: x.title, how: '生效页面' })
+  }
   return out
 }
 
@@ -113,8 +152,40 @@ export function validate(doc: WorldDoc): Issue[] {
   }
   for (const v of doc.investigators)
     for (const it of v.items) if (seen.get(it) !== 'items') issues.push({ level: 'error', ref: { kind: 'investigators', id: v.id }, message: `${v.name} 的随身物品「${it}」不存在` })
-  for (const lo of doc.lore)
-    if (!lo.always && !lo.keys.length) issues.push({ level: 'warn', ref: { kind: 'lore', id: lo.id }, message: `世界书「${lo.title}」既不常驻也没有触发词，永远不会被注入` })
+  const targets = condTargets(doc)
+  const condIssues = (conds: Condition[], ref: { kind: Kind; id: string }, what: string) => {
+    for (const c of conds) if (!targets.has(c.var)) issues.push({ level: 'error', ref, message: `${what}的条件引用了不存在的变量或动作「${c.var}」` })
+  }
+  const isPage = (id: string) => seen.get(id) === 'pages'
+  for (const lo of doc.lore) {
+    if (!lo.always && !lo.keys.length && !lo.when.length) issues.push({ level: 'warn', ref: { kind: 'lore', id: lo.id }, message: `世界书「${lo.title}」既不常驻、没有触发词，也没有使用条件，永远不会被注入` })
+    condIssues(lo.when, { kind: 'lore', id: lo.id }, `世界书「${lo.title}」`)
+    for (const p of lo.pages) if (!isPage(p)) issues.push({ level: 'error', ref: { kind: 'lore', id: lo.id }, message: `世界书「${lo.title}」限定的页面「${p}」不存在` })
+  }
+  // 页面：引用的动作、页面、素材都要存在；内联脚本语法正确
+  for (const p of doc.pages) {
+    const ref = { kind: 'pages' as const, id: p.id }
+    if (p.kind === 'chat' && (!p.npc || seen.get(p.npc) !== 'npcs')) issues.push({ level: 'error', ref, message: `对话页「${p.name}」要绑定一个存在的 NPC${p.npc ? `（「${p.npc}」不存在）` : ''}` })
+    const r = pageRefs(p.html)
+    for (const a of r.actions) if (seen.get(a.id) !== 'actions') issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${a.line} 行引用了不存在的动作「${a.id}」` })
+    for (const g of r.pages) if (!isPage(g.id)) issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${g.line} 行跳转到不存在的页面「${g.id}」` })
+    for (const a of r.assets) if (seen.get(a.id) !== 'assets') issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${a.line} 行用了不存在的素材「${a.id}」` })
+    for (const e of r.syntax) issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${e.line} 行脚本有语法错误：${e.message}` })
+    const els = new Map<string, number>()
+    for (const e of r.elements) els.set(e.id, (els.get(e.id) ?? 0) + 1)
+    for (const [el, n] of els) if (n > 1) issues.push({ level: 'warn', ref, message: `页面「${p.name}」里 data-el="${el}" 出现了 ${n} 次，编辑器定位元素时会混淆` })
+    if (!p.html.trim()) issues.push({ level: 'warn', ref, message: `页面「${p.name}」还是空的` })
+  }
+  if (doc.pages.filter((p) => p.start).length > 1) issues.push({ level: 'error', ref: { kind: 'meta', id: 'meta' }, message: `只能有一个开局页面（现在是 ${doc.pages.filter((p) => p.start).map((p) => p.name).join('、')}）` })
+  for (const a of doc.actions) {
+    const ref = { kind: 'actions' as const, id: a.id }
+    condIssues(a.when, ref, `动作「${a.name}」`)
+    for (const e of a.effects) {
+      if ((e.do === 'set' || e.do === 'add') && !doc.vars.some((v) => v.id === e.var)) issues.push({ level: 'error', ref, message: `动作「${a.name}」要改的变量「${e.var}」不存在` })
+      if ((e.do === 'give' || e.do === 'take') && seen.get(e.item) !== 'items') issues.push({ level: 'error', ref, message: `动作「${a.name}」用到的物品「${e.item}」不存在` })
+      if (e.do === 'event') for (const p of e.pages) if (!isPage(p)) issues.push({ level: 'error', ref, message: `动作「${a.name}」的提示要显示在不存在的页面「${p}」` })
+    }
+  }
   if (!doc.investigators.length) issues.push({ level: 'warn', message: '还没有调查员，试玩时无法选择角色' })
   // 一个隐藏出口都没有：玩家一开局就能在出口列表里看到所有去处，主持人也会直接带他过去
   if (doc.locations.length >= 4 && isLoc(doc.meta.startLocation) && !doc.locations.some((l) => l.exits.some((x) => x.hidden)))
@@ -291,4 +362,52 @@ export function merge3(base: WorldDoc, ours: WorldDoc, theirs: WorldDoc, resolut
 export function entityLabel(doc: WorldDoc, kind: Kind, id: string): string {
   const e = findEntity(doc, kind, id)
   return e ? entityName(e) : id
+}
+
+// ---------- 提案的「基线」：提出时草稿里这些字段是什么样，接受时对不上就说明草稿已经变了 ----------
+
+/** 一组修改碰到的字段：patch / edit 记到字段，upsert / delete 记整个实体（'*'），meta 记到字段 */
+export function touchedKeys(changes: Change[]): string[] {
+  const out = new Set<string>()
+  for (const c of changes) {
+    if (c.op === 'meta') for (const f of Object.keys(c.fields)) out.add(`meta/meta/${f}`)
+    else if (c.op === 'patch') for (const f of Object.keys(c.fields)) out.add(`${c.kind}/${c.id}/${f}`)
+    else if (c.op === 'edit') out.add(`${c.kind}/${c.id}/${c.field}`)
+    else if (c.op === 'delete') out.add(`${c.kind}/${c.id}/*`)
+    else out.add(`${c.kind}/${String(c.entity.id)}/*`)
+  }
+  return [...out]
+}
+
+/** 某个字段（或整个实体）现在的值，序列化成字符串；不存在是 null */
+export function fieldValue(doc: WorldDoc, k: string): string | null {
+  const [kind, id, field] = k.split('/')
+  const rec = (kind === 'meta' ? doc.meta : findEntity(doc, kind as Kind, id)) as Record<string, unknown> | undefined
+  if (!rec) return null
+  const v = field === '*' ? rec : rec[field]
+  return v === undefined ? null : JSON.stringify(v)
+}
+
+export const baselineOf = (doc: WorldDoc, changes: Change[]): Record<string, string | null> => Object.fromEntries(touchedKeys(changes).map((k) => [k, fieldValue(doc, k)]))
+
+export interface Drift {
+  key: string
+  kind: Kind | 'meta'
+  id: string
+  field: string
+  name: string
+  /** 提案之后：被改了 / 被删了 / 被别人新建了 */
+  how: 'changed' | 'removed' | 'added'
+}
+/** 提案提出之后，草稿里它要改的字段被动过的地方（空 = 可以照原样应用） */
+export function driftSince(doc: WorldDoc, base: Record<string, string | null>): Drift[] {
+  const out: Drift[] = []
+  for (const [k, was] of Object.entries(base)) {
+    const now = fieldValue(doc, k)
+    if (now === was) continue
+    const [kind, id, field] = k.split('/') as [Kind | 'meta', string, string]
+    const name = kind === 'meta' ? '模组总览' : entityLabel(doc, kind, id)
+    out.push({ key: k, kind, id, field, name, how: was === null ? 'added' : now === null ? 'removed' : 'changed' })
+  }
+  return out
 }

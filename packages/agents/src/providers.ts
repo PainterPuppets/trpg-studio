@@ -51,6 +51,7 @@ const ENV: { id: string; type: ProviderType; name: string; env: string; models: 
 export function envProviders(): (ProviderConfig & { source: 'env' })[] {
   return ENV.filter((e) => process.env[e.env]).map((e) => ({ id: e.id, type: e.type, name: e.name, models: e.models, source: 'env' as const }))
 }
+export const envKeyOf = (p: ProviderConfig) => envKey(p)
 const envKey = (p: ProviderConfig) => {
   const e = ENV.find((x) => x.id === p.id)
   return e ? process.env[e.env] : undefined

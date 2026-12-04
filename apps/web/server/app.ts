@@ -1,14 +1,19 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
+import { envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
 import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
-import { checkSheet, type GameEvent, type GameState, initialState, playerView, Rejected, scriptIssues } from '@trpg/runtime'
-import { Change, ChangeError, diffDocs, INVESTIGATOR_TEMPLATES, isTemplateId, references, validate, type WorldDoc } from '@trpg/schema'
+import { checkSheet, type GameEvent, type GameState, gotoPage, initialState, noticesFor, performAction, playerView, Rejected, scriptIssues } from '@trpg/runtime'
+import { Change, ChangeError, diffDocs, driftSince, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
 import { NO_RULESET, RULESETS, STARTERS } from '@trpg/schema/seed'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
 import { Hono } from 'hono'
 import { z } from 'zod'
 
-import { type AttachmentInfo, Conflict, type Db, ImportError, NotFound, threadTitle } from './db'
+import { type AttachmentInfo, Conflict, type Db, driftLabel, ImportError, NotFound, threadTitle } from './db'
 import { attachmentSource, inlineAttachments } from './attach'
 import { ExtractError, extract, MAX_UPLOAD } from './extract'
 import { eventParts, legacyParts, type Part, type PlayMessage, replaceText, timelineParts } from './parts'
@@ -25,6 +30,10 @@ export interface AppOptions {
    * 没有配置模型时，KP 和 Agent 都是「未连接」，相关按钮置灰，接口返回 503。
    */
   kpModel?: ChatModel | ((doc: WorldDoc) => KpFactory)
+  /** 不自动建试题作品（老测试按作品列表的第一个取演示模组） */
+  noRoommate?: boolean
+  /** 测试注入的图像模型 */
+  imageModel?: ImageModel
   assistantModel?: ChatModel | ((doc: () => WorldDoc) => ChatModel)
   suggest?: (i: SuggestInput) => Promise<string[]>
 }
@@ -36,8 +45,8 @@ const modelFailure = (ref: string, e: unknown) => {
   const msg = e instanceof Error ? e.message : String(e)
   return `模型调用失败（${ref}）：${msg.slice(0, 300)}。可以在右上角的模型设置里换一个模型，或点「测试」检查 key 和地址。`
 }
-type Role = 'kp' | 'assistant'
-const ROLE_LABEL: Record<Role, string> = { kp: '主持人', assistant: 'Agent' }
+type Role = 'kp' | 'assistant' | 'image'
+const ROLE_LABEL: Record<Role, string> = { kp: '主持人', assistant: 'Agent', image: '图像' }
 
 export function createApp(opts: AppOptions) {
   const { db } = opts
@@ -69,16 +78,44 @@ export function createApp(opts: AppOptions) {
     const r = db.getSetting<Partial<Record<Role, string | null>>>('roles', {})
     // 旧数据库里可能存着已经去掉的 'mock'：当作没选
     const pick = (x: string | null | undefined) => (x === 'mock' ? null : x === undefined ? defaultRef() : x)
-    return { kp: pick(r.kp), assistant: pick(r.assistant) }
+    // 图像模型没有默认值：生图要花钱，作者自己选
+    return { kp: pick(r.kp), assistant: pick(r.assistant), image: r.image ?? null }
   }
-  const injected = (role: Role) => (role === 'kp' ? opts.kpModel : opts.assistantModel)
+  const injected = (role: Role) => (role === 'kp' ? opts.kpModel : role === 'assistant' ? opts.assistantModel : opts.imageModel)
   const injectedName = (role: Role) => {
     const m = injected(role)
     return m ? (typeof m === 'function' ? `test:脚本 ${ROLE_LABEL[role]}` : m.name) : null
   }
   /** 界面上显示的当前模型；null = 未连接 */
-  const shownRoles = (): Record<Role, string | null> => ({ kp: injectedName('kp') ?? roles().kp, assistant: injectedName('assistant') ?? roles().assistant })
-  const NO_MODEL: Record<Role, string> = { kp: '未连接模型：试玩需要一个主持人模型，请在右上角的模型设置里选择。', assistant: '未连接模型：Agent 需要一个模型，请在右上角的模型设置里选择。' }
+  const shownRoles = (): Record<Role, string | null> => ({ kp: injectedName('kp') ?? roles().kp, assistant: injectedName('assistant') ?? roles().assistant, image: injectedName('image') ?? roles().image })
+  const NO_MODEL: Record<Role, string> = {
+    kp: '未连接模型：试玩需要一个主持人模型，请在右上角的模型设置里选择。',
+    assistant: '未连接模型：Agent 需要一个模型，请在右上角的模型设置里选择。',
+    image: '未连接图像模型：生图需要一个图像模型，请在右上角的模型设置里选择。',
+  }
+  /** 图像模型：测试注入的，或设置里选的；没选是 null */
+  const imageModel = (): ImageModel | null => {
+    if (opts.imageModel) return opts.imageModel
+    const ref = roles().image
+    return ref ? imageModelFor(ref, allProviders(), envKeyOf) : null
+  }
+  /** 给 Agent 的生图工具：生成 → 存 blob → 返回 hash（没配图像模型时 Agent 没有这个工具） */
+  const imageTools = (): ImageTools | undefined => {
+    const m = imageModel()
+    if (!m) return undefined
+    return {
+      generate: async (prompt, aspect, signal) => {
+        const img = await m.generate(prompt, { aspect, signal }).catch((e: unknown) => {
+          throw new Error(`生图失败（${m.name}）：${e instanceof Error ? e.message.slice(0, 300) : String(e)}`)
+        })
+        return { hash: db.putBlob(img.data, img.mime), mime: img.mime, ...(imageSize(img.data) ?? {}) }
+      },
+      read: (hash) => {
+        const b = db.blob(hash)
+        return b ? { mediaType: b.mime, data: b.data } : null
+      },
+    }
+  }
   /** 当前角色用哪个模型（设置里选的）；没选就抛 NoModel */
   const resolve = (role: Role): { ref: string; model: ChatModel } => {
     const ref = roles()[role]
@@ -92,18 +129,19 @@ export function createApp(opts: AppOptions) {
 
   api.get('/meta', (c) => {
     const r = shownRoles()
-    return c.json({ roles: r, connected: { kp: !!r.kp, assistant: !!r.assistant } })
+    return c.json({ roles: r, connected: { kp: !!r.kp, assistant: !!r.assistant, image: !!r.image } })
   })
   api.get('/settings', (c) =>
     c.json({ roles: roles(), providers: allProviders().map(publicProvider), presets: PROVIDER_PRESETS, roleLabels: ROLE_LABEL }),
   )
   api.put('/settings/roles', async (c) => {
     // null = 取消选择（回到未连接）
-    const body = z.object({ kp: z.string().min(1).nullable().optional(), assistant: z.string().min(1).nullable().optional() }).parse(await c.req.json())
-    for (const ref of Object.values(body))
+    const body = z.object({ kp: z.string().min(1).nullable().optional(), assistant: z.string().min(1).nullable().optional(), image: z.string().min(1).nullable().optional() }).parse(await c.req.json())
+    for (const [role, ref] of Object.entries(body))
       if (ref)
         try {
-          chatModelFor(ref, allProviders())
+          if (role === 'image') imageModelFor(ref, allProviders(), envKeyOf)
+          else chatModelFor(ref, allProviders())
         } catch (e) {
           throw new Conflict(e instanceof Error ? e.message : String(e))
         }
@@ -143,7 +181,7 @@ export function createApp(opts: AppOptions) {
   api.get('/rulesets', (c) => c.json(RULESETS.map(({ id, label, blurb }) => ({ id, label, blurb }))))
   // 新建作品：从示例模组或空白作品开始。「用一句话让 AI 起草」= 空白作品 + 一个会话，前端把设想发给创作助手（走同一条提案 → 草稿 → 合并的路）
   api.post('/works', async (c) => {
-    const body = z.object({ starter: z.enum(['demo', 'blank']).default('demo'), title: z.string().trim().max(40).optional(), ruleset: z.string().optional() }).parse(await c.req.json().catch(() => ({})))
+    const body = z.object({ starter: z.enum(['demo', 'blank', 'roommate']).default('demo'), title: z.string().trim().max(40).optional(), ruleset: z.string().optional() }).parse(await c.req.json().catch(() => ({})))
     const st = STARTERS[body.starter]
     const title = body.title || undefined
     if (body.starter === 'blank') return c.json({ id: db.createWork(STARTERS.blank.doc(title, body.ruleset), '新建空白作品', STARTERS.blank.files(title, body.ruleset)) })
@@ -179,12 +217,34 @@ export function createApp(opts: AppOptions) {
     return c.json({ id, sid, attachments })
   })
   if (!db.listWorks().length) db.createWork(STARTERS.demo.doc(), `从${STARTERS.demo.label}创建`, STARTERS.demo.files())
+  // 试题作品：没有就建一份初始版（私信页、阿柚、开场、世界书）
+  if (!opts.noRoommate && !db.listWorks().some((w: { title: string }) => w.title === STARTERS.roommate.doc().meta.title)) db.createWork(STARTERS.roommate.doc(), '初始版：私信、阿柚、开场、世界书', STARTERS.roommate.files())
 
   // ---------- 导入导出：文件夹（JSON：路径 → 文本）或 zip ----------
   const readUpload = async (c: { req: { header(n: string): string | undefined; arrayBuffer(): Promise<ArrayBuffer>; json(): Promise<unknown> } }) => {
     const type = c.req.header('content-type') ?? ''
-    const raw = type.includes('zip') || type.includes('octet-stream') ? zipToTree(new Uint8Array(await c.req.arrayBuffer())) : z.object({ files: z.record(z.string(), z.string()) }).parse(await c.req.json()).files
-    return cleanTree(raw)
+    if (type.includes('zip') || type.includes('octet-stream')) {
+      const buf = new Uint8Array(await c.req.arrayBuffer())
+      const tree = cleanTree(zipToTree(buf))
+      ingestAssets(tree, zipBinaries(buf))
+      return tree
+    }
+    const body = z.object({ files: z.record(z.string(), z.string()), binaries: z.record(z.string(), z.string()).optional() }).parse(await c.req.json())
+    const tree = cleanTree(body.files)
+    ingestAssets(tree, Object.fromEntries(Object.entries(body.binaries ?? {}).map(([p, b64]) => [p, new Uint8Array(Buffer.from(b64, 'base64'))])))
+    return tree
+  }
+  /** 导入时：素材图片按内容存进 blobs；作品里记的 hash 必须有对应的图片 */
+  const ingestAssets = (tree: Record<string, string>, bins: Record<string, Uint8Array>) => {
+    const byName = new Map<string, string>()
+    for (const [p, data] of Object.entries(bins)) byName.set(p.split('/').pop()!, db.putBlob(data, mimeOf(p)))
+    const r = parseModule(tree)
+    const missing = (r.doc?.assets ?? []).filter((a) => !db.blob(a.hash))
+    for (const a of missing) {
+      const h = byName.get(a.file)
+      if (!h) throw new ImportError([{ level: 'error', path: r.sources[`assets/${a.id}`] ?? `assets/${a.id}.md`, message: `素材「${a.name}」的图片文件 ${a.file} 不在压缩包里` }])
+      if (h !== a.hash) throw new ImportError([{ level: 'error', path: r.sources[`assets/${a.id}`] ?? `assets/${a.id}.md`, message: `素材「${a.name}」的 hash 和图片 ${a.file} 对不上（图片被换过？把 hash 改成 ${h}）` }])
+    }
   }
   api.post('/works/import', async (c) => c.json(db.importWork(await readUpload(c), '导入文件夹')))
   api.post('/works/:id/import', async (c) => {
@@ -201,7 +261,12 @@ export function createApp(opts: AppOptions) {
     const w = db.work(c.req.param('id'))
     const v = c.req.query('version') ? Number(c.req.query('version')) : w.head
     const files = db.versionFiles(w.id, v)
-    const zip = zipSync(Object.fromEntries(Object.entries(files).map(([p, t]) => [p, strToU8(t)])))
+    const bins: Record<string, Uint8Array> = {}
+    for (const a of db.versionDoc(w.id, v).assets) {
+      const b = db.blob(a.hash)
+      if (b) bins[`assets/${a.file}`] = b.data
+    }
+    const zip = zipSync({ ...Object.fromEntries(Object.entries(files).map(([p, t]) => [p, strToU8(t)])), ...bins })
     const name = encodeURIComponent(`${w.title}-v${v}.zip`)
     return c.body(zip, 200, { 'content-type': 'application/zip', 'content-disposition': `attachment; filename*=UTF-8''${name}` })
   })
@@ -245,7 +310,8 @@ export function createApp(opts: AppOptions) {
       issues: issuesOf(doc),
       draftDiff: diffDocs(db.versionDoc(s.work_id, s.base_version), doc),
       messages: db.messages(sid, thread),
-      changesets: db.changesets(sid),
+      // 待审的提案附上「提出之后草稿被动过的地方」：界面提前标出「已过期」
+      changesets: db.changesets(sid).map((cs) => (cs.status === 'pending' && cs.base ? { ...cs, drift: driftSince(doc, cs.base).map((d) => ({ ...d, label: driftLabel(d) })) } : cs)),
       thread: thread ? db.thread(thread) : null,
     }
   }
@@ -262,6 +328,37 @@ export function createApp(opts: AppOptions) {
     const body = z.object({ changes: z.array(Change).min(1) }).parse(await c.req.json())
     db.editDraft(c.req.param('sid'), body.changes)
     return c.json(sessionPayload(c.req.param('sid'), threadQ(c)))
+  })
+  // ---------- 素材：作者在编辑器里上传或生成的图片，直接进草稿（和手改一样） ----------
+  const assetEntity = (doc: WorldDoc, want: { id?: string; name: string; hash: string; mime: string; width?: number; height?: number; prompt?: string; alt?: string }) => {
+    const old = want.id ? doc.assets.find((a) => a.id === want.id) : undefined
+    let id = want.id ?? 'asset'
+    if (!old) for (let n = 1; JSON.stringify(doc).includes(`"${id}"`); n++) id = `${want.id ?? 'asset'}-${n}`
+    const ext = want.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'
+    return { ...(old ?? {}), id, name: want.name, file: `${id}.${ext}`, mime: want.mime, hash: want.hash, width: want.width, height: want.height, prompt: want.prompt ?? old?.prompt, alt: want.alt ?? old?.alt }
+  }
+  api.post('/sessions/:sid/assets/upload', async (c) => {
+    const sid = c.req.param('sid')
+    const form = await c.req.parseBody()
+    const file = form.file
+    if (!(file instanceof File)) throw new Conflict('没有收到文件')
+    if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw new Conflict('只能上传 PNG、JPEG、WebP、GIF 图片')
+    if (file.size > MAX_UPLOAD) throw new Conflict('图片太大，上限 20 MB')
+    const data = new Uint8Array(await file.arrayBuffer())
+    const doc = db.sessionDoc(db.session(sid))
+    const entity = assetEntity(doc, { id: typeof form.id === 'string' && form.id ? form.id : undefined, name: typeof form.name === 'string' && form.name ? form.name : file.name.replace(/\.[a-z]+$/i, ''), hash: db.putBlob(data, file.type), mime: file.type, ...(imageSize(data) ?? {}) })
+    db.editDraft(sid, [{ op: 'upsert', kind: 'assets', entity }])
+    return c.json({ id: entity.id, ...sessionPayload(sid, threadQ(c)) })
+  })
+  api.post('/sessions/:sid/assets/generate', async (c) => {
+    const sid = c.req.param('sid')
+    const body = z.object({ id: z.string().optional(), name: z.string().min(1), prompt: z.string().min(4), aspect: z.enum(['9:16', '16:9', '1:1', '3:4', '4:3']).default('9:16'), alt: z.string().optional() }).parse(await c.req.json())
+    const tools = imageTools()
+    if (!tools) throw new NoModel(NO_MODEL.image)
+    const img = await tools.generate(body.prompt, body.aspect, c.req.raw.signal)
+    const entity = assetEntity(db.sessionDoc(db.session(sid)), { ...body, ...img })
+    db.editDraft(sid, [{ op: 'upsert', kind: 'assets', entity }])
+    return c.json({ id: entity.id, ...sessionPayload(sid, threadQ(c)) })
   })
   // ---------- 附件：图片、PDF 留原件，文字类提取成纯文本 ----------
   api.post('/sessions/:sid/attachments', async (c) => {
@@ -410,8 +507,12 @@ export function createApp(opts: AppOptions) {
         on: handlers,
         signal: sig,
         // 自动模式：提出即接受，写进草稿（仍要作者点「保存」才进正式版本）；接受不了就留着等审阅
+        onReject: (p) => {
+          proposed.push(db.addChangeset(sid, p.summary, p.changes, [], { error: p.error }))
+        },
+        images: imageTools(),
         onPropose: (p: Proposal) => {
-          const id = db.addChangeset(sid, p.summary, p.changes, p.diff)
+          const id = db.addChangeset(sid, p.summary, p.changes, p.diff, { base: p.base })
           proposed.push(id)
           if (!body.auto) return id
           try {
@@ -577,6 +678,7 @@ export function createApp(opts: AppOptions) {
     const sv = db.save(saveId)
     const state = sv.state as GameState
     return {
+      ...(sv.doc.pages.length ? { stage: stageOf(sv.doc, state) } : {}),
       save: { id: sv.id, label: sv.label, version: sv.version, session_id: sv.session_id, work_id: sv.work_id },
       view: playerView(sv.doc, state),
       running: running.has(saveId),
@@ -588,7 +690,29 @@ export function createApp(opts: AppOptions) {
         edited: t.edited,
         canRewind: !!t.state,
         parts: (t.parts as Part[] | null) ?? legacyParts(sv.doc, t.narration, t.events as GameEvent[], state),
+        page: (t.context as { page?: string } | null)?.page ?? null,
       })),
+    }
+  }
+  /**
+   * 页面模式：存档里那份作品快照的页面（HTML 原样给，素材换成地址由前端替换），
+   * 和页面能读到的状态（studio.state）：玩家看得到的变量、背包、做过的动作、时间线提示。
+   */
+  const stageOf = (doc: WorldDoc, s: GameState) => {
+    const visibleVars = Object.fromEntries(Object.entries(s.vars).filter(([k]) => doc.vars.find((v) => v.id === k)?.visibility !== 'kp'))
+    const p1 = s.players[0]
+    const charVars = Object.fromEntries(Object.entries(p1?.vars ?? {}).filter(([k]) => doc.vars.find((v) => v.id === k)?.visibility === 'player'))
+    return {
+      page: s.page ?? doc.pages[0].id,
+      pages: doc.pages.map((p) => ({ id: p.id, name: p.name, kind: p.kind, npc: p.npc, npcName: doc.npcs.find((n) => n.id === p.npc)?.name ?? null, html: p.html, notices: noticesFor(doc, s, p.id).map((e) => ({ seq: e.seq, turn: e.turn, text: e.text })) })),
+      assets: Object.fromEntries(doc.assets.map((a) => [a.id, `/api/blobs/${a.hash}`])),
+      state: {
+        vars: { ...charVars, ...visibleVars },
+        items: doc.items.filter((it) => s.items[it.id]?.kind === 'player').map((it) => it.id),
+        done: s.done ?? [],
+        turn: s.turn,
+      },
+      actions: doc.actions.map((a) => ({ id: a.id, name: a.name })),
     }
   }
   const resolveKpForSuggest = () => {
@@ -782,6 +906,49 @@ export function createApp(opts: AppOptions) {
     })
     return createUIMessageStreamResponse({ stream })
   })
+  /** 场景动作：引擎执行，不经过模型。拒绝时返回 ok=false 和原因（状态不变），页面自己决定怎么提示 */
+  api.post('/play/:sid/act', async (c) => {
+    const saveId = c.req.param('sid')
+    const body = z.object({ action: z.string().min(1).max(64), element: z.string().max(64).optional(), page: z.string().max(64).optional() }).parse(await c.req.json())
+    if (running.has(saveId)) throw new Conflict('主持人正在回复，稍后再操作')
+    const sv = db.save(saveId)
+    const state = sv.state as GameState
+    const page = body.page ?? state.page ?? null
+    try {
+      const r = performAction(sv.doc, state, body.action, page ?? undefined)
+      db.setState(saveId, r.state)
+      db.logAction(saveId, { afterTurn: state.turn, page, element: body.element ?? null, action: body.action, ok: true, detail: { changes: r.changes, events: r.events.map((e) => e.text) } })
+      return c.json({ ok: true, events: r.events.map((e) => e.text), ...playPayload(saveId) })
+    } catch (e) {
+      if (!(e instanceof Rejected)) throw e
+      db.logAction(saveId, { afterTurn: state.turn, page, element: body.element ?? null, action: body.action, ok: false, detail: { reason: e.message } })
+      return c.json({ ok: false, reason: e.message, ...playPayload(saveId) })
+    }
+  })
+  api.post('/play/:sid/goto', async (c) => {
+    const saveId = c.req.param('sid')
+    const body = z.object({ page: z.string().min(1).max(64) }).parse(await c.req.json())
+    const sv = db.save(saveId)
+    try {
+      db.setState(saveId, gotoPage(sv.doc, sv.state as GameState, body.page))
+    } catch (e) {
+      if (e instanceof Rejected) throw new Conflict(e.message)
+      throw e
+    }
+    return c.json(playPayload(saveId))
+  })
+  /** 页面沙箱里 import map 指向的库（preact、htm），从依赖里原样读出 */
+  api.get('/vendor/:name', (c) => {
+    const file = VENDOR[c.req.param('name')]
+    if (!file) throw new NotFound('没有这个库')
+    return new Response(readFileSync(file), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=86400', 'access-control-allow-origin': '*' } })
+  })
+  /** 素材本体：内容寻址，永不变 */
+  api.get('/blobs/:hash', (c) => {
+    const b = db.blob(c.req.param('hash'))
+    if (!b) throw new NotFound('素材不存在')
+    return new Response(b.data as Uint8Array<ArrayBuffer>, { headers: { 'content-type': b.mime, 'cache-control': 'public, max-age=31536000, immutable' } })
+  })
   api.post('/play/:sid/stop', (c) => {
     running.get(c.req.param('sid'))?.abort()
     return c.json({ ok: true })
@@ -839,6 +1006,7 @@ export function createApp(opts: AppOptions) {
       facts: state.facts,
       npcs: sv.doc.npcs.map((n) => ({ id: n.id, name: n.name, ...state.npcs[n.id], locationName: sv.doc.locations.find((l) => l.id === state.npcs[n.id]?.location)?.name ?? null })),
       turns: db.turns(sv.id).map((t) => ({ idx: t.idx, events: t.events, calls: t.calls, context: t.context })),
+      actions: db.actionLog(sv.id),
     })
   })
 
@@ -846,8 +1014,21 @@ export function createApp(opts: AppOptions) {
   return app
 }
 
+const requireWeb = createRequire(path.resolve(import.meta.dirname, '../package.json'))
+const VENDOR: Record<string, string> = {
+  'preact.mjs': requireWeb.resolve('preact').replace(/preact\.js$/, 'preact.mjs'),
+  'preact-hooks.mjs': path.join(path.dirname(requireWeb.resolve('preact')), '../hooks/dist/hooks.mjs'),
+  'htm.mjs': path.join(path.dirname(requireWeb.resolve('htm')), 'htm.mjs'),
+}
+
 // ---------- 导入的文件夹：只收文本文件，路径必须在模组内 ----------
-const TEXT_FILE = /\.(md|json|txt|ya?ml|js)$/i
+const TEXT_FILE = /\.(md|json|txt|ya?ml|js|html)$/i
+const IMAGE_FILE = /\.(png|jpe?g|webp|gif)$/i
+export const mimeOf = (p: string) => ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' })[p.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream'
+/** 压缩包里的素材图片（assets/ 下） */
+function zipBinaries(buf: Uint8Array): Record<string, Uint8Array> {
+  return unzipSync(buf, { filter: (f) => IMAGE_FILE.test(f.name) && !f.name.includes('__MACOSX') && f.originalSize < MAX_BYTES })
+}
 const MAX_FILES = 2000
 const MAX_BYTES = 8 * 1024 * 1024
 

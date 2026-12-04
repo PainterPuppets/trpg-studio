@@ -62,7 +62,7 @@ async function run(k: number) {
   raw.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('roles', ?)").run(JSON.stringify({ ...roles, kp: opt.model }))
   raw.close()
 
-  const app = createApp({ db: openDb(file) })
+  const app = createApp({ noRoommate: true, db: openDb(file) })
   const call = async (p: string, body: unknown) => {
     const r = await app.request(`/api${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
     const text = await r.text()

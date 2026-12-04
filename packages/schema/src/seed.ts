@@ -18,6 +18,11 @@ function load(dir: string): { doc: WorldDoc; files: FileTree } {
 }
 
 const demo = load(DEMO_DIR)
+/** 试题作品《我的合租室友是主播》的初始版（v1）：私信页、阿柚、开场、世界书 */
+export const ROOMMATE_DIR = path.resolve(import.meta.dirname, '../seed/roommate')
+const roommate = load(ROOMMATE_DIR)
+export const ROOMMATE_SEED: WorldDoc = roommate.doc
+export const roommateFiles = (): FileTree => ({ ...roommate.files })
 /** 演示模组「渡口夜灯」 */
 export const DEMO_SEED: WorldDoc = demo.doc
 export const demoFiles = (): FileTree => ({ ...demo.files })
@@ -44,6 +49,9 @@ function bare(title: string, investigator: boolean): WorldDoc {
     investigators: investigator ? [{ ...INVESTIGATOR_TEMPLATES[0].make(), id: 'investigator' }] : [{ id: 'investigator', name: '主角', occupation: '', public: '', values: {}, items: [] }],
     vars: [],
     scripts: [],
+    pages: [],
+    actions: [],
+    assets: [],
   }
 }
 /** 规则包的文件原样复制（保留作者能读的排版和注释），其余由序列化生成 */
@@ -55,6 +63,7 @@ export const blankFiles = (title?: string, ruleset?: string): FileTree => {
 
 export const STARTERS = {
   demo: { label: '示例模组「渡口夜灯」', doc: () => DEMO_SEED, files: demoFiles },
+  roommate: { label: '示例作品《我的合租室友是主播》', doc: () => ROOMMATE_SEED, files: roommateFiles },
   blank: { label: '空白作品', doc: blankDoc, files: blankFiles },
 } as const
 export type StarterId = keyof typeof STARTERS
