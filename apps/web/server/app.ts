@@ -1,7 +1,7 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
 import { envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
 import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
-import { checkSheet, type GameEvent, type GameState, gotoPage, initialState, noticesFor, performAction, playerView, Rejected, scriptIssues } from '@trpg/runtime'
+import { advanceClock, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, migrateState, noticesFor, performAction, playerView, Rejected, runTriggers, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, KIND_LABEL, staleFor, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
 import { NO_RULESET, roommateHistory, RULESETS, STARTERS } from '@trpg/schema/seed'
 import { readFileSync } from 'node:fs'
@@ -687,8 +687,100 @@ export function createApp(opts: AppOptions) {
   // ---------- 试玩 ----------
   /** 每个存档同一时间只跑一个回合；停止接口用它中断 */
   const running = new Map<string, AbortController>()
+  // ---------- 触发器和主动消息 ----------
+  /** 正在发主动消息的存档（发送中的那条在哪个对话页上：对方正在输入） */
+  const pumping = new Map<string, Promise<void>>()
+  const typing = new Map<string, string>()
+  const pumpAborts = new Map<string, AbortController>()
+  const pumpErrors = new Map<string, string>()
+  /** 回放时：这回合是对方主动发来的 */
+  const proactiveOf = (doc: WorldDoc, t: { context: unknown }): { proactive?: string } => {
+    const c = t.context as { proactive?: unknown; page?: string } | null
+    if (!c?.proactive) return {}
+    const npc = doc.pages.find((p) => p.id === c.page)?.npc
+    return { proactive: `${doc.npcs.find((n) => n.id === npc)?.name ?? '对方'}主动发来消息` }
+  }
+  /**
+   * 检查触发器，然后把发件箱里的主动消息逐条发出：固定文字直接发；提示交给主持模型写（只在那个对话里，不给工具）。
+   * 每发一条都重新读存档状态、只改自己那几样（回合数、发件箱、已交代、已读），玩家这期间点动作、换页面不会被覆盖。
+   * 玩家的回合进行中不发（回合结束后会再叫一次）。没连接主持人模型时消息留在发件箱里
+   */
+  const pump = (saveId: string): Promise<void> => {
+    const cur = pumping.get(saveId)
+    if (cur) return cur
+    if (running.has(saveId)) return Promise.resolve()
+    const p = drain(saveId)
+      .catch((e: unknown) => {
+        pumpErrors.set(saveId, e instanceof Error ? e.message : String(e))
+      })
+      .finally(() => {
+        pumping.delete(saveId)
+        typing.delete(saveId)
+        pumpAborts.delete(saveId)
+      })
+    pumping.set(saveId, p)
+    return p
+  }
+  const drain = async (saveId: string) => {
+    const ac = new AbortController()
+    pumpAborts.set(saveId, ac)
+    // 一次最多发这么多条（触发器互相连锁时兜底）
+    for (let n = 0; n < 8; n++) {
+      const sv = db.save(saveId)
+      const doc = sv.doc
+      if (!doc.triggers.length && !(sv.state as GameState).outbox?.length) return
+      const s = migrateState(doc, sv.state)
+      const fired = runTriggers(doc, s)
+      if (fired.length) {
+        db.setState(saveId, s)
+        for (const f of fired) db.logAction(saveId, { afterTurn: s.turn, page: s.page ?? null, element: null, action: f.id, ok: true, detail: { trigger: true, name: f.name, reason: f.reason, changes: f.changes, events: f.events.map((e) => e.text) } })
+      }
+      const item = s.outbox?.[0]
+      if (!item) {
+        pumpErrors.delete(saveId)
+        return
+      }
+      let narration = item.text.trim()
+      let context: Record<string, unknown> = { page: item.page }
+      let told: number[] = []
+      if (!narration) {
+        let kp: ReturnType<typeof kpModel>
+        try {
+          kp = kpModel(doc)
+        } catch (e) {
+          if (e instanceof NoModel) {
+            pumpErrors.set(saveId, '没有连接主持人模型：主动消息在排队，连接后会发出')
+            return
+          }
+          throw e
+        }
+        typing.set(saveId, item.page)
+        const history = db
+          .turns(saveId)
+          .filter((t) => turnPage(doc, t) === item.page)
+          .map((t): TurnRecord => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(doc, t) }))
+        const r = await runKpTurn({ doc, state: s, player: null, input: '', history, model: kp.model, page: item.page, proactive: item.prompt, signal: ac.signal }).catch((e: unknown) => {
+          if (ac.signal.aborted) throw e
+          throw new ModelError(modelFailure(kp.ref, e))
+        })
+        narration = r.narration
+        context = { ...r.context, model: kp.ref }
+        told = (r.context.events ?? []).map((e) => e.seq)
+      }
+      // 提交：重新读状态，只改这条消息相关的
+      const fresh = migrateState(doc, db.save(saveId).state)
+      fresh.turn += 1
+      fresh.outbox = (fresh.outbox ?? []).filter((o) => o.seq !== item.seq)
+      for (const e of fresh.timeline ?? []) if (told.includes(e.seq)) hasThreads(doc) ? (e.seenOn ??= []).includes(item.page) || e.seenOn.push(item.page) : (e.seen = true)
+      if (fresh.page === item.page) fresh.read = { ...fresh.read, [item.page]: fresh.turn }
+      db.appendTurn(saveId, { player: null, input: '', narration, events: [], calls: [], context: { ...context, page: item.page, proactive: { from: item.from, prompt: item.prompt, fixed: !!item.text.trim() } }, parts: [{ type: 'text', text: narration }] }, fresh)
+      typing.delete(saveId)
+      pumpErrors.delete(saveId)
+    }
+  }
   const acquire = (saveId: string) => {
     if (running.has(saveId)) throw new Conflict('上一回合还在进行中')
+    if (typing.has(saveId)) throw new Conflict('对方正在输入，等这条消息发完')
     const ac = new AbortController()
     running.set(saveId, ac)
     return { ac, release: () => running.get(saveId) === ac && running.delete(saveId) }
@@ -698,12 +790,14 @@ export function createApp(opts: AppOptions) {
   const playPayload = (saveId: string) => {
     const sv = db.save(saveId)
     const state = sv.state as GameState
+    const turns = db.turns(saveId)
     return {
-      ...(sv.doc.pages.length ? { stage: stageOf(sv.doc, state) } : {}),
+      ...(sv.doc.pages.length ? { stage: stageOf(saveId, sv.doc, state, turns) } : {}),
       save: { id: sv.id, label: sv.label, version: sv.version, session_id: sv.session_id, work_id: sv.work_id },
       view: playerView(sv.doc, state),
-      running: running.has(saveId),
-      turns: db.turns(saveId).map((t) => ({
+      // 对方正在输入（主动消息正在生成）也算：前端据此禁用发送、轮询直到发完
+      running: running.has(saveId) || typing.has(saveId),
+      turns: turns.map((t) => ({
         idx: t.idx,
         player: t.player,
         input: t.input,
@@ -719,7 +813,17 @@ export function createApp(opts: AppOptions) {
    * 页面模式：存档里那份作品快照的页面（HTML 原样给，素材换成地址由前端替换），
    * 和页面能读到的状态（studio.state）：玩家看得到的变量、背包、做过的动作、时间线提示。
    */
-  const stageOf = (doc: WorldDoc, s: GameState) => {
+  const stageOf = (saveId: string, doc: WorldDoc, s: GameState, turns: ReturnType<typeof db.turns>) => {
+    // 每个对话页一条消息线：最后一条、未读数（玩家看到之后对方新发来的）、对方是不是正在输入
+    const threads = doc.pages
+      .filter((p) => p.kind === 'chat')
+      .map((p) => {
+        const mine = turns.filter((t) => turnPage(doc, t) === p.id)
+        const last = mine.at(-1)
+        const lastLine = last ? (last.narration.split(/\n{2,}/).map((x) => x.trim()).filter(Boolean).at(-1) ?? '') : ''
+        const read = s.page === p.id ? Infinity : (s.read?.[p.id] ?? 0)
+        return { page: p.id, name: p.name, npc: p.npc, npcName: doc.npcs.find((n) => n.id === p.npc)?.name ?? null, last: lastLine, unread: mine.filter((t) => t.idx > read).length, typing: typing.get(saveId) === p.id }
+      })
     const visibleVars = Object.fromEntries(Object.entries(s.vars).filter(([k]) => doc.vars.find((v) => v.id === k)?.visibility !== 'kp'))
     const p1 = s.players[0]
     const charVars = Object.fromEntries(Object.entries(p1?.vars ?? {}).filter(([k]) => doc.vars.find((v) => v.id === k)?.visibility === 'player'))
@@ -732,8 +836,14 @@ export function createApp(opts: AppOptions) {
         items: doc.items.filter((it) => s.items[it.id]?.kind === 'player').map((it) => it.id),
         done: s.done ?? [],
         turn: s.turn,
+        threads,
       },
       actions: doc.actions.map((a) => ({ id: a.id, name: a.name })),
+      /** 对方正在输入的对话页 */
+      typing: typing.get(saveId) ?? null,
+      /** 主动消息发不出去时的原因（例如没连接主持人模型），排队的消息还在 */
+      pumpError: pumpErrors.get(saveId) ?? null,
+      ended: s.ended,
     }
   }
   const resolveKpForSuggest = () => {
@@ -777,11 +887,15 @@ export function createApp(opts: AppOptions) {
       player = last.player ?? player
     } else if (!input) throw new Conflict('行动不能为空')
     if (base.ended) throw new Conflict('这局已经结束了')
+    if (req.regenerate && (last?.context as { proactive?: unknown } | null)?.proactive) throw new Conflict('这是对方主动发来的消息，不能重新生成')
     const kp = kpModel(sv.doc)
     const model = kp.model
-    const rec = (t: (typeof history)[number]): TurnRecord => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'] })
+    const rec = (t: (typeof history)[number]): TurnRecord => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(sv.doc, t) })
+    // 多个对话页：主持人只回放这个对话里的回合（房东不知道你和阿柚聊了什么）；前情提要是整局的，这时不用
+    const thread = sv.doc.pages.length && hasThreads(sv.doc) ? (base.page ?? null) : null
+    if (thread) history = history.filter((t) => turnPage(sv.doc, t) === thread)
     // 前情提要：回退到它总结的回合之前，它就作废了
-    let recap = db.recap(saveId)
+    let recap = thread ? null : db.recap(saveId)
     const lastIdx = history.at(-1)?.idx ?? -1
     if (recap && recap.upto > lastIdx) {
       db.setRecap(saveId, null)
@@ -789,7 +903,7 @@ export function createApp(opts: AppOptions) {
     }
     let after = history.filter((t) => t.idx > (recap?.upto ?? -1))
     // 回合多了：更早的回合压成前情提要，最近几回合保留原文。压缩失败就照常回放，不挡住这一回合
-    if (kpNeedsCompact(sv.doc, after.map(rec), typeof model === 'function' ? { name: kp.ref } : model)) {
+    if (!thread && kpNeedsCompact(sv.doc, after.map(rec), typeof model === 'function' ? { name: kp.ref } : model)) {
       const old = after.slice(0, -KP_KEEP_TURNS)
       on.status?.('整理前情提要')
       const summarizer = typeof model === 'function' ? model(() => base, player) : model
@@ -819,6 +933,11 @@ export function createApp(opts: AppOptions) {
       throw new ModelError(modelFailure(kp.ref, e))
     })
     signal.throwIfAborted()
+    // 对话页：每条消息过去几分钟；玩家看过了这条回复；回合进行时玩家可能换了页面，以现在的为准
+    const pg = r.state.page ? sv.doc.pages.find((p) => p.id === r.state.page) : undefined
+    if (pg?.kind === 'chat' && pg.minutes) advanceClock(r.state, { minutes: pg.minutes })
+    if (pg?.kind === 'chat') r.state.read = { ...r.state.read, [pg.id]: r.state.turn }
+    if (sv.doc.pages.length) r.state.page = (db.save(saveId).state as GameState).page ?? r.state.page
     const t = { player, input, narration: r.narration, events: r.events, calls: r.calls, context: { ...r.context, model: kp.ref, recap: recap ?? undefined }, parts: timelineParts(sv.doc, r.timeline, r.state) }
     return req.regenerate ? db.replaceLastTurn(saveId, last!.idx, t, r.state) : db.appendTurn(saveId, t, r.state)
   }
@@ -858,9 +977,15 @@ export function createApp(opts: AppOptions) {
     const state = initialState(doc, body.investigators, body.seed ?? crypto.randomUUID())
     const id = db.createSave(workId, label, version, body.session ?? null, doc, state)
     db.appendTurn(id, { player: null, input: '', narration: doc.meta.opening, events: [], calls: [], context: null, parts: [{ type: 'text', text: doc.meta.opening }] }, state)
+    void pump(id)
     return c.json({ id })
   })
-  api.get('/play/:sid', (c) => c.json(playPayload(c.req.param('sid'))))
+  api.get('/play/:sid', (c) => {
+    const saveId = c.req.param('sid')
+    // 还有没发出去的主动消息（服务重启过、刚连上模型）：接着发
+    if (!pumping.has(saveId) && !running.has(saveId) && (db.save(saveId).state as GameState).outbox?.length) void pump(saveId)
+    return c.json(playPayload(saveId))
+  })
 
   /** 不流式的一回合（脚本和测试用）；界面用下面的 /chat */
   api.post('/play/:sid/turn', async (c) => {
@@ -872,6 +997,8 @@ export function createApp(opts: AppOptions) {
     } finally {
       release()
     }
+    // 不流式的接口等主动消息也发完（脚本和测试要确定的结果）
+    await pump(saveId)
     return c.json(playPayload(saveId))
   })
 
@@ -922,6 +1049,7 @@ export function createApp(opts: AppOptions) {
           else writer.write({ type: 'error', errorText: e instanceof Error ? e.message : String(e) })
         } finally {
           release()
+          void pump(saveId)
         }
       },
     })
@@ -939,6 +1067,7 @@ export function createApp(opts: AppOptions) {
       const r = performAction(sv.doc, state, body.action, page ?? undefined)
       db.setState(saveId, r.state)
       db.logAction(saveId, { afterTurn: state.turn, page, element: body.element ?? null, action: body.action, ok: true, detail: { changes: r.changes, events: r.events.map((e) => e.text) } })
+      void pump(saveId)
       return c.json({ ok: true, events: r.events.map((e) => e.text), ...playPayload(saveId) })
     } catch (e) {
       if (!(e instanceof Rejected)) throw e
@@ -951,11 +1080,15 @@ export function createApp(opts: AppOptions) {
     const body = z.object({ page: z.string().min(1).max(64) }).parse(await c.req.json())
     const sv = db.save(saveId)
     try {
-      db.setState(saveId, gotoPage(sv.doc, sv.state as GameState, body.page))
+      const s = gotoPage(sv.doc, sv.state as GameState, body.page)
+      // 打开对话页 = 看过了这个对话里的消息
+      if (sv.doc.pages.find((p) => p.id === body.page)?.kind === 'chat') s.read = { ...s.read, [body.page]: s.turn }
+      db.setState(saveId, s)
     } catch (e) {
       if (e instanceof Rejected) throw new Conflict(e.message)
       throw e
     }
+    void pump(saveId)
     return c.json(playPayload(saveId))
   })
   /** 页面沙箱里 import map 指向的库（preact、htm），从依赖里原样读出 */
@@ -972,6 +1105,7 @@ export function createApp(opts: AppOptions) {
   })
   api.post('/play/:sid/stop', (c) => {
     running.get(c.req.param('sid'))?.abort()
+    pumpAborts.get(c.req.param('sid'))?.abort()
     return c.json({ ok: true })
   })
   /** 改 KP 的叙述：只改文字分片，检定卡和事件不动 */
@@ -989,7 +1123,7 @@ export function createApp(opts: AppOptions) {
   api.post('/play/:sid/rewind', async (c) => {
     const saveId = c.req.param('sid')
     const body = z.object({ idx: z.number().int().min(0) }).parse(await c.req.json())
-    if (running.has(saveId)) throw new Conflict('这一局正在生成，稍后再回退')
+    if (running.has(saveId) || pumping.has(saveId)) throw new Conflict('这一局正在生成，稍后再回退')
     db.rewind(saveId, body.idx)
     return c.json(playPayload(saveId))
   })
@@ -1028,6 +1162,9 @@ export function createApp(opts: AppOptions) {
       npcs: sv.doc.npcs.map((n) => ({ id: n.id, name: n.name, ...state.npcs[n.id], locationName: sv.doc.locations.find((l) => l.id === state.npcs[n.id]?.location)?.name ?? null })),
       turns: db.turns(sv.id).map((t) => ({ idx: t.idx, events: t.events, calls: t.calls, context: t.context })),
       actions: db.actionLog(sv.id),
+      // 触发器：每个现在是什么情况（触发过、为什么还没触发）；排队中的主动消息
+      triggers: sv.doc.triggers.map((t) => ({ id: t.id, name: t.name, at: t.at, fired: (state.fired ?? []).includes(t.id), ...triggerDue(sv.doc, migrateState(sv.doc, state), t) })),
+      outbox: state.outbox ?? [],
     })
   })
 

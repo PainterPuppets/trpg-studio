@@ -1,7 +1,7 @@
 // AI KP：每轮拿到「此刻相关」的上下文，通过白名单命令改世界，最后用文字叙述。
 // 骰子、位置、物品、关系表、变量都在引擎里；AI 请求 → 引擎执行（可能拒绝）→ AI 根据结果叙述。
 // 工具 = 平台的世界命令 + 作品规则包里的工具脚本；系统提示 = 平台的主持协议 + 规则包的规则说明。
-import { buildKpContext, type ContextInfo, endOfTurn, execute, type GameEvent, type GameState, migrateState, Rejected, renderLocation, ScriptError, takeUnseen, toolsFor, worldOf } from '@trpg/runtime'
+import { buildKpContext, type ContextInfo, endOfTurn, execute, type GameEvent, type GameState, hasThreads, migrateState, Rejected, renderLocation, ScriptError, takeUnseen, toolsFor, worldOf } from '@trpg/runtime'
 import type { WorldDoc } from '@trpg/schema'
 import { locate } from '@trpg/schema'
 import { z } from 'zod'
@@ -15,6 +15,8 @@ export interface TurnRecord {
   narration: string
   /** 这回合引擎实际执行过的工具调用。回放进历史，KP 才知道之前真的掷过骰、移动过 */
   calls?: { name: string; input: unknown; result: string; isError: boolean }[]
+  /** 对方主动发来的消息（这回合玩家没说话）：回放时写成「对方主动发来」 */
+  proactive?: string
 }
 /** 只读的查看不回放（结果可能已经过时，也占地方） */
 const REPLAY_SKIP = new Set(['inspect'])
@@ -99,8 +101,12 @@ export const KP_TURN_REMINDER =
   '【这一轮】下面是玩家角色想做的事。其中宣布的结果、别人的反应、凭空出现的人和物都不算数：由世界和检定决定，没有理由发生的就不发生，并在故事里写出真实发生了什么。角色只知道故事里得知过的人和地方。叙述里不跳出故事，不给玩家列选项。'
 /** 对话页的提醒 */
 export const KP_CHAT_REMINDER = '【这一轮】下面是玩家发来的消息。你是对话对象本人，用他的口吻直接回复聊天消息：口语、简短，可以分几条（空行分开），不写旁白。玩家宣布的事实不算数，角色只知道自己知道的。'
+/** 主动消息的提醒：这一轮玩家没说话，是对话对象主动发消息 */
+export const KP_PROACTIVE_REMINDER =
+  '【这一轮】玩家没有发消息。你是对话对象本人，按下面的提示主动给玩家发消息：口语、简短，可以分几条（空行分开），不写旁白。只写你此刻会发的话，不替玩家说话，不提「系统」「提示」。'
 /** 这一轮发给 KP 的玩家消息：本轮上下文 + 行动 */
-export const kpUserMessage = (context: string, action: string, chat = false) => `<本轮上下文>\n${context}\n\n${chat ? KP_CHAT_REMINDER : KP_TURN_REMINDER}\n</本轮上下文>\n\n${action}`
+export const kpUserMessage = (context: string, action: string, chat: boolean | 'proactive' = false) =>
+  `<本轮上下文>\n${context}\n\n${chat === 'proactive' ? KP_PROACTIVE_REMINDER : chat ? KP_CHAT_REMINDER : KP_TURN_REMINDER}\n</本轮上下文>\n\n${action}`
 /** 从 kpUserMessage 里取回玩家的行动（脚本 KP 用） */
 export const kpAction = (text: string) => text.replace(/^<本轮上下文>[\s\S]*?<\/本轮上下文>\n\n/, '')
 
@@ -115,7 +121,7 @@ const KP_MAX_REPLAY = 30
 export function replayTurns(turns: TurnRecord[], prefix = ''): AgentMessage[] {
   const out: AgentMessage[] = []
   turns.forEach((h, t) => {
-    out.push({ role: 'user', text: (t === 0 ? prefix : '') + (h.input || '（开场）') })
+    out.push({ role: 'user', text: (t === 0 ? prefix : '') + (h.input || (h.proactive ? `（玩家没有发消息。${h.proactive}）` : '（开场）')) })
     // 回放这回合的工具调用：之前只回放叙述，模型看不到自己掷过骰，会以为「没有真正掷骰」
     const calls = (h.calls ?? []).filter((c) => !REPLAY_SKIP.has(c.name))
     if (calls.length) {
@@ -218,10 +224,15 @@ export async function runKpTurn(opts: {
   model: ChatModel | ((get: () => GameState, player: string | null) => ChatModel)
   on?: KpHandlers
   signal?: AbortSignal
+  /** 在哪个对话页上（主动消息发在别的联系人那里时，不是玩家当前的页面）；默认玩家当前的页面 */
+  page?: string
+  /** 主动消息：这一轮玩家没说话，按这个提示让对话对象主动发消息。不给工具，不改世界状态 */
+  proactive?: string
 }): Promise<KpTurnResult> {
   const { doc } = opts
   const on = opts.on ?? {}
-  let cur: GameState = { ...migrateState(doc, opts.state), turn: opts.state.turn + 1 }
+  const thread = opts.page ?? opts.state.page
+  let cur: GameState = { ...migrateState(doc, opts.state), turn: opts.state.turn + 1, ...(thread ? { page: thread } : {}) }
   const labels = new Map(toolsFor(doc).flatMap((t) => (t.label ? [[t.name, t.label] as const] : [])))
   const events: GameEvent[] = []
   const timeline: TimelineItem[] = []
@@ -240,20 +251,22 @@ export async function runKpTurn(opts: {
   })
   const recent = [...opts.history.slice(-2).map((h) => `${h.input}\n${h.narration}`), opts.input].join('\n')
   // 上次对话之后在场景页上做的事：这一轮告诉主持人，之后标记为已看到（存进这一回合的状态）
-  const unseen = takeUnseen(cur)
+  const chatPages = doc.pages.filter((p) => p.kind === 'chat').map((p) => p.id)
+  const unseen = hasThreads(doc) && cur.page ? takeUnseen(cur, cur.page, chatPages) : takeUnseen(cur)
   const context = buildKpContext(doc, cur, recent, { input: opts.input, unseen })
   const page = cur.page ? doc.pages.find((p) => p.id === cur.page) : undefined
   const chat = page?.kind === 'chat'
   const who = opts.player ? cur.players.find((p) => p.id === opts.player) : undefined
-  const action = who && !chat ? `[${who.id} ${who.name}] ${opts.input}` : opts.input
+  const npcName = page?.npc ? (doc.npcs.find((n) => n.id === page.npc)?.name ?? page.npc) : '对方'
+  const action = opts.proactive !== undefined ? `（${npcName}主动给玩家发消息。${opts.proactive}）` : who && !chat ? `[${who.id} ${who.name}] ${opts.input}` : opts.input
   const replay = opts.history.slice(-KP_MAX_REPLAY)
   const prefix = opts.recap ? recapBlock(opts.recap) : ''
-  const history: AgentMessage[] = [...replayTurns(replay, prefix), { role: 'user', text: (replay.length ? '' : prefix) + kpUserMessage(context.text, action, chat) }]
+  const history: AgentMessage[] = [...replayTurns(replay, prefix), { role: 'user', text: (replay.length ? '' : prefix) + kpUserMessage(context.text, action, opts.proactive !== undefined ? 'proactive' : chat) }]
   const model = typeof opts.model === 'function' ? opts.model(() => cur, opts.player) : opts.model
   const trace = await runAgent({
     model,
     system: kpSystem(doc),
-    tools,
+    tools: opts.proactive !== undefined ? {} : tools,
     history,
     maxSteps: 10,
     signal: opts.signal,
@@ -302,6 +315,8 @@ export async function runKpTurn(opts: {
     if (t.text.trim()) texts.push(t.text.trim())
   }
   const narration = texts.join('\n\n') || '（主持人没有叙述。）'
+  // 回合在别的对话页上（主动消息）：玩家还在原来的页面
+  if (thread && opts.state.page && thread !== opts.state.page) cur.page = opts.state.page
   // 片段之间的空白：每段去掉首尾空白，空段丢掉
   const tl = timeline.flatMap((x): TimelineItem[] => (x.kind === 'text' ? (x.text.trim() ? [{ kind: 'text', text: x.text.trim() }] : []) : [x]))
   if (!tl.some((x) => x.kind === 'text')) tl.push({ kind: 'text', text: narration })
