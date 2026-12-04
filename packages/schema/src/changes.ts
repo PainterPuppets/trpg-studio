@@ -116,6 +116,13 @@ export function validate(doc: WorldDoc): Issue[] {
   for (const lo of doc.lore)
     if (!lo.always && !lo.keys.length) issues.push({ level: 'warn', ref: { kind: 'lore', id: lo.id }, message: `世界书「${lo.title}」既不常驻也没有触发词，永远不会被注入` })
   if (!doc.investigators.length) issues.push({ level: 'warn', message: '还没有调查员，试玩时无法选择角色' })
+  // 一个隐藏出口都没有：玩家一开局就能在出口列表里看到所有去处，主持人也会直接带他过去
+  if (doc.locations.length >= 4 && isLoc(doc.meta.startLocation) && !doc.locations.some((l) => l.exits.some((x) => x.hidden)))
+    issues.push({
+      level: 'warn',
+      ref: { kind: 'meta', id: 'meta' },
+      message: '所有出口都是公开的：玩家一开局就能看到并走到每个地点。要靠线索才能找到的地方（查到地址、跟踪到的据点），把通往它的出口设成隐藏',
+    })
   return issues
 }
 

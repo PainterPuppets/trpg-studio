@@ -17,7 +17,7 @@ const reason = z.string().describe('为什么要这样做（一句话，只显�
 
 export const COMMANDS = {
   move_player: {
-    description: '把玩家角色移动到相邻地点（必须是当前地点的出口）。剧情需要瞬移时（昏迷后醒在别处）设 force=true。',
+    description: '把玩家角色移动到相邻地点（必须是当前地点已经发现的出口）。force=true 只用于角色身不由己的情况（被打晕拖走、被押送）；不能用来带玩家去他想去、但还没找到的地方。',
     input: z.object({ player, to: z.string().describe('地点 id'), force: z.boolean().default(false), reason }),
   },
   reveal_exit: {
@@ -42,7 +42,7 @@ export const COMMANDS = {
     input: z.object({ item: z.string(), to: z.string(), reason }),
   },
   update_quest: {
-    description: '更新任务：激活、推进步骤（done = 已完成的步骤数）、完成或失败。',
+    description: '更新任务：激活、推进步骤（done = 已完成的步骤数）、完成或失败。只在玩家角色真的做到、查明时记，玩家自己宣布的不算。',
     input: z.object({ quest: z.string(), status: z.enum(['active', 'done', 'failed']).optional(), done: z.number().int().min(0).optional(), reason }),
   },
   relation: {
@@ -59,7 +59,7 @@ export const COMMANDS = {
   },
   improvise: {
     description:
-      '临场加一个剧本里没有的 NPC 或物品（路人、店员、随手递过来的撬棍、一张报纸），只在这一局里存在。加完以后用返回的 id，和剧本里的一样移动、给出、检定、记关系。先看本轮上下文里有没有现成的可以用；不要用它编造关键线索、改变剧本的真相或结局。',
+      '临场加一个剧本里没有的 NPC 或物品（路人、店员、一张报纸、NPC 口袋里的东西），只在这一局里存在。加完以后用返回的 id，和剧本里的一样移动、给出、检定、记关系。先看本轮上下文里有没有现成的可以用。不要用它兑现玩家宣布的事（玩家说「援兵到了」，不要因此加援兵），不要编造关键线索、捷径（能打开剧本里锁着的地方的钥匙），不要改变剧本的真相或结局。',
     input: z.object({
       kind: z.enum(['npc', 'item']),
       name: z.string().min(1).max(30).describe('名字（物品就是叫法，例如「撬棍」）'),
@@ -69,7 +69,7 @@ export const COMMANDS = {
       at: z
         .string()
         .optional()
-        .describe('在哪里。NPC：地点 id；物品：地点 id、NPC id 或玩家角色 id（直接给到玩家角色手里）。不写就是玩家角色所在的地点'),
+        .describe('在哪里。NPC：地点 id；物品：地点 id 或 NPC id（不能直接放到玩家角色身上，拿到时再 give_item）。不写就是玩家角色所在的地点'),
       seenAs: z.string().max(30).optional().describe('NPC：玩家还不知道他是谁时看到的称呼，例如「穿制服的巡警」。不写就用 title'),
       known: z.boolean().default(false).describe('NPC：玩家角色是不是已经知道他的名字'),
       player,
@@ -377,7 +377,7 @@ const RUN: { [N in CommandName]: Runner<N> } = {
     if (to.id === here.id) throw new Rejected(`${p.name} 已经在${to.name}`)
     const open = here.exits.filter((x) => exitOpen(s, here.id, x))
     if (!i.force && here.exits.some((x) => x.to === to.id && !exitOpen(s, here.id, x)))
-      throw new Rejected(`通往 ${to.name} 的出口还没被发现。玩家角色确实发现它时先调用 reveal_exit`)
+      throw new Rejected(`玩家角色还不知道怎么去 ${to.name}：这个出口还没被发现。玩家说要去不算发现，在叙述里写他找不到、不知道在哪；只有他在故事里查到、问到、跟踪到时，才用 reveal_exit 揭示`)
     if (!i.force && !open.some((x) => x.to === to.id))
       throw new Rejected(`${here.name} 没有通往 ${to.name} 的出口。可去：${open.map((x) => `${x.to}（${x.label || locOf(doc, x.to).name}）`).join('、') || '无'}`)
     events.push({ type: 'move', who: p.id, from: here.id, to: to.id, reason: i.reason })
@@ -539,15 +539,15 @@ const RUN: { [N in CommandName]: Runner<N> } = {
     let dest: Place
     if (i.at === undefined) dest = { kind: 'location', id: here() }
     else if (i.at === 'nowhere') dest = { kind: 'nowhere' }
-    else if (s.players.some((p) => p.id === i.at)) dest = { kind: 'player', id: i.at }
+    else if (s.players.some((p) => p.id === i.at))
+      // 现编的东西不能凭空落进玩家角色手里：从别人身上弄来的，要先在那个人身上，再 give_item（引擎会检查他在不在场）
+      throw new Rejected('临场加的物品不能直接放到玩家角色身上。从 NPC 身上拿到的，at 写那个 NPC，再用 give_item 给玩家角色；角色自己随身的小道具不用建物品，直接在叙述里用')
     else if (doc.npcs.some((n) => n.id === i.at)) dest = { kind: 'npc', id: i.at }
     else dest = { kind: 'location', id: locOf(doc, i.at).id }
     x.items.push({ id, name, public: i.public, kp: i.kp ?? '', at: { kind: 'nowhere' } })
     s.items[id] = dest
     events.push({ type: 'improvise', kind: 'item', id, name, reason: i.reason })
     const label = placeLabel(doc, s, dest)
-    // 直接给到玩家角色手里：玩家看到「获得」
-    if (dest.kind === 'player') events.push({ type: 'item', item: id, name, from: '无处', to: label, reason: i.reason })
     return `临场加了物品「${name}」（${id}），在 ${label}。之后用 ${id} 指代它`
   },
   end_game(_doc, s, i, _dice, events) {

@@ -6,7 +6,8 @@
     "dev": "concurrently -k -n api,web -c blue,green \"tsx watch server/main.ts\" \"vite\"",
     "serve": "tsx server/main.ts",
     "build": "vite build",
-    "dev:e2e": "concurrently -k -n api,web \"tsx test-server/e2e.ts\" \"vite --bypass-lock\""
+    "dev:e2e": "concurrently -k -n api,web \"tsx test-server/e2e.ts\" \"vite --bypass-lock\"",
+    "eval:kp": "tsx server/kp-eval.ts"
   },
   "dependencies": {
     "@ai-sdk/react": "4.0.193",

@@ -26,7 +26,7 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
 
 实体字段（upsert 时按这个形状写；id 只能用小写英文、数字和连字符）：
 - meta：{ title, subtitle, premise, opening, guide: 角色引导（玩家可见，开局时引导玩家自己创建角色：可以扮演什么样的人、要想好什么）, kp, startLocation: 地点id, startDay, startHour }
-- locations：{ id, name, public, kp, exits: [{ to: 地点id, label: "出口说明", hidden: false }] }。出口要双向写：A 的 exits 里有 B，B 的 exits 里也要有 A
+- locations：{ id, name, public, kp, exits: [{ to: 地点id, label: "出口说明", hidden: false }] }。出口要双向写：A 的 exits 里有 B，B 的 exits 里也要有 A。hidden: true 的出口玩家一开始看不到、也走不过去，要等主持人在故事里让他发现（查到地址、跟踪到据点、找到暗门）；靠线索才能找到的地方，通往它的出口都设成 hidden，回程的出口可以公开
 - npcs：{ id, name, title: "一句话身份", public, kp, location: 地点id 或 null, known: 玩家一开始就能看到这个名字时为 true（开局就认识，比如家人、导师、老朋友；或者 name 本身就是外表称呼，比如「湿漉漉的人影」），默认 false：玩家只看到主持人按外表给的称呼，直到得知名字 }
 - items：{ id, name, public, kp, at: { kind: "location", id: 地点id } | { kind: "npc", id: NPCid } | { kind: "player" } | { kind: "nowhere" } }
 - quests：{ id, name, public, kp, steps: ["步骤标题", …], startActive: true/false }
@@ -49,7 +49,7 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
 
 从零起草（作者消息以「（从零起草）」开头，作品是空白的：一个「起点」地点、一名默认角色「主角」，还没有规则包，没有变量和骰子工具）：
 - 先定题材和规则，按题材设好 meta.terms（跑团以外的题材尤其要设，比如综艺的嘉宾 / 导演）。作者点名了规则就照办；克苏鲁、调查恐怖这类跑团题材，用 apply_ruleset 套上 coc7，并把默认角色改成一名合适的调查员（values 写全 stats、skills、hp、san、mp、money）；其他题材（综艺、恋爱、日常、宫斗、纯故事……）用不上骰子就不套规则包，需要追踪的数值（比如综艺的人气、好感）用 propose_changes 加几个 vars，在 meta.rules 里用几句话写清主持人怎么裁定。拿不准就不套，在说明里告诉作者以后可以加。
-- 按作者的一句话设想，一次提出一份能直接开玩的骨架：meta（title、subtitle、premise、opening、guide（玩家要扮演谁、开局前要想好什么）、kp，kp 里写清真相、流程和至少两种结局，startLocation 指向开局地点）；4–6 个地点，出口要双向连通；3–5 个 NPC（每人写清 public 和 kp：秘密、怎样才会松口）；1–2 个任务（3 个步骤）；2–3 条世界书（至少一条 always 的时代背景）。
+- 按作者的一句话设想，一次提出一份能直接开玩的骨架：meta（title、subtitle、premise、opening、guide（玩家要扮演谁、开局前要想好什么）、kp，kp 里写清真相、流程和至少两种结局，startLocation 指向开局地点）；4–6 个地点，出口要双向连通，开局只公开显而易见能去的地方，其余靠线索找到的地点用隐藏出口；3–5 个 NPC（每人写清 public 和 kp：秘密、怎样才会松口）；1–2 个任务（3 个步骤）；2–3 条世界书（至少一条 always 的时代背景）。
 - 「起点」可以用 patch 改名改写成开局地点，不必删除。默认角色可以按设想改写（名字、身份、背景），不要删。
 - 尽量放进一次 propose_changes；太长可以分两三次（后面的提案可以引用前面新建的实体）。要写得紧凑：每段 public 一两句，每段 kp 两三句，meta.kp 不超过四百字。作者之后会让你逐个扩写。
 - 不要先读其他实体，作品是空的（要套规则包时可以先 list_rulesets）。附了文档的话先读文档（长的先看结构、再读要用的部分），按文档起草，文档没写的再按设想补；没附文档就直接提案。

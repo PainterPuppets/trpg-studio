@@ -7,6 +7,13 @@ describe('演示模组', () => {
   it('没有错误级问题', () => {
     expect(validate(seed).filter((i) => i.level === 'error')).toEqual([])
   })
+  it('一个隐藏出口都没有时提醒作者', () => {
+    const hint = (d: typeof seed) => validate(d).some((i) => i.message.startsWith('所有出口都是公开的'))
+    expect(hint(seed)).toBe(false)
+    const open = structuredClone(seed)
+    for (const l of open.locations) for (const x of l.exits) x.hidden = false
+    expect(hint(open)).toBe(true)
+  })
   it('每个 NPC 只有两段文字、位置和开局认不认识，没有机制字段', () => {
     expect(Object.keys(seed.npcs[0]).sort()).toEqual(['id', 'known', 'kp', 'location', 'name', 'public', 'title'])
   })

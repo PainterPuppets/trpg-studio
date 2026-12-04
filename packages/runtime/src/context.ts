@@ -81,9 +81,13 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
   if (extra.length) out.push('\n# 临场加的（这一局里你用 improvise 加的，剧本里没有）', extra.map((e) => `${e.id}=${e.name}`).join('、'))
 
   const offstage = doc.npcs.filter((n) => !inj.npcs.includes(n.id))
+  const known = knownPlaces(doc, s)
   out.push(
     '\n# 其他地点（只有名字，需要时移动过去再看）',
-    doc.locations.filter((l) => !inj.locations.includes(l.id)).map((l) => `${l.id}=${l.name}`).join('、'),
+    doc.locations
+      .filter((l) => !inj.locations.includes(l.id))
+      .map((l) => `${l.id}=${l.name}${known.has(l.id) ? '' : '〔玩家角色还不知道这个地方，也走不过去〕'}`)
+      .join('、'),
     '\n# 不在场的 NPC',
     offstage.map((n) => `${n.id}=${n.name}${s.npcs[n.id]?.location ? `（在 ${doc.locations.find((l) => l.id === s.npcs[n.id].location)?.name}）` : '（未登场）'}`).join('、'),
   )
@@ -131,4 +135,20 @@ export function renderLocation(script: WorldDoc, s: GameState, lid: string, inj:
       }
     }
   return out
+}
+
+/** 玩家角色知道、走得到的地点：从各自所在的地点出发，只沿已经发现的出口走 */
+export function knownPlaces(doc: WorldDoc, s: GameState): Set<string> {
+  const seen = new Set(s.players.map((p) => p.location))
+  const queue = [...seen]
+  while (queue.length) {
+    const id = queue.shift()
+    const l = doc.locations.find((x) => x.id === id)
+    for (const x of l?.exits ?? [])
+      if (exitOpen(s, l!.id, x) && !seen.has(x.to)) {
+        seen.add(x.to)
+        queue.push(x.to)
+      }
+  }
+  return seen
 }
