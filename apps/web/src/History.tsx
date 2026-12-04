@@ -53,28 +53,30 @@ export function History({ workId }: { workId: string }) {
                     <span className="mute" style={{ fontSize: 12 }}>
                       {v.author} · {new Date(v.created_at).toLocaleString()}
                     </span>
+                    <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                      <button className="btn sm ghost" type="button" onClick={() => showVersion(v.version)}>
+                        查看
+                      </button>
+                      <button
+                        className="btn sm"
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            setPlaying({ v: v.version, doc: (await get<{ doc: WorldDoc }>(`/works/${workId}/versions/${v.version}`)).doc })
+                          } catch (e) {
+                            toast.show(e)
+                          }
+                        }}
+                      >
+                        ▶ 玩这一版
+                      </button>
+                      {v.version !== info.work.head && (
+                        <button className="btn sm ghost" type="button" onClick={() => restore(v.version)}>
+                          还原为新版本
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <button className="btn sm ghost" type="button" onClick={() => showVersion(v.version)}>
-                    查看
-                  </button>
-                  <button
-                    className="btn sm"
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        setPlaying({ v: v.version, doc: (await get<{ doc: WorldDoc }>(`/works/${workId}/versions/${v.version}`)).doc })
-                      } catch (e) {
-                        toast.show(e)
-                      }
-                    }}
-                  >
-                    ▶ 玩这一版
-                  </button>
-                  {v.version !== info.work.head && (
-                    <button className="btn sm ghost" type="button" onClick={() => restore(v.version)}>
-                      还原为新版本
-                    </button>
-                  )}
                 </div>
               ))}
             </div>

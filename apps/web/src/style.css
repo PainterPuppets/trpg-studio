@@ -140,7 +140,7 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--t
 .draftbar { display: flex; gap: 10px; align-items: center; padding: 8px 14px; border: 1px solid #3d5a50; border-radius: 10px; background: #102019; flex-wrap: wrap; font-size: 13px; }
 
 /* history */
-.history { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 20px; padding: 20px 24px; }
+.history { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 20px; padding: 20px 24px; }
 .timeline { display: flex; flex-direction: column; }
 .tl { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid #1c2925; align-items: flex-start; }
 .tl .v { font-family: var(--mono); color: var(--brass); min-width: 34px; }

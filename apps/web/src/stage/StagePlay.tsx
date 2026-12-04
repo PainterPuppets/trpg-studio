@@ -23,6 +23,8 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
   const [kp, setKp] = useState<KpPayload | null>(null)
   const [sheet, setSheet] = useState(false)
   const [panel, setPanel] = useState<'context' | 'actions' | 'state'>('context')
+  /** 本轮上下文看哪一回合；null = 跟着最新 */
+  const [pickedTurn, setPickedTurn] = useState<number | null>(null)
   const toast = useToast()
   const mobile = useIsMobile()
   const mode = useMode()
@@ -107,7 +109,9 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
     sendMessage({ text })
   }
 
-  const lastCtx = kp?.turns.filter((t) => t.context).at(-1)
+  /** 有上下文记录的回合；默认看最新一轮，也能翻回旧回合 */
+  const withCtx = kp?.turns.filter((t) => t.context) ?? []
+  const lastCtx = withCtx.find((t) => t.idx === pickedTurn) ?? withCtx.at(-1)
   const ctx = lastCtx?.context
   const creator = kp && (
     <div className="stage-panel" data-testid="creator-panel">
@@ -141,9 +145,18 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
       {panel === 'context' &&
         (ctx ? (
           <div className="field" data-testid="turn-context">
-            <span className="dim" style={{ fontSize: 12 }}>
-              第 {lastCtx!.idx} 回合 · {ctx.model ?? ''} · 页面 {stage.pages.find((x) => x.id === ctx.page)?.name ?? ctx.page ?? '—'}
-            </span>
+            <div className="row dim" style={{ fontSize: 12, gap: 6 }}>
+              <select value={lastCtx!.idx} onChange={(e) => setPickedTurn(Number(e.target.value) === withCtx.at(-1)!.idx ? null : Number(e.target.value))} aria-label="看哪一回合" style={{ width: 'auto', padding: '2px 6px', fontSize: 12 }}>
+                {withCtx.map((t) => (
+                  <option key={t.idx} value={t.idx}>
+                    第 {t.idx} 回合{t === withCtx.at(-1) ? '（最新）' : ''}
+                  </option>
+                ))}
+              </select>
+              <span>
+                {ctx.model ?? ''} · 页面 {stage.pages.find((x) => x.id === ctx.page)?.name ?? ctx.page ?? '—'}
+              </span>
+            </div>
             <span className="label">世界书 · 这一轮进没进上下文</span>
             <ul className="lorechecks" data-testid="lore-checks">
               {(ctx.lore ?? []).map((l) => (

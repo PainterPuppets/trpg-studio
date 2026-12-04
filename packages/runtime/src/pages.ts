@@ -115,10 +115,11 @@ export function checkLore(doc: WorldDoc, s: GameState, scan: { input: string; re
   return doc.lore.map((x: Lore): LoreCheck => {
     const base = { id: x.id, title: x.title }
     if (x.pages.length && !(s.page && x.pages.includes(s.page))) return { ...base, hit: false, reason: `只在 ${x.pages.join('、')} 页面生效，现在在 ${s.page ?? '（无页面）'}` }
-    if (x.always) return { ...base, hit: true, reason: '常驻' }
+    // 使用条件是门槛：常驻条目也要先满足条件
     const failed = failedConditions(doc, s, x.when)
     if (failed.length) return { ...base, hit: false, reason: `条件不满足：${failed.map((f) => `${condLabel(f.cond)}（现在是 ${JSON.stringify(f.actual)}）`).join('；')}` }
     const cond = x.when.length ? `条件满足（${x.when.map(condLabel).join('，')}）` : ''
+    if (x.always) return { ...base, hit: true, reason: cond ? `常驻，${cond}` : '常驻' }
     if (!x.keys.length) return x.when.length ? { ...base, hit: true, reason: cond } : { ...base, hit: false, reason: '没有触发词' }
     const text = x.scan === 'input' ? scan.input : scan.recent
     const where = x.scan === 'input' ? '本轮输入' : '本轮输入和最近两轮'
