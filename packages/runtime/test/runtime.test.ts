@@ -154,3 +154,25 @@ describe('临场加 NPC 和物品', () => {
     expect(() => execute(doc, r.state, 'improvise', { kind: 'npc', name: '周晚晴', public: 'x', reason: 't' })).toThrow(/已经有/)
   })
 })
+
+describe('骰子表达式', () => {
+  it('多项相加减', async () => {
+    const { parseDice, Dice, maxDice } = await import('../src')
+    expect(parseDice('1d4+1d4+1d6')?.terms).toHaveLength(3)
+    expect(parseDice('2d6 + 1')).toEqual({ terms: [{ count: 2, sides: 6, sign: 1 }], flat: 1 })
+    expect(parseDice('d6-1')?.flat).toBe(-1)
+    expect(parseDice('1d6+')).toBeNull()
+    expect(parseDice('abc')).toBeNull()
+    expect(maxDice('1d4+1d4+1d6')).toBe(14)
+    const d = new Dice(7)
+    for (let i = 0; i < 50; i++) {
+      const v = d.roll('1d4+1d4+1d6')
+      expect(v).toBeGreaterThanOrEqual(3)
+      expect(v).toBeLessThanOrEqual(14)
+    }
+  })
+  it('规则工具里的复合骰子不再被拒绝', () => {
+    const r = execute(doc, start(), 'adjust_player', { san: '1d4+1d6', reason: 't' })
+    expect(r.result).toMatch(/理智/)
+  })
+})

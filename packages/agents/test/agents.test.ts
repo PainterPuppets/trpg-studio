@@ -223,3 +223,27 @@ describe('推荐行动', () => {
     expect(out.length).toBeLessThanOrEqual(4)
   })
 })
+
+describe('主持人没写叙述', () => {
+  it('掷完骰就停的模型：补问一次叙述，补问时调用的工具不执行', async () => {
+    const seen: AgentMessage[][] = []
+    const replies: ModelTurn[] = [
+      { text: '', toolCalls: [{ id: 'a', name: 'roll_check', input: { skill: '侦查', reason: 't' } }] },
+      { text: '', toolCalls: [] },
+      { text: '你仔细看了一圈。', toolCalls: [{ id: 'b', name: 'advance_time', input: { minutes: 30, reason: 't' } }] },
+    ]
+    const model: ChatModel = {
+      name: 'fake',
+      next: async (_s, h) => {
+        seen.push(h)
+        return replies.shift()!
+      },
+    }
+    const s = initialState(doc, ['lin-zhiyuan'], 't')
+    const r = await runKpTurn({ doc, state: s, player: 'p1', input: '看看四周', history: [], model })
+    expect(r.narration).toBe('你仔细看了一圈。')
+    expect(seen.at(-1)!.at(-1)).toMatchObject({ role: 'user', text: expect.stringContaining('还没有写叙述') })
+    expect(r.calls.map((c) => c.name)).toEqual(['roll_check'])
+    expect(r.state.minute).toBe(s.minute)
+  })
+})

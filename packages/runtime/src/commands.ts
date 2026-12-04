@@ -359,10 +359,8 @@ const locOf = (doc: WorldDoc, id: string) => {
 function rollExpr(dice: Dice, expr: string): number {
   const e = expr.trim()
   if (/^-?\d+$/.test(e)) return Number(e)
-  const neg = e.startsWith('-')
-  if (!parseDice(neg ? e.slice(1) : e)) throw new Rejected(`无法解析的骰子表达式「${expr}」`)
-  const v = dice.roll(neg ? e.slice(1) : e)
-  return neg ? -v : v
+  if (!parseDice(e)) throw new Rejected(`无法解析的骰子表达式「${expr}」`)
+  return dice.roll(e)
 }
 export function placeLabel(doc: WorldDoc, s: GameState, p: Place): string {
   if (p.kind === 'nowhere') return '无处'

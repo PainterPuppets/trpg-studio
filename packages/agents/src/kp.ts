@@ -256,12 +256,27 @@ export async function runKpTurn(opts: {
   const texts = trace.history
     .slice(history.length)
     .flatMap((m) => (m.role === 'assistant' && m.text.trim() ? [m.text.trim()] : []))
+  // 有的模型（例如 DeepSeek）偶尔掷完骰就停，一个字都不写：补问一次，只要叙述，这次调用的工具不执行
+  if (!texts.length && !cur.ended) {
+    opts.signal?.throwIfAborted()
+    const h = [...trace.history]
+    const last = h.at(-1)
+    if (last?.role === 'assistant' && !last.text.trim() && !last.toolCalls.length) h.pop()
+    h.push({ role: 'user', text: NARRATE_NUDGE })
+    newSegment = true
+    const t = model.stream ? await model.stream(kpSystem(doc), h, tools, pushText, opts.signal) : await model.next(kpSystem(doc), h, tools, opts.signal)
+    if (!model.stream && t.text) pushText(t.text)
+    if (t.text.trim()) texts.push(t.text.trim())
+  }
   const narration = texts.join('\n\n') || '（主持人没有叙述。）'
   // 片段之间的空白：每段去掉首尾空白，空段丢掉
   const tl = timeline.flatMap((x): TimelineItem[] => (x.kind === 'text' ? (x.text.trim() ? [{ kind: 'text', text: x.text.trim() }] : []) : [x]))
   if (!tl.some((x) => x.kind === 'text')) tl.push({ kind: 'text', text: narration })
   return { state: cur, narration, events, calls, context, timeline: tl }
 }
+
+/** 模型这回合没写叙述时补的一句（不进存档，只用于这一次补问） */
+export const NARRATE_NUDGE = '（这回合你还没有写叙述。根据上面已经执行的结果，把这一回合写给玩家看：2–4 段，第二人称。不要再调用工具。）'
 
 /** 开场：不调用模型，直接用模组的开场文字 */
 export function openingTurn(doc: WorldDoc): TurnRecord {
