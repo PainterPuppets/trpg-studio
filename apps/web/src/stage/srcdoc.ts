@@ -92,11 +92,17 @@ const SDK = String.raw`(() => {
   }
   window.studio = studio
   if (INIT.mode === 'edit') document.documentElement.classList.add('studio-edit')
+  // 页面刚打开时按当前状态初始化（比如「已放下」直接显示夜宵），这期间的 CSS 过渡不播，
+  // 否则每次进页面都会把「从初始样式变到当前状态」演一遍。外面推来第一份状态、画完两帧后放开
+  document.documentElement.classList.add('studio-boot')
+  let booted = false
+  const boot = () => { if (booted) return; booted = true; requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove('studio-boot'))) }
+  setTimeout(boot, 600)
   const emit = (ev, x) => (L[ev] || []).forEach((f) => { try { f(x) } catch (e) { console.error(e) } })
   addEventListener('message', (e) => {
     if (e.source !== parent || !e.data || !e.data.__studio) return
     const m = e.data
-    if (m.type === 'state') { studio.state = m.state; emit('state', m.state); refresh() }
+    if (m.type === 'state') { studio.state = m.state; emit('state', m.state); refresh(); boot() }
     if (m.type === 'chat') { studio.chat.messages = m.messages; studio.chat.busy = m.busy; emit('change', studio.chat) }
     if (m.type === 'result') { const r = waits.get(m.id); waits.delete(m.id); if (r) r({ ok: m.ok, reason: m.reason }) }
     if (m.type === 'highlight') mark(m.el)
@@ -146,6 +152,7 @@ const SDK = String.raw`(() => {
 })()`
 
 const BASE_CSS = `[data-action],[data-goto]{cursor:pointer}[hidden]{display:none!important}
+.studio-boot *,.studio-boot *::before,.studio-boot *::after{transition:none!important}
 .studio-toast{position:fixed;left:50%;bottom:72px;transform:translateX(-50%);background:rgba(20,20,20,.86);color:#fff;padding:8px 14px;border-radius:10px;font:13px/1.4 system-ui,sans-serif;z-index:2147483647;max-width:80%;text-align:center}
 .studio-edit [data-el]{outline:1px dashed rgba(127,209,189,.55);outline-offset:1px}
 .studio-edit [data-el]:hover{outline:2px solid rgba(127,209,189,.9)}
