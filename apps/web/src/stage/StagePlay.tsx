@@ -66,6 +66,8 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
   }, [p, busy])
   // 别的联系人发来新消息（玩家不在那个对话里）：像手机通知一样弹一条，点了过去
   const [notice, setNotice] = useState<{ page: string; name: string; text: string } | null>(null)
+  /** 结局画面收起来（先看看最后几条消息），底部留一条 */
+  const [endingHidden, setEndingHidden] = useState(false)
   const seenIdx = useRef(Math.max(...initial.turns.map((t) => t.idx)))
   useEffect(() => {
     const fresh = p.turns.filter((t) => t.idx > seenIdx.current)
@@ -302,15 +304,25 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
           <span>{notice.text}</span>
         </button>
       )}
-      {stage.ended && (
+      {stage.ended && !endingHidden && (
         <div className="stage-ending" data-testid="stage-ending">
           <span className="label">结局</span>
           <h2>{stage.ended.title}</h2>
           {stage.ended.epilogue && <p>{stage.ended.epilogue}</p>}
-          <button className="btn" type="button" onClick={backToEditor}>
-            回到编辑器
-          </button>
+          <div className="row" style={{ justifyContent: 'center' }}>
+            <button className="btn ghost" type="button" onClick={() => setEndingHidden(true)}>
+              先看看消息
+            </button>
+            <button className="btn" type="button" onClick={backToEditor}>
+              回到编辑器
+            </button>
+          </div>
         </div>
+      )}
+      {stage.ended && endingHidden && (
+        <button type="button" className="stage-endbar" onClick={() => setEndingHidden(false)}>
+          结局：{stage.ended.title} · 查看
+        </button>
       )}
     </>
   )

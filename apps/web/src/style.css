@@ -448,3 +448,5 @@ textarea.code { font-family: var(--mono, ui-monospace, monospace); font-size: 12
 .stage-ending p { margin: 0; line-height: 1.7; white-space: pre-wrap; }
 .stage-m .stage-ending { position: fixed; }
 .ctx-note { padding: 8px 10px; border: 1px solid rgba(127,209,189,.35); border-radius: 8px; background: rgba(127,209,189,.07); font-size: 13px; line-height: 1.6; }
+.stage-endbar { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 40; padding: 10px; border: 1px solid var(--brass); border-radius: 12px; background: rgba(8,12,11,.9); color: var(--brass); font-size: 13px; cursor: pointer; }
+.stage-m .stage-endbar { position: fixed; }
