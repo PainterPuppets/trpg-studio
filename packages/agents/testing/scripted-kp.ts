@@ -258,7 +258,11 @@ export class ScriptedKp implements ChatModel {
           const at = this.get().players.find((x) => x.id === p.id)!.location
           if (!ok(last, 'move_player')) return { calls: [sugg(nav())] }
           const npcs = doc.npcs.filter((n) => this.get().npcs[n.id]?.location === at)
-          return { calls: [sugg([...npcs.slice(0, 2).map((n) => `和${n.name}搭话`), ...(LOCAL_ACTIONS[at] ?? []), ...nav(at)])] }
+          // 不认识的人：按身份给个称呼（真主持人按外表写）
+          const me = this.get().players.find((x) => x.id === p.id)!
+          const strangers = npcs.filter((n) => !me.knows.includes(n.id) && !this.get().npcs[n.id].seenAs)
+          const label = (n: (typeof npcs)[number]) => (me.knows.includes(n.id) ? n.name : n.title)
+          return { calls: [...strangers.map((n): Call => ['set_npc', { npc: n.id, seenAs: n.title, reason: '第一次见到' }]), sugg([...npcs.slice(0, 2).map((n) => `和${label(n)}搭话`), ...(LOCAL_ACTIONS[at] ?? []), ...nav(at)])] }
         },
         () => {
           const at = this.get().players.find((x) => x.id === p.id)!.location
@@ -338,6 +342,7 @@ export class ScriptedKp implements ChatModel {
           const prev = rel.at(-1)
           if (won) {
             const note = `和${name}聊过老韩，挺喜欢这个人`
+            calls.push(['set_npc', { npc: 'ge-laosi', known: true, reason: '他报了名字：葛老四' }])
             calls.push(prev ? ['relation', { op: 'update', npc: 'ge-laosi', id: prev.id, note }] : ['relation', { op: 'add', npc: 'ge-laosi', note }])
             calls.push(['update_quest', { quest: 'find-han', done: Math.max(1, s.quests['find-han'].done), reason: '知道了老韩最近的样子' }])
             calls.push(sugg(['去芦苇荡', '问他夜里有没有见过怪事', '回青石老街']))

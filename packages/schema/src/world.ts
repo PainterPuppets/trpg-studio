@@ -34,6 +34,11 @@ export const Npc = z.object({
   kp: prose,
   /** 开局所在地点；null 表示不在任何玩家能去的地方（例如还没登场） */
   location: Id.nullable().default(null),
+  /**
+   * 玩家一开始就能看到这个名字：开局就认识他（导师、家人、老朋友），或者名字本身就是外表称呼（「湿漉漉的人影」）。
+   * 不是的话，玩家只看到主持人按外表给的称呼，直到得知他的名字
+   */
+  known: z.boolean().default(false),
 })
 
 export const ItemAt = z.discriminatedUnion('kind', [

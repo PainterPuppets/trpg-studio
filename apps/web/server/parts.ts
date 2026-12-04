@@ -1,6 +1,6 @@
 // 把一回合的叙述和引擎事件变成玩家看到的消息分片。只有这里决定哪些事件给玩家看。
 import type { TimelineItem } from '@trpg/agents'
-import type { GameEvent, GameState } from '@trpg/runtime'
+import { type GameEvent, type GameState, npcLabel, worldOf } from '@trpg/runtime'
 import type { WorldDoc } from '@trpg/schema'
 
 import type { Part, PlayMessage, PubEvent } from '../src/play-types'
@@ -12,9 +12,17 @@ const CHIP = new Set(['item', 'quest', 'time', 'damage', 'adjust', 'move', 'reve
 
 /** 玩家能看到的事件（关系表、备忘、被拒绝的命令、NPC 的幕后动作都不给；reason 和 NPC 技能值去掉）。
  * 规则包脚本发的事件默认不给，除非是认得的格式（检定卡、伤害、调整）或 chip；变量变化只给玩家看得到的调查员变量 */
-export function publicEvent(doc: WorldDoc, e: GameEvent, s: GameState): PubEvent | null {
+export function publicEvent(script: WorldDoc, e: GameEvent, s: GameState): PubEvent | null {
   if (!ROLL.has(e.type) && !CHIP.has(e.type)) return null
-  if (e.type === 'item' && !s.players.some((p) => p.name === e.to)) return null
+  const doc = worldOf(script, s)
+  if (e.type === 'item') {
+    const p = s.players.find((x) => x.name === e.to)
+    if (!p) return null
+    // 从 NPC 手里拿到：玩家还不认识他就只给称呼
+    const n = doc.npcs.find((x) => x.name === e.from)
+    const { reason: _r, ...rest } = e
+    return (n ? { ...rest, from: npcLabel(p, n, s.npcs[n.id]) } : rest) as PubEvent
+  }
   if (e.type === 'damage' && !s.players.some((p) => p.id === e.target)) return null
   if (e.type === 'move') {
     const p = s.players.find((x) => x.id === e.who)
@@ -31,7 +39,9 @@ export function publicEvent(doc: WorldDoc, e: GameEvent, s: GameState): PubEvent
   const { reason: _r, ...rest } = e as GameEvent & { reason?: string }
   if (e.type === 'opposed') {
     const { npcValue: _v, ...r2 } = rest as Extract<GameEvent, { type: 'opposed' }>
-    return r2 as PubEvent
+    const p = s.players.find((x) => x.id === r2.player) ?? s.players[0]
+    const n = doc.npcs.find((x) => x.id === r2.npc || x.name === r2.npc)
+    return { ...r2, npc: n && p ? npcLabel(p, n, s.npcs[n.id]) : r2.npc } as PubEvent
   }
   return rest as PubEvent
 }

@@ -6,8 +6,8 @@ import { z } from 'zod'
 import { Dice, parseDice } from './dice'
 import { Rejected } from './errors'
 import { compileError, runSandboxed, ScriptError } from './sandbox'
-import { clockLabel, exitKey, exitOpen, type GameState, type Place, type PlayerState } from './state'
-import { coerce, defOf, migrateState, ownerOf, writeVar } from './vars'
+import { clockLabel, exitKey, exitOpen, type GameState, type Place, type PlayerState, worldOf } from './state'
+import { coerce, defOf, initialVars, migrateState, ownerOf, writeVar } from './vars'
 
 export { Rejected } from './errors'
 export { ScriptError } from './sandbox'
@@ -25,8 +25,17 @@ export const COMMANDS = {
     input: z.object({ to: z.string().describe('出口通往的地点 id'), from: z.string().optional().describe('出口所在地点 id，默认是玩家角色当前所在地点'), player, reason }),
   },
   set_npc: {
-    description: '改变 NPC 的位置或状态。location=null 表示离场。',
-    input: z.object({ npc: z.string(), location: z.string().nullable().optional(), status: z.string().optional().describe('玩家能看到的一句话状态，例如「昏迷」「正在除草」；不要写秘密。空串表示正常'), reason }),
+    description:
+      '改变 NPC 的位置、状态，或玩家角色对他的认知。location=null 表示离场。玩家角色还不知道他是谁时，玩家只看到 seenAs 这个称呼；玩家角色得知他的名字和身份时设 known=true。',
+    input: z.object({
+      npc: z.string(),
+      location: z.string().nullable().optional(),
+      status: z.string().optional().describe('玩家能看到的一句话状态，例如「昏迷」「正在除草」；不要写秘密。空串表示正常'),
+      seenAs: z.string().max(30).optional().describe('玩家还不知道他是谁时看到的称呼，按外表写，例如「红发骑车的年轻人」；不要写名字和秘密身份'),
+      known: z.boolean().optional().describe('true：玩家角色得知了他的名字和身份（他自我介绍、别人叫出他的名字、查到了）'),
+      player: z.string().optional().describe('known 针对哪名玩家角色；不写就是和他在同一地点的玩家角色'),
+      reason,
+    }),
   },
   give_item: {
     description: '转移物品。给玩家角色时物品必须在场（在同一地点、或在场 NPC 身上、或在玩家角色身上）。to 可以是玩家角色 id、NPC id、地点 id 或 nowhere。',
@@ -47,6 +56,25 @@ export const COMMANDS = {
   advance_time: {
     description: '推进时间。minutes 为经过的分钟数；或 toHour 跳到下一个该钟点（例如 22 = 今晚十点，若已过则到明天）。',
     input: z.object({ minutes: z.number().int().min(1).max(60 * 24 * 7).optional(), toHour: z.number().min(0).max(23.99).optional(), reason }),
+  },
+  improvise: {
+    description:
+      '临场加一个剧本里没有的 NPC 或物品（路人、店员、随手递过来的撬棍、一张报纸），只在这一局里存在。加完以后用返回的 id，和剧本里的一样移动、给出、检定、记关系。先看本轮上下文里有没有现成的可以用；不要用它编造关键线索、改变剧本的真相或结局。',
+    input: z.object({
+      kind: z.enum(['npc', 'item']),
+      name: z.string().min(1).max(30).describe('名字（物品就是叫法，例如「撬棍」）'),
+      title: z.string().max(30).optional().describe('NPC 的一句话身份，例如「值夜的巡警」'),
+      public: z.string().max(400).describe('玩家能看到的样子：外貌、言行、第一印象'),
+      kp: z.string().max(600).optional().describe('只有主持人知道的：动机、秘密、怎么扮演'),
+      at: z
+        .string()
+        .optional()
+        .describe('在哪里。NPC：地点 id；物品：地点 id、NPC id 或玩家角色 id（直接给到玩家角色手里）。不写就是玩家角色所在的地点'),
+      seenAs: z.string().max(30).optional().describe('NPC：玩家还不知道他是谁时看到的称呼，例如「穿制服的巡警」。不写就用 title'),
+      known: z.boolean().default(false).describe('NPC：玩家角色是不是已经知道他的名字'),
+      player,
+      reason,
+    }),
   },
   end_game: {
     description: '剧本结束：给出结局标题和尾声。',
@@ -83,6 +111,8 @@ export type GameEvent =
   | { type: 'reveal'; from: string; to: string; label: string; reason: string }
   | { type: 'end'; title: string; epilogue: string }
   | { type: 'rejected'; command: string; message: string }
+  /** 主持人临场加了 NPC 或物品 */
+  | { type: 'improvise'; kind: 'npc' | 'item'; id: string; name: string; reason: string }
   /** set_var 改了变量 */
   | { type: 'var'; owner: string; var: string; name: string; before: unknown; after: unknown; reason: string }
   /** 规则包脚本给玩家看的一条提示（例如「获得 1 点灵感」） */
@@ -96,7 +126,7 @@ export interface ExecResult {
 }
 
 /** 规则包脚本不能冒充这些引擎自己的事件 */
-const ENGINE_EVENTS = new Set(['move', 'npc', 'item', 'quest', 'relation', 'note', 'time', 'reveal', 'end', 'rejected', 'var'])
+const ENGINE_EVENTS = new Set(['move', 'npc', 'item', 'quest', 'relation', 'note', 'time', 'reveal', 'end', 'rejected', 'var', 'improvise'])
 
 /** KP 能调用的一个工具 */
 export interface ToolDef {
@@ -171,8 +201,9 @@ export function scriptIssues(doc: WorldDoc): { id: string; level: 'error' | 'war
 }
 
 /** 执行一条命令。不修改传入的 state；被拒绝时抛 Rejected（调用方记一条 rejected 事件）。 */
-export function execute(doc: WorldDoc, state: GameState, name: string, rawInput: unknown): ExecResult {
-  const s = migrateState(doc, state)
+export function execute(script: WorldDoc, state: GameState, name: string, rawInput: unknown): ExecResult {
+  const s = migrateState(script, state)
+  const doc = worldOf(script, s)
   if (s.ended) throw new Rejected('游戏已经结束')
   const dice = new Dice(s.rng)
   const events: GameEvent[] = []
@@ -200,8 +231,9 @@ export function execute(doc: WorldDoc, state: GameState, name: string, rawInput:
 }
 
 /** 回合结束时的自动脚本 */
-export function endOfTurn(doc: WorldDoc, state: GameState): { state: GameState; events: GameEvent[] } {
-  const s = migrateState(doc, state)
+export function endOfTurn(script: WorldDoc, state: GameState): { state: GameState; events: GameEvent[] } {
+  const s = migrateState(script, state)
+  const doc = worldOf(script, s)
   const dice = new Dice(s.rng)
   const events: GameEvent[] = []
   runHooks(doc, s, dice, events, 'turn_end', { turn: s.turn })
@@ -283,8 +315,9 @@ function runScript(doc: WorldDoc, s: GameState, dice: Dice, events: GameEvent[],
 }
 
 /** 试运行：在当前状态的副本上跑一段代码（编辑器里的「试一下」、测试用），不影响存档 */
-export function trialRun(doc: WorldDoc, state: GameState, code: string, input: unknown = {}): { ok: boolean; result: unknown; events: GameEvent[]; logs: string[]; state: GameState; error?: string } {
-  const s = migrateState(doc, state)
+export function trialRun(script: WorldDoc, state: GameState, code: string, input: unknown = {}): { ok: boolean; result: unknown; events: GameEvent[]; logs: string[]; state: GameState; error?: string } {
+  const s = migrateState(script, state)
+  const doc = worldOf(script, s)
   const dice = new Dice(s.rng)
   const events: GameEvent[] = []
   const logs: string[] = []
@@ -301,6 +334,8 @@ export function trialRun(doc: WorldDoc, state: GameState, code: string, input: u
 type Runner<N extends CommandName> = (doc: WorldDoc, s: GameState, input: CommandInput<N>, dice: Dice, events: GameEvent[]) => string
 
 const nextId = (s: GameState, prefix: string) => `${prefix}${++s.seq}`
+/** 一局里临场加的 NPC 和物品最多这么多（防止主持人什么都现编） */
+export const MAX_IMPROVISED = 30
 
 function getPlayer(s: GameState, id: string | undefined): PlayerState {
   if (!id) {
@@ -377,6 +412,18 @@ const RUN: { [N in CommandName]: Runner<N> } = {
       st.status = i.status
       parts.push(i.status ? `状态：${i.status}` : '状态恢复正常')
       events.push({ type: 'npc', npc: n.id, summary: i.status || '恢复正常', reason: i.reason })
+    }
+    if (i.seenAs !== undefined) {
+      st.seenAs = i.seenAs.trim()
+      parts.push(`玩家看到的称呼：「${st.seenAs || '陌生人'}」`)
+    }
+    if (i.known !== undefined) {
+      const who = i.player ? [getPlayer(s, i.player)] : s.players.length === 1 ? s.players : s.players.filter((p) => p.location === st.location)
+      if (!who.length) throw new Rejected(`没有玩家角色和 ${n.name} 在一起，请指定 player`)
+      for (const p of who) p.knows = i.known ? [...new Set([...p.knows, n.id])] : p.knows.filter((x) => x !== n.id)
+      const names = who.map((p) => p.name).join('、')
+      parts.push(i.known ? `${names} 知道了他是谁` : `${names} 不再认得他`)
+      events.push({ type: 'npc', npc: n.id, summary: i.known ? `${names} 知道了他是谁` : `${names} 不再认得他`, reason: i.reason })
     }
     if (!parts.length) throw new Rejected('没有要修改的内容')
     return `${n.name}：${parts.join('，')}`
@@ -469,6 +516,41 @@ const RUN: { [N in CommandName]: Runner<N> } = {
     s.minute = total % (24 * 60)
     events.push({ type: 'time', from, to: clockLabel(s), reason: i.reason })
     return `时间：${from} → ${clockLabel(s)}`
+  },
+  improvise(doc, s, i, _dice, events) {
+    const x = (s.improvised ??= { npcs: [], items: [] })
+    if (x.npcs.length + x.items.length >= MAX_IMPROVISED) throw new Rejected(`这一局临场加的 NPC 和物品已经有 ${MAX_IMPROVISED} 个了，用现有的`)
+    const name = i.name.trim()
+    const same = (i.kind === 'npc' ? doc.npcs : doc.items).find((e) => e.name === name)
+    if (same) throw new Rejected(`已经有${i.kind === 'npc' ? ' NPC' : '物品'}「${same.name}」（${same.id}），直接用它`)
+    const here = () => {
+      if (s.players.length > 1 && !i.player) throw new Rejected('有多名玩家角色，请给 at 或 player')
+      return getPlayer(s, i.player).location
+    }
+    const id = nextId(s, i.kind === 'npc' ? 'xnpc' : 'xitem')
+    if (i.kind === 'npc') {
+      const at = i.at === undefined ? here() : i.at === 'nowhere' ? null : locOf(doc, i.at).id
+      const title = i.title?.trim() ?? ''
+      x.npcs.push({ id, name, title, public: i.public, kp: i.kp ?? '', location: at, known: false })
+      s.npcs[id] = { location: at, status: '', vars: initialVars(doc.vars, 'npc'), seenAs: (i.seenAs ?? title).trim() || undefined }
+      if (i.known) for (const p of s.players.filter((p) => (i.player ? p.id === getPlayer(s, i.player).id : p.location === at))) p.knows = [...p.knows, id]
+      events.push({ type: 'improvise', kind: 'npc', id, name, reason: i.reason })
+      const where = at ? locOf(doc, at).name : '不在场'
+      return `临场加了 NPC「${name}」（${id}），在 ${where}。之后用 ${id} 指代他`
+    }
+    let dest: Place
+    if (i.at === undefined) dest = { kind: 'location', id: here() }
+    else if (i.at === 'nowhere') dest = { kind: 'nowhere' }
+    else if (s.players.some((p) => p.id === i.at)) dest = { kind: 'player', id: i.at }
+    else if (doc.npcs.some((n) => n.id === i.at)) dest = { kind: 'npc', id: i.at }
+    else dest = { kind: 'location', id: locOf(doc, i.at).id }
+    x.items.push({ id, name, public: i.public, kp: i.kp ?? '', at: { kind: 'nowhere' } })
+    s.items[id] = dest
+    events.push({ type: 'improvise', kind: 'item', id, name, reason: i.reason })
+    const label = placeLabel(doc, s, dest)
+    // 直接给到玩家角色手里：玩家看到「获得」
+    if (dest.kind === 'player') events.push({ type: 'item', item: id, name, from: '无处', to: label, reason: i.reason })
+    return `临场加了物品「${name}」（${id}），在 ${label}。之后用 ${id} 指代它`
   },
   end_game(_doc, s, i, _dice, events) {
     s.ended = { title: i.title, epilogue: i.epilogue }

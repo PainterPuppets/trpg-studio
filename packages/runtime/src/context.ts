@@ -3,7 +3,7 @@
 import type { WorldDoc } from '@trpg/schema'
 
 import { placeLabel } from './commands'
-import { clockLabel, exitOpen, type GameState, isNight, type Vars } from './state'
+import { clockLabel, exitOpen, type GameState, isImprovised, isNight, knowsNpc, type Vars, worldOf } from './state'
 import { formatVar, isEmptyVar } from './vars'
 
 /** 规则包里标了 context 的变量，按 format 写成一行；空的跳过 */
@@ -24,7 +24,8 @@ export interface ContextInfo {
   injected: { locations: string[]; npcs: string[]; items: string[]; quests: string[]; lore: string[]; relations: number }
 }
 
-export function buildKpContext(doc: WorldDoc, s: GameState, recentText: string): ContextInfo {
+export function buildKpContext(script: WorldDoc, s: GameState, recentText: string): ContextInfo {
+  const doc = worldOf(script, s)
   const out: string[] = []
   const inj: ContextInfo['injected'] = { locations: [], npcs: [], items: [], quests: [], lore: [], relations: 0 }
   out.push(`# 剧本：${doc.meta.title}`, doc.meta.kp.trim())
@@ -76,6 +77,9 @@ export function buildKpContext(doc: WorldDoc, s: GameState, recentText: string):
 
   if (s.facts.length) out.push('\n# 主持人备忘', ...s.facts.map((f) => `- ${f.id}：${f.text}`))
 
+  const extra = s.improvised ? [...s.improvised.npcs, ...s.improvised.items] : []
+  if (extra.length) out.push('\n# 临场加的（这一局里你用 improvise 加的，剧本里没有）', extra.map((e) => `${e.id}=${e.name}`).join('、'))
+
   const offstage = doc.npcs.filter((n) => !inj.npcs.includes(n.id))
   out.push(
     '\n# 其他地点（只有名字，需要时移动过去再看）',
@@ -87,7 +91,8 @@ export function buildKpContext(doc: WorldDoc, s: GameState, recentText: string):
 }
 
 /** 一个地点的完整场景：地点文字、在场 NPC（含与在场玩家角色的关系）、这里的物品 */
-export function renderLocation(doc: WorldDoc, s: GameState, lid: string, inj: ContextInfo['injected'] = { locations: [], npcs: [], items: [], quests: [], lore: [], relations: 0 }): string[] {
+export function renderLocation(script: WorldDoc, s: GameState, lid: string, inj: ContextInfo['injected'] = { locations: [], npcs: [], items: [], quests: [], lore: [], relations: 0 }): string[] {
+  const doc = worldOf(script, s)
   const out: string[] = []
     const l = doc.locations.find((x) => x.id === lid)
     if (!l) return []
@@ -100,9 +105,14 @@ export function renderLocation(doc: WorldDoc, s: GameState, lid: string, inj: Co
     for (const n of npcs) {
       const st = s.npcs[n.id]
       inj.npcs.push(n.id)
-      out.push(`\n## 在场 NPC：${n.name}（${n.id}）· ${n.title}${st.status ? ` ·【状态】${st.status}` : ''}${npcVars(doc, st.vars)}`, `【玩家可见】${n.public}`)
+      out.push(`\n## 在场 NPC：${n.name}（${n.id}）· ${n.title}${isImprovised(s, n.id) ? ' ·（临场加的）' : ''}${st.status ? ` ·【状态】${st.status}` : ''}${npcVars(doc, st.vars)}`, `【玩家可见】${n.public}`)
       if (n.kp.trim()) out.push(`【仅主持人】${n.kp}`)
       const present = s.players.filter((p) => p.location === l.id)
+      const strangers = present.filter((p) => !knowsNpc(p, n.id))
+      if (strangers.length)
+        out.push(
+          `【玩家认知】${strangers.map((p) => p.name).join('、')} 还不知道他叫什么、是什么人，${st.seenAs ? `只看到「${st.seenAs}」` : '还没有称呼：他出场时用 set_npc 的 seenAs 按外表给一个'}。叙述里不要直呼其名；得知名字时用 set_npc 的 known=true 记下`,
+        )
       const rel = s.relations.filter((r) => r.npc === n.id && present.some((p) => p.id === r.player))
       inj.relations += rel.length
       out.push(

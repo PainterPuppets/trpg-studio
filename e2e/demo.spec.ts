@@ -55,7 +55,9 @@ test('渡口夜灯：编辑 → 试玩当前修改 → 关系表 → 保存 → 
   await expect(page.getByTestId('scene-name')).toHaveText('青石老街')
   await page.getByRole('button', { name: '→ 渡口' }).click()
   await expect(page.getByTestId('scene-name')).toHaveText('渡口')
-  await expect(page.getByTestId('npc')).toContainText('葛老四')
+  // 还没人介绍过：只看到称呼
+  await expect(page.getByTestId('npc')).toContainText('船工')
+  await expect(page.getByTestId('npc')).not.toContainText('葛老四')
 
   await page.getByRole('textbox', { name: '行动' }).fill('和船工聊聊')
   await page.getByRole('button', { name: '行动', exact: true }).click()

@@ -234,7 +234,7 @@ export function parseModule(files: FileTree): ParseResult {
       const exits = Array.isArray(fm.exits) ? fm.exits : fm.exits === undefined ? [] : null
       if (exits === null) issues.push({ level: 'error', path, line: 1, message: 'exits 要写成列表，每项有 to（可选 label、hidden）' })
       rec = { id, name: title, exits: exits ?? [], public: sec.public ?? '', kp: sec.kp ?? '' }
-    } else if (kind === 'npcs') rec = { id, name: title, title: str(fm.role) ?? '', location: str(fm.at) ?? null, public: sec.public ?? '', kp: sec.kp ?? '' }
+    } else if (kind === 'npcs') rec = { id, name: title, title: str(fm.role) ?? '', location: str(fm.at) ?? null, known: fm.known === true, public: sec.public ?? '', kp: sec.kp ?? '' }
     else if (kind === 'items') {
       rec = { id, name: title, public: sec.public ?? '', kp: sec.kp ?? '', at: { kind: 'nowhere' } }
       const at = str(fm.at)
@@ -359,7 +359,7 @@ export function renderEntity(kind: Kind, e: Entity): string {
   }
   if (kind === 'npcs') {
     const n = e as Extract<Entity, { location: unknown }>
-    return file({ id: n.id, type, title: n.name, ...(n.title ? { role: n.title } : {}), ...(n.location ? { at: n.location } : {}) }, pk(n))
+    return file({ id: n.id, type, title: n.name, ...(n.title ? { role: n.title } : {}), ...(n.location ? { at: n.location } : {}), ...(n.known ? { known: true } : {}) }, pk(n))
   }
   if (kind === 'items') {
     const i = e as Extract<Entity, { at: unknown }>

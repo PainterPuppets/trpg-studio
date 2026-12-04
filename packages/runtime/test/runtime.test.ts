@@ -99,3 +99,58 @@ describe('隐藏出口', () => {
     expect(() => execute(doc, r.state, 'reveal_exit', { to: 'ferry-dock', reason: 't' })).toThrow(/已经被发现/)
   })
 })
+
+describe('认识谁', () => {
+  // 开局在茶馆：周晚晴开场就介绍过（known），葛老四在渡口，没人介绍过
+  const toDock = () => {
+    let s = start()
+    s = execute(doc, s, 'move_player', { to: 'old-street', reason: 't' }).state
+    return execute(doc, s, 'move_player', { to: 'ferry-dock', reason: 't' }).state
+  }
+  it('不认识的 NPC：玩家视图只给称呼，不给名字和身份；KP 上下文提醒', () => {
+    expect(playerView(doc, start()).players[0].scene.npcs.map((n) => n.name)).toContain('周晚晴')
+    const s = toDock()
+    const npc = playerView(doc, s).players[0].scene.npcs.find((n) => n.id === 'ge-laosi')!
+    expect(npc.name).toBe('陌生人')
+    expect(npc.title).toBe('')
+    expect(buildKpContext(doc, s, '').text).toContain('【玩家认知】林之远 还不知道他叫什么')
+  })
+  it('seenAs 给称呼，known 之后才看到名字', () => {
+    let s = toDock()
+    s = execute(doc, s, 'set_npc', { npc: 'ge-laosi', seenAs: '撑篙的老船工', reason: 't' }).state
+    expect(playerView(doc, s).players[0].scene.npcs.find((n) => n.id === 'ge-laosi')?.name).toBe('撑篙的老船工')
+    s = execute(doc, s, 'set_npc', { npc: 'ge-laosi', known: true, reason: 't' }).state
+    const npc = playerView(doc, s).players[0].scene.npcs.find((n) => n.id === 'ge-laosi')!
+    expect([npc.name, npc.title]).toEqual(['葛老四', '船工'])
+    expect(buildKpContext(doc, s, '').text).not.toContain('【玩家认知】')
+  })
+  it('旧存档没有 knows：开局就认识的 + 关系表里打过交道的', () => {
+    const s = toDock()
+    const old = structuredClone(s) as unknown as { players: { knows?: string[] }[]; relations: unknown[] }
+    delete old.players[0].knows
+    old.relations.push({ id: 'r1', npc: 'ge-laosi', player: 'p1', note: '见过', turn: 1, updated: 1 })
+    const v = playerView(doc, old as never).players[0].scene.npcs.find((n) => n.id === 'ge-laosi')
+    expect(v?.name).toBe('葛老四')
+  })
+})
+
+describe('临场加 NPC 和物品', () => {
+  it('加物品给到玩家手里，之后能照常转移；不改剧本', () => {
+    const r = execute(doc, start(), 'improvise', { kind: 'item', name: '撬棍', public: '一根生锈的铁撬棍', at: 'p1', reason: 't' })
+    const id = r.state.improvised!.items[0].id
+    expect(r.events.some((e) => e.type === 'item' && e.name === '撬棍')).toBe(true)
+    expect(playerView(doc, r.state).players[0].inventory.map((x) => x.name)).toContain('撬棍')
+    const g = execute(doc, r.state, 'give_item', { item: id, to: 'teahouse', reason: 't' })
+    expect(g.state.items[id]).toEqual({ kind: 'location', id: 'teahouse' })
+    expect(doc.items.some((x) => x.name === '撬棍')).toBe(false)
+  })
+  it('加 NPC：在场、可以检定和记关系，玩家看到的是称呼', () => {
+    const r = execute(doc, start(), 'improvise', { kind: 'npc', name: '赵四', title: '跑堂的伙计', public: '瘦高，肩上搭着白毛巾', reason: 't' })
+    const id = r.state.improvised!.npcs[0].id
+    expect(playerView(doc, r.state).players[0].scene.npcs.find((n) => n.id === id)?.name).toBe('跑堂的伙计')
+    expect(buildKpContext(doc, r.state, '').text).toContain(`赵四（${id}）`)
+    const rel = execute(doc, r.state, 'relation', { op: 'add', npc: id, note: '收了小费' })
+    expect(rel.state.relations[0].npc).toBe(id)
+    expect(() => execute(doc, r.state, 'improvise', { kind: 'npc', name: '周晚晴', public: 'x', reason: 't' })).toThrow(/已经有/)
+  })
+})

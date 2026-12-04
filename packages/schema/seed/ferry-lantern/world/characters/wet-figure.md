@@ -3,6 +3,7 @@ id: wet-figure
 type: character
 title: 湿漉漉的人影
 role: 看不清脸
+known: true
 ---
 
 ## 玩家可见

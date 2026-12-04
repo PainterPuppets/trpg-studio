@@ -1,6 +1,6 @@
 // 运行时状态：由引擎持有，AI 只能通过白名单命令改它。
 // 作品文档（WorldDoc）是设定；这里是「玩到现在世界变成了什么样」。
-import type { WorldDoc } from '@trpg/schema'
+import type { Item, Npc, WorldDoc } from '@trpg/schema'
 
 import { seedFrom } from './dice'
 import { initialVars } from './vars'
@@ -22,6 +22,8 @@ export interface PlayerState {
   location: string
   /** 规则包声明的角色变量（CoC：hp、san、skills……） */
   vars: Vars
+  /** 这名玩家角色知道名字和身份的 NPC（id）。不在里面的，玩家只看到称呼（NpcState.seenAs） */
+  knows: string[]
 }
 
 export interface NpcState {
@@ -30,6 +32,14 @@ export interface NpcState {
   status: string
   /** 规则包声明的 NPC 变量 */
   vars: Vars
+  /** 玩家还不知道他是谁时看到的称呼，例如「红发骑车的年轻人」（由主持人给） */
+  seenAs?: string
+}
+
+/** 主持人临场加的 NPC 和物品：只在这个存档里，不改剧本 */
+export interface Improvised {
+  npcs: Npc[]
+  items: Item[]
 }
 
 export interface QuestState {
@@ -73,6 +83,8 @@ export interface GameState {
   rng: number
   seq: number
   ended: { title: string; epilogue: string } | null
+  /** 主持人临场加的 NPC 和物品（improvise）。旧存档没有这个字段 */
+  improvised?: Improvised
 }
 
 export function initialState(doc: WorldDoc, investigatorIds: string[], seed: string | number): GameState {
@@ -80,7 +92,7 @@ export function initialState(doc: WorldDoc, investigatorIds: string[], seed: str
   const players: PlayerState[] = investigatorIds.map((iid, i) => {
     const inv = doc.investigators.find((v) => v.id === iid)
     if (!inv) throw new Error(`玩家角色 ${iid} 不存在`)
-    return { id: `p${i + 1}`, investigatorId: inv.id, name: inv.name, location: doc.meta.startLocation, vars: initialVars(doc.vars, 'character', inv.values) }
+    return { id: `p${i + 1}`, investigatorId: inv.id, name: inv.name, location: doc.meta.startLocation, vars: initialVars(doc.vars, 'character', inv.values), knows: doc.npcs.filter((n) => n.known).map((n) => n.id) }
   })
   const items: Record<string, Place> = {}
   for (const it of doc.items) {
@@ -122,3 +134,20 @@ export const isNight = (s: Pick<GameState, 'minute'>) => s.minute >= 20 * 60 || 
 export const exitKey = (from: string, to: string) => `${from}>${to}`
 /** 这个出口玩家现在能不能看到、能不能走 */
 export const exitOpen = (s: Pick<GameState, 'revealed'>, from: string, x: { to: string; hidden?: boolean }) => !x.hidden || (s.revealed ?? []).includes(exitKey(from, x.to))
+
+/**
+ * 这一局的世界：剧本 + 主持人临场加的 NPC 和物品。引擎、上下文、玩家视图都按它查实体。
+ * 没有临场实体时原样返回剧本
+ */
+export function worldOf(doc: WorldDoc, s: Pick<GameState, 'improvised'>): WorldDoc {
+  const x = s.improvised
+  if (!x || (!x.npcs.length && !x.items.length)) return doc
+  return { ...doc, npcs: [...doc.npcs, ...x.npcs], items: [...doc.items, ...x.items] }
+}
+/** 是不是主持人临场加的 */
+export const isImprovised = (s: Pick<GameState, 'improvised'>, id: string) => !!s.improvised && (s.improvised.npcs.some((n) => n.id === id) || s.improvised.items.some((i) => i.id === id))
+
+/** 这名玩家角色认不认识这个 NPC */
+export const knowsNpc = (p: Pick<PlayerState, 'knows'>, npc: string) => (p.knows ?? []).includes(npc)
+/** 玩家看到的 NPC 叫法：认识就是名字，不认识就是称呼 */
+export const npcLabel = (p: Pick<PlayerState, 'knows'>, n: { id: string; name: string }, st: Pick<NpcState, 'seenAs'> | undefined) => (knowsNpc(p, n.id) ? n.name : st?.seenAs?.trim() || '陌生人')

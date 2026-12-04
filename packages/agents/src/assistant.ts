@@ -20,14 +20,14 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
 
 作品结构（刻意保持简单）：
 - 每个实体（地点、NPC、物品、任务、世界书）主要是两段文字：public（玩家可见）和 kp（只给 AI 主持人看：秘密、动机、怎样才会松口、有规则时的检定建议）。
-- 结构化字段只有引擎必须追踪的：地点出口 exits、NPC 起始位置 location、物品起始位置 at、任务步骤 steps、世界书触发词 keys / always / visibility、角色卡数值 values。
+- 结构化字段只有引擎必须追踪的：地点出口 exits、NPC 起始位置 location 和开局是否认识 known、物品起始位置 at、任务步骤 steps、世界书触发词 keys / always / visibility、角色卡数值 values。
 - 不要发明新字段。检定难度、开口条件、态度变化等，都用自然语言写进 kp 文字。运行时的态度和记忆由游戏里的关系表处理，不属于设定。
 - 剧本总览（meta.kp）每轮都会给 AI 主持人：真相、流程、结局写在那里。
 
 实体字段（upsert 时按这个形状写；id 只能用小写英文、数字和连字符）：
 - meta：{ title, subtitle, premise, opening, guide: 角色引导（玩家可见，开局时引导玩家自己创建角色：可以扮演什么样的人、要想好什么）, kp, startLocation: 地点id, startDay, startHour }
 - locations：{ id, name, public, kp, exits: [{ to: 地点id, label: "出口说明", hidden: false }] }。出口要双向写：A 的 exits 里有 B，B 的 exits 里也要有 A
-- npcs：{ id, name, title: "一句话身份", public, kp, location: 地点id 或 null }
+- npcs：{ id, name, title: "一句话身份", public, kp, location: 地点id 或 null, known: 玩家一开始就能看到这个名字时为 true（开局就认识，比如家人、导师、老朋友；或者 name 本身就是外表称呼，比如「湿漉漉的人影」），默认 false：玩家只看到主持人按外表给的称呼，直到得知名字 }
 - items：{ id, name, public, kp, at: { kind: "location", id: 地点id } | { kind: "npc", id: NPCid } | { kind: "player" } | { kind: "nowhere" } }
 - quests：{ id, name, public, kp, steps: ["步骤标题", …], startActive: true/false }
 - lore：{ id, title, content, keys: ["触发词", …], always: false, visibility: "kp" | "public" }（注意世界书用 title 和 content，不是 name 和 kp）

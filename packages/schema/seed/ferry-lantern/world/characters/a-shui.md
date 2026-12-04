@@ -3,6 +3,7 @@ id: a-shui
 type: character
 title: 阿水
 role: 摆渡人的儿子
+known: true
 ---
 
 ## 玩家可见

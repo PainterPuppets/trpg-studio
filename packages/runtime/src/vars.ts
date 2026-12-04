@@ -122,6 +122,10 @@ export function migrateState(doc: WorldDoc, raw: unknown): GameState {
   for (const [id, n] of Object.entries(s.npcs) as [string, GameState['npcs'][string] & { damage?: number }][]) {
     if (!n.vars) s.npcs[id] = { location: n.location, status: n.status, vars: { wounds: n.damage ?? 0 } }
   }
+  // 旧存档没有「认识谁」：开局就认识的，加上关系表里打过交道的
+  for (const p of s.players as unknown as { id: string; knows?: string[] }[]) {
+    p.knows ??= [...new Set([...doc.npcs.filter((n) => n.known).map((n) => n.id), ...(s.relations ?? []).filter((r) => r.player === p.id).map((r) => r.npc)])]
+  }
   fillVars(doc, s)
   return s
 }

@@ -2,7 +2,7 @@
 // 角色卡按规则包的变量声明生成：只有 visibility 是 player 的变量才在这里。
 import { termsOf, type VarDef, type WorldDoc } from '@trpg/schema'
 
-import { clockLabel, exitOpen, type GameState, type VarValue, type Vars } from './state'
+import { clockLabel, exitOpen, type GameState, knowsNpc, npcLabel, type VarValue, type Vars, worldOf } from './state'
 import { migrateState } from './vars'
 
 export interface SheetEntry {
@@ -57,8 +57,9 @@ export function sheetOf(doc: WorldDoc, vars: Vars): SheetEntry[] {
     })
 }
 
-export function playerView(doc: WorldDoc, state: GameState): PlayerView {
-  const s = migrateState(doc, state)
+export function playerView(script: WorldDoc, state: GameState): PlayerView {
+  const s = migrateState(script, state)
+  const doc = worldOf(script, s)
   return {
     title: doc.meta.title,
     subtitle: doc.meta.subtitle,
@@ -82,7 +83,10 @@ export function playerView(doc: WorldDoc, state: GameState): PlayerView {
           name: l?.name ?? p.location,
           public: l?.public ?? '',
           exits: (l?.exits ?? []).filter((x) => exitOpen(s, p.location, x)).map((x) => ({ to: x.to, label: x.label, name: doc.locations.find((y) => y.id === x.to)?.name ?? x.to })),
-          npcs: doc.npcs.filter((n) => s.npcs[n.id]?.location === p.location).map((n) => ({ id: n.id, name: n.name, title: n.title, public: n.public, status: s.npcs[n.id].status })),
+          // 不认识的 NPC：只给称呼，名字和身份都不给（推荐行动和界面都只读这份视图）
+          npcs: doc.npcs
+            .filter((n) => s.npcs[n.id]?.location === p.location)
+            .map((n) => ({ id: n.id, name: npcLabel(p, n, s.npcs[n.id]), title: knowsNpc(p, n.id) ? n.title : '', public: n.public, status: s.npcs[n.id].status })),
           others: s.players.filter((o) => o.id !== p.id && o.location === p.location).map((o) => o.name),
         },
       }

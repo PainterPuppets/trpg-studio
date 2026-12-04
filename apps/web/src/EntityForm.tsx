@@ -206,6 +206,11 @@ export function EntityForm(props: {
             </select>
             <span className="hint">决定试玩时「在场的人」显示谁。之后的移动由 AI 通过引擎完成。</span>
           </label>
+          <label className="row" style={{ gap: 8 }}>
+            <input type="checkbox" checked={!!d.known} onChange={(e) => set('known', e.target.checked)} disabled={ro} style={{ width: 'auto' }} />
+            <span>{sp(`${T.character}一开始就能看到这个名字`)}</span>
+            <span className="hint">{sp(`开局就认识他，或者名字本身就是外表称呼（「湿漉漉的人影」）时勾上。不勾的话，${T.character}只看到${T.host}按外表给的称呼，直到得知他的名字`)}</span>
+          </label>
           {text('public', '玩家可见', '外貌、言行、第一印象——玩家一眼能知道的')}
           {kpText('kp', sp(`仅${T.host}与 AI 可见`), `秘密、动机、怎么扮演、什么情况下会松口、建议用什么检定。写成自然语言，不需要拆字段。对${T.character}的态度变化在游戏里由关系表记录。`, 12)}
         </>

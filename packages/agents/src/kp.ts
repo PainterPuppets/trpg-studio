@@ -1,7 +1,7 @@
 // AI KP：每轮拿到「此刻相关」的上下文，通过白名单命令改世界，最后用文字叙述。
 // 骰子、位置、物品、关系表、变量都在引擎里；AI 请求 → 引擎执行（可能拒绝）→ AI 根据结果叙述。
 // 工具 = 平台的世界命令 + 作品规则包里的工具脚本；系统提示 = 平台的主持协议 + 规则包的规则说明。
-import { buildKpContext, type ContextInfo, endOfTurn, execute, type GameEvent, type GameState, migrateState, Rejected, renderLocation, ScriptError, toolsFor } from '@trpg/runtime'
+import { buildKpContext, type ContextInfo, endOfTurn, execute, type GameEvent, type GameState, migrateState, Rejected, renderLocation, ScriptError, toolsFor, worldOf } from '@trpg/runtime'
 import type { WorldDoc } from '@trpg/schema'
 import { locate } from '@trpg/schema'
 import { z } from 'zod'
@@ -47,6 +47,9 @@ export const KP_PROTOCOL = `你是这场文字互动故事的主持人，用中�
 - 不要自己编骰子或规则结果。规则需要掷骰、改数值时调用相应的工具，拿到结果后再叙述。
 - 历史里之前回合的工具调用和结果，都是引擎真实执行过的记录（骰子是引擎掷的）。以它们为准，不要否认或推翻已经发生的检定。
 - 工具被拒绝说明那件事在这个世界里不成立（例如物品不在场），请据此改写叙述，不要硬来。
+- 叙述是故事本身：不要提引擎、工具、id、「被拒绝」这些幕后的东西。
+- 剧本没写到、但场面需要的小角色和小物件（路人、店员、随手递来的撬棍），用 improvise 临场加上，再照常使用；先看有没有现成的。关键线索、真相和结局以剧本为准，不要现编。
+- 玩家角色不认识的 NPC（本轮上下文里标了【玩家认知】）：叙述里只按外表称呼，不要说出名字和身份；他出场时用 set_npc 的 seenAs 给一个称呼，玩家角色得知他是谁时设 known=true。
 - 「仅主持人」的内容是秘密（作者写的设定里也可能叫「仅 KP」）：只有在玩家角色通过行动发现时才透露，并且用叙述呈现，不要照抄。
 - NPC 对玩家角色的态度和记忆写进关系表（relation）。见面时先看关系表：有记录就要体现出「认得你」。多名玩家角色时分别记。
 - 时间会流逝：搜索、查资料、赶路都要 advance_time。
@@ -163,7 +166,7 @@ function kpTools(doc: WorldDoc, get: () => GameState, set: (s: GameState) => voi
     description: '查看某个地点、NPC、物品、任务或世界书的完整设定（只读）。',
     input: z.object({ id: z.string() }),
     run: ({ id }) => {
-      const hit = locate(doc, id)
+      const hit = locate(worldOf(doc, get()), id)
       if (!hit) throw new Error(`没有 id 为「${id}」的设定`)
       const st = get()
       const extra = hit.kind === 'npcs' ? { 当前: st.npcs[id], 关系表: st.relations.filter((r) => r.npc === id) } : hit.kind === 'items' ? { 当前位置: st.items[id] } : {}

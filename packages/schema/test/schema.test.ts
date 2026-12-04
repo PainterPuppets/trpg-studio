@@ -7,8 +7,8 @@ describe('演示模组', () => {
   it('没有错误级问题', () => {
     expect(validate(seed).filter((i) => i.level === 'error')).toEqual([])
   })
-  it('每个 NPC 只有两段文字和位置，没有机制字段', () => {
-    expect(Object.keys(seed.npcs[0]).sort()).toEqual(['id', 'kp', 'location', 'name', 'public', 'title'])
+  it('每个 NPC 只有两段文字、位置和开局认不认识，没有机制字段', () => {
+    expect(Object.keys(seed.npcs[0]).sort()).toEqual(['id', 'known', 'kp', 'location', 'name', 'public', 'title'])
   })
 })
 

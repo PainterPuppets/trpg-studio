@@ -3,6 +3,7 @@ id: zhou-wanqing
 type: character
 title: 周晚晴
 role: 茶馆老板娘
+known: true
 at: teahouse
 ---
 
