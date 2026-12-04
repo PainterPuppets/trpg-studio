@@ -91,6 +91,22 @@ export interface GameState {
   done?: string[]
   /** 时间线：场景动作留下的事件。主持人还没「看到」的（seen=false）会在下一轮对话的上下文里给出 */
   timeline?: TimelineEvent[]
+  /** 已经触发过的触发器（id）。回退时随状态快照一起回去，所以会重新触发 */
+  fired?: string[]
+  /** 待发出的主动消息：引擎排队，服务端逐条发出（固定文字直接发；提示交给主持模型写） */
+  outbox?: Outgoing[]
+  /** 每个对话页玩家看到第几回合了（未读数 = 之后这个对话里新来的消息） */
+  read?: Record<string, number>
+}
+
+export interface Outgoing {
+  seq: number
+  /** 发在哪个对话页 */
+  page: string
+  /** 哪个触发器或动作发的 */
+  from: string
+  text: string
+  prompt: string
 }
 
 export interface TimelineEvent {
@@ -103,8 +119,12 @@ export interface TimelineEvent {
   text: string
   /** 在哪些页面上显示提示；空 = 所有对话页 */
   pages: string[]
-  /** 主持人已经在某一轮对话里看到过 */
+  /** 旧存档：主持人已经在某一轮对话里看到过（所有对话都算看到） */
   seen: boolean
+  /** 已经在哪些对话页的回合里交代过（每个对话对象分别交代） */
+  seenOn?: string[]
+  /** 是触发器写的（不是玩家点的动作） */
+  trigger?: string
 }
 
 export function initialState(doc: WorldDoc, investigatorIds: string[], seed: string | number): GameState {
@@ -148,6 +168,19 @@ export const clockLabel = (s: Pick<GameState, 'day' | 'minute'>) => {
   const m = s.minute % 60
   const part = h < 5 ? '深夜' : h < 11 ? '上午' : h < 13 ? '中午' : h < 18 ? '下午' : h < 22 ? '晚上' : '深夜'
   return `第${s.day}天 · ${part} ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+}
+
+/** 推进游戏时间：minutes 分钟，或到下一个 toHour 点（已过就是明天） */
+export function advanceClock(s: Pick<GameState, 'day' | 'minute'>, by: { minutes?: number; toHour?: number }): void {
+  let add = 0
+  if (by.minutes) add = by.minutes
+  else if (by.toHour !== undefined) {
+    const t = Math.round(by.toHour * 60)
+    add = t > s.minute ? t - s.minute : 24 * 60 - s.minute + t
+  }
+  const total = s.minute + add
+  s.day += Math.floor(total / (24 * 60))
+  s.minute = total % (24 * 60)
 }
 
 export const isNight = (s: Pick<GameState, 'minute'>) => s.minute >= 20 * 60 || s.minute < 5 * 60

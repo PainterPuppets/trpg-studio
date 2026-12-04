@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { Dice, parseDice } from './dice'
 import { Rejected } from './errors'
 import { compileError, runSandboxed, ScriptError } from './sandbox'
-import { clockLabel, exitKey, exitOpen, type GameState, type Place, type PlayerState, worldOf } from './state'
+import { advanceClock, clockLabel, exitKey, exitOpen, type GameState, type Place, type PlayerState, worldOf } from './state'
 import { coerce, defOf, initialVars, migrateState, ownerOf, writeVar } from './vars'
 
 export { Rejected } from './errors'
@@ -503,15 +503,8 @@ const RUN: { [N in CommandName]: Runner<N> } = {
   },
   advance_time(_doc, s, i, _dice, events) {
     const from = clockLabel(s)
-    let add: number
-    if (i.minutes) add = i.minutes
-    else if (i.toHour !== undefined) {
-      const t = Math.round(i.toHour * 60)
-      add = t > s.minute ? t - s.minute : 24 * 60 - s.minute + t
-    } else throw new Rejected('需要 minutes 或 toHour')
-    const total = s.minute + add
-    s.day += Math.floor(total / (24 * 60))
-    s.minute = total % (24 * 60)
+    if (!i.minutes && i.toHour === undefined) throw new Rejected('需要 minutes 或 toHour')
+    advanceClock(s, i)
     events.push({ type: 'time', from, to: clockLabel(s), reason: i.reason })
     return `时间：${from} → ${clockLabel(s)}`
   },

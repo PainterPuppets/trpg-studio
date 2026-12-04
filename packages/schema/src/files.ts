@@ -14,6 +14,7 @@
 //   rules/lib/<id>.js             /*--- type: lib ---*/    所有脚本共用的函数
 //   pages/<id>.html               <!--- type: page ---> 页面：开头的注释块是 YAML（名字、类型、说明），其余是 HTML
 //   actions/<id>.md               type: action     条件、效果在 frontmatter；正文是说明
+//   triggers/<id>.md              type: trigger    条件、到点时间、效果在 frontmatter；正文是说明
 //   assets/<id>.md                type: asset      素材的元信息（文件名、hash、提示词）；图片本体是旁边的 assets/<file>
 //   .studio/layout.json           编辑器地图坐标，只影响显示
 //
@@ -23,7 +24,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { z } from 'zod'
 
 import { validate } from './changes'
-import { type Action, type Asset, ENTITY_SCHEMA, type Entity, type Kind, KINDS, Meta, type Page, type Script, VarDef, WorldDoc } from './world'
+import { type Action, type Asset, type Trigger, ENTITY_SCHEMA, type Entity, type Kind, KINDS, Meta, type Page, type Script, VarDef, WorldDoc } from './world'
 
 /** 路径（相对模组根目录，用 /）→ 文本 */
 export type FileTree = Record<string, string>
@@ -35,9 +36,9 @@ export interface FileIssue {
   message: string
 }
 
-const TYPE_OF: Record<Kind, string> = { locations: 'place', npcs: 'character', items: 'item', quests: 'quest', lore: 'lore', investigators: 'investigator', vars: 'var', scripts: 'script', pages: 'page', actions: 'action', assets: 'asset' }
+const TYPE_OF: Record<Kind, string> = { locations: 'place', npcs: 'character', items: 'item', quests: 'quest', lore: 'lore', investigators: 'investigator', vars: 'var', scripts: 'script', pages: 'page', actions: 'action', triggers: 'trigger', assets: 'asset' }
 const KIND_OF: Record<string, Kind> = { ...Object.fromEntries(Object.entries(TYPE_OF).map(([k, t]) => [t, k as Kind])), tool: 'scripts', hook: 'scripts', lib: 'scripts' }
-const DIR: Record<Kind, string> = { locations: 'world/places', npcs: 'world/characters', items: 'world/items', quests: 'quests', lore: 'lore', investigators: 'investigators', vars: 'rules/vars', scripts: 'rules/tools', pages: 'pages', actions: 'actions', assets: 'assets' }
+const DIR: Record<Kind, string> = { locations: 'world/places', npcs: 'world/characters', items: 'world/items', quests: 'quests', lore: 'lore', investigators: 'investigators', vars: 'rules/vars', scripts: 'rules/tools', pages: 'pages', actions: 'actions', triggers: 'triggers', assets: 'assets' }
 const SCRIPT_DIR = { tool: 'rules/tools', hook: 'rules/hooks', lib: 'rules/lib' } as const
 export const LAYOUT_PATH = '.studio/layout.json'
 export const RULES_PATH = 'rules/rules.md'
@@ -172,7 +173,7 @@ export interface ParseResult {
 export function parseModule(files: FileTree): ParseResult {
   const issues: FileIssue[] = []
   const sources: Record<string, string> = {}
-  const raw: Record<Kind, Record<string, unknown>[]> = { locations: [], npcs: [], items: [], quests: [], lore: [], investigators: [], vars: [], scripts: [], pages: [], actions: [], assets: [] }
+  const raw: Record<Kind, Record<string, unknown>[]> = { locations: [], npcs: [], items: [], quests: [], lore: [], investigators: [], vars: [], scripts: [], pages: [], actions: [], triggers: [], assets: [] }
   let meta: Record<string, unknown> | null = null
   let rules: { ruleset: string; rules: string; terms?: Record<string, unknown> } | null = null
   const itemAt: { path: string; rec: Record<string, unknown>; at: string }[] = []
@@ -270,8 +271,9 @@ export function parseModule(files: FileTree): ParseResult {
       else if (at) itemAt.push({ path, rec, at })
     } else if (kind === 'quests') rec = { id, name: title, public: sec.public ?? '', kp: sec.kp ?? '', steps: listItems(sec.steps ?? ''), startActive: fm.start_active ?? false }
     else if (kind === 'lore') rec = { id, title, keys: fm.keys ?? [], always: fm.always ?? false, visibility: fm.visibility ?? 'kp', when: fm.when ?? [], scan: fm.scan, pages: fm.pages ?? [], content: body.trim() }
-    else if (kind === 'pages') rec = { id, name: title, kind: fm.kind, npc: str(fm.npc) ?? null, start: fm.start === true, description: str(fm.description)?.trim() ?? '', html: body.replace(/\s+$/, '') }
+    else if (kind === 'pages') rec = { id, name: title, kind: fm.kind, npc: str(fm.npc) ?? null, start: fm.start === true, description: str(fm.description)?.trim() ?? '', minutes: fm.minutes ?? 0, html: body.replace(/\s+$/, '') }
     else if (kind === 'actions') rec = { id, name: title, once: fm.once === true, when: fm.when ?? [], effects: fm.effects ?? [], description: body.trim() }
+    else if (kind === 'triggers') rec = { id, name: title, once: fm.once !== false, when: fm.when ?? [], at: fm.at === undefined || fm.at === null ? null : String(fm.at), effects: fm.effects ?? [], description: body.trim() }
     else if (kind === 'assets') rec = { id, name: title, file: str(fm.file), mime: fm.mime, hash: str(fm.hash), width: fm.width, height: fm.height, prompt: sec.prompt ?? '', alt: sec.alt ?? '' }
     else if (kind === 'vars')
       rec = {
@@ -393,7 +395,7 @@ export function renderEntity(kind: Kind, e: Entity): string {
     return file({ id: n.id, type, title: n.name, ...(n.title ? { role: n.title } : {}), ...(n.location ? { at: n.location } : {}), ...(n.known ? { known: true } : {}) }, pk(n))
   }
   if (kind === 'items') {
-    const i = e as Extract<Entity, { at: unknown }>
+    const i = e as Extract<Entity, { at: { kind: string } }>
     const at = i.at.kind === 'player' ? 'player' : i.at.kind === 'nowhere' ? undefined : i.at.id
     return file({ id: i.id, type, title: i.name, ...(at ? { at } : {}) }, pk(i))
   }
@@ -420,12 +422,16 @@ export function renderEntity(kind: Kind, e: Entity): string {
   }
   if (kind === 'pages') {
     const p = e as Page
-    const fm = { id: p.id, type, title: p.name, kind: p.kind, ...(p.npc ? { npc: p.npc } : {}), ...(p.start ? { start: true } : {}), ...(p.description ? { description: p.description } : {}) }
+    const fm = { id: p.id, type, title: p.name, kind: p.kind, ...(p.npc ? { npc: p.npc } : {}), ...(p.start ? { start: true } : {}), ...(p.minutes ? { minutes: p.minutes } : {}), ...(p.description ? { description: p.description } : {}) }
     return `<!---\n${yaml(fm)}\n--->\n${p.html.trim() ? `\n${p.html.replace(/\s+$/, '')}\n` : ''}`
   }
   if (kind === 'actions') {
     const a = e as Action
     return file({ id: a.id, type, title: a.name, ...(a.once ? { once: true } : {}), ...(a.when.length ? { when: a.when } : {}), ...(a.effects.length ? { effects: a.effects } : {}) }, a.description)
+  }
+  if (kind === 'triggers') {
+    const t = e as Trigger
+    return file({ id: t.id, type, title: t.name, ...(t.once ? {} : { once: false }), ...(t.at ? { at: t.at } : {}), ...(t.when.length ? { when: t.when } : {}), ...(t.effects.length ? { effects: t.effects } : {}) }, t.description)
   }
   if (kind === 'assets') {
     const a = e as Asset
@@ -556,6 +562,7 @@ export function normalizeDoc(doc: WorldDoc): WorldDoc {
     scripts: by(doc.scripts),
     pages: by(doc.pages),
     actions: by(doc.actions),
+    triggers: by(doc.triggers),
     assets: by(doc.assets),
   }
 }

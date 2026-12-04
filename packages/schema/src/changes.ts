@@ -3,7 +3,7 @@
 import { z } from 'zod'
 
 import { pageRefs } from './pages'
-import { type Condition, ENTITY_SCHEMA, type Entity, entityName, findEntity, Id, KINDS, type Kind, locate, Meta, WorldDoc } from './world'
+import { type Condition, type Effect, ENTITY_SCHEMA, type Entity, entityName, findEntity, Id, KINDS, type Kind, locate, Meta, WorldDoc } from './world'
 
 const KindEnum = z.enum(KINDS)
 
@@ -95,9 +95,15 @@ function cascadeDelete(doc: WorldDoc, id: string): WorldDoc {
     investigators: doc.investigators.map((v) => ({ ...v, items: v.items.filter((x) => x !== id) })),
     lore: doc.lore.map((x) => (x.pages.includes(id) ? { ...x, pages: x.pages.filter((p) => p !== id) } : x)),
     pages: doc.pages.map((p) => (p.npc === id ? { ...p, npc: null } : p)),
-    actions: doc.actions.map((a) => ({ ...a, effects: a.effects.map((e) => (e.do === 'event' && e.pages.includes(id) ? { ...e, pages: e.pages.filter((p) => p !== id) } : e)) })),
+    actions: doc.actions.map((a) => ({ ...a, effects: dropPageRefs(a.effects, id) })),
+    triggers: doc.triggers.map((t) => ({ ...t, effects: dropPageRefs(t.effects, id) })),
   }
 }
+/** 删掉一个页面后：提示不再显示在它上面；发到它上面的主动消息一并删掉 */
+const dropPageRefs = (effects: Effect[], id: string): Effect[] =>
+  effects.flatMap((e): Effect[] => (e.do === 'event' && e.pages.includes(id) ? [{ ...e, pages: e.pages.filter((p) => p !== id) }] : e.do === 'message' && e.page === id ? [] : [e]))
+/** 效果里用到 id 没有（变量、物品、页面） */
+const effectUses = (e: Effect, id: string) => ('var' in e && e.var === id) || ('item' in e && e.item === id) || (e.do === 'event' && e.pages.includes(id)) || (e.do === 'message' && e.page === id)
 
 /** 条件里用到的 id 能不能解析：变量或动作 */
 const condTargets = (doc: WorldDoc) => new Set([...doc.vars.map((v) => v.id), ...doc.actions.map((a) => a.id)])
@@ -118,7 +124,11 @@ export function references(doc: WorldDoc, id: string): { kind: Kind; id: string;
   }
   for (const a of doc.actions) {
     if (a.when.some((c) => c.var === id)) out.push({ kind: 'actions', id: a.id, name: a.name, how: '前置条件' })
-    if (a.effects.some((e) => ('var' in e && e.var === id) || ('item' in e && e.item === id) || (e.do === 'event' && e.pages.includes(id)))) out.push({ kind: 'actions', id: a.id, name: a.name, how: '效果' })
+    if (a.effects.some((e) => effectUses(e, id))) out.push({ kind: 'actions', id: a.id, name: a.name, how: '效果' })
+  }
+  for (const t of doc.triggers) {
+    if (t.when.some((c) => c.var === id)) out.push({ kind: 'triggers', id: t.id, name: t.name, how: '条件' })
+    if (t.effects.some((e) => effectUses(e, id))) out.push({ kind: 'triggers', id: t.id, name: t.name, how: '效果' })
   }
   for (const x of doc.lore) {
     if (x.when.some((c) => c.var === id)) out.push({ kind: 'lore', id: x.id, name: x.title, how: '使用条件' })
@@ -177,14 +187,31 @@ export function validate(doc: WorldDoc): Issue[] {
     if (!p.html.trim()) issues.push({ level: 'warn', ref, message: `页面「${p.name}」还是空的` })
   }
   if (doc.pages.filter((p) => p.start).length > 1) issues.push({ level: 'error', ref: { kind: 'meta', id: 'meta' }, message: `只能有一个开局页面（现在是 ${doc.pages.filter((p) => p.start).map((p) => p.name).join('、')}）` })
+  const effectIssues = (effects: Effect[], ref: { kind: Kind; id: string }, what: string) => {
+    for (const e of effects) {
+      if ((e.do === 'set' || e.do === 'add') && !doc.vars.some((v) => v.id === e.var)) issues.push({ level: 'error', ref, message: `${what}要改的变量「${e.var}」不存在` })
+      if ((e.do === 'give' || e.do === 'take') && seen.get(e.item) !== 'items') issues.push({ level: 'error', ref, message: `${what}用到的物品「${e.item}」不存在` })
+      if (e.do === 'event') for (const p of e.pages) if (!isPage(p)) issues.push({ level: 'error', ref, message: `${what}的提示要显示在不存在的页面「${p}」` })
+      if (e.do === 'message') {
+        const pg = doc.pages.find((p) => p.id === e.page)
+        if (!pg) issues.push({ level: 'error', ref, message: `${what}要在不存在的页面「${e.page}」上发消息` })
+        else if (pg.kind !== 'chat') issues.push({ level: 'error', ref, message: `${what}要在「${pg.name}」上发消息，但它不是对话页` })
+        if (!e.text.trim() && !e.prompt.trim()) issues.push({ level: 'error', ref, message: `${what}的主动消息要写 text（原样发出）或 prompt（让主持人写）` })
+      }
+      if (e.do === 'time' && !e.minutes && e.toHour === undefined) issues.push({ level: 'error', ref, message: `${what}推进时间要写 minutes 或 toHour` })
+    }
+  }
   for (const a of doc.actions) {
     const ref = { kind: 'actions' as const, id: a.id }
     condIssues(a.when, ref, `动作「${a.name}」`)
-    for (const e of a.effects) {
-      if ((e.do === 'set' || e.do === 'add') && !doc.vars.some((v) => v.id === e.var)) issues.push({ level: 'error', ref, message: `动作「${a.name}」要改的变量「${e.var}」不存在` })
-      if ((e.do === 'give' || e.do === 'take') && seen.get(e.item) !== 'items') issues.push({ level: 'error', ref, message: `动作「${a.name}」用到的物品「${e.item}」不存在` })
-      if (e.do === 'event') for (const p of e.pages) if (!isPage(p)) issues.push({ level: 'error', ref, message: `动作「${a.name}」的提示要显示在不存在的页面「${p}」` })
-    }
+    effectIssues(a.effects, ref, `动作「${a.name}」`)
+  }
+  for (const t of doc.triggers) {
+    const ref = { kind: 'triggers' as const, id: t.id }
+    condIssues(t.when, ref, `触发器「${t.name}」`)
+    effectIssues(t.effects, ref, `触发器「${t.name}」`)
+    if (!t.when.length && !t.at) issues.push({ level: 'warn', ref, message: `触发器「${t.name}」没有条件也没有时间，开局后第一次检查就会触发` })
+    if (!t.effects.length) issues.push({ level: 'warn', ref, message: `触发器「${t.name}」还没有效果` })
   }
   if (!doc.investigators.length) issues.push({ level: 'warn', message: '还没有调查员，试玩时无法选择角色' })
   // 一个隐藏出口都没有：玩家一开局就能在出口列表里看到所有去处，主持人也会直接带他过去

@@ -110,6 +110,8 @@ export const Page = z.object({
   start: z.boolean().default(false),
   /** 页面说明：给 AI 主持人和编辑 Agent 看（这个页面是什么、在这里怎么回应） */
   description: prose,
+  /** chat：玩家每发一条消息，游戏时间过去几分钟（0 = 不自动走，只靠主持人和动作推进） */
+  minutes: z.number().int().min(0).max(240).default(0),
   html: prose,
 })
 
@@ -122,6 +124,15 @@ export const Effect = z.discriminatedUnion('do', [
   z.object({ do: z.literal('take'), item: Id }),
   /** 记进时间线：主持人下一轮会看到；pages 上显示一条系统提示（不写 = 所有对话页） */
   z.object({ do: z.literal('event'), text: z.string().min(1), pages: z.array(Id).default([]) }),
+  /**
+   * 对话页上的对象主动发一条消息。text = 原样发出；prompt = 交给主持模型按当时的上下文写（写给主持人的提示，玩家看不到）。
+   * 两个都写时 text 优先
+   */
+  z.object({ do: z.literal('message'), page: Id, text: z.string().default(''), prompt: z.string().default('') }),
+  /** 推进游戏时间：minutes 分钟，或到下一个 toHour 点（例如 1 = 凌晨一点） */
+  z.object({ do: z.literal('time'), minutes: z.number().int().min(1).max(60 * 24).optional(), toHour: z.number().min(0).max(23.99).optional() }),
+  /** 这一局结束 */
+  z.object({ do: z.literal('end'), title: z.string().min(1), epilogue: z.string().default('') }),
 ])
 export type Effect = z.infer<typeof Effect>
 
@@ -134,6 +145,27 @@ export const Action = z.object({
   when: z.array(Condition).default([]),
   /** 只能做一次 */
   once: z.boolean().default(false),
+  effects: z.array(Effect).default([]),
+})
+
+/**
+ * 触发器：条件满足（并且到了 at 指定的游戏时间）时，引擎自动执行效果，不需要玩家点。
+ * 引擎在玩家点了动作、换了页面、每一回合结束之后检查。主动消息（message）由它发出
+ */
+export const Trigger = z.object({
+  id: Id,
+  name: z.string().min(1),
+  /** 给 AI 看：这件事在故事里意味着什么 */
+  description: prose,
+  when: z.array(Condition).default([]),
+  /** 游戏时间到了这个钟点才触发（"01:00"；从开局起算第一次到这个钟点） */
+  at: z
+    .string()
+    .regex(/^([01]?\d|2[0-3]):[0-5]\d$/)
+    .nullable()
+    .default(null),
+  /** 只触发一次（默认）；关掉后条件一直满足就每次检查都触发 */
+  once: z.boolean().default(true),
   effects: z.array(Effect).default([]),
 })
 
@@ -291,6 +323,7 @@ export const WorldDoc = z.object({
   scripts: z.array(Script).default([]),
   pages: z.array(Page).default([]),
   actions: z.array(Action).default([]),
+  triggers: z.array(Trigger).default([]),
   assets: z.array(Asset).default([]),
 })
 
@@ -308,15 +341,16 @@ export type ParamDef = z.infer<typeof ParamDef>
 export type Script = z.infer<typeof Script>
 export type Page = z.infer<typeof Page>
 export type Action = z.infer<typeof Action>
+export type Trigger = z.infer<typeof Trigger>
 export type Asset = z.infer<typeof Asset>
 export type WorldDoc = z.infer<typeof WorldDoc>
 
-export const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators', 'vars', 'scripts', 'pages', 'actions', 'assets'] as const
+export const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators', 'vars', 'scripts', 'pages', 'actions', 'triggers', 'assets'] as const
 /** 世界设定（地图、人物、物品……）和规则（变量、脚本）分开显示 */
 export const WORLD_KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators'] as const
 export const RULE_KINDS = ['vars', 'scripts'] as const
 /** 玩家看到的界面：页面、动作、素材 */
-export const UI_KINDS = ['pages', 'actions', 'assets'] as const
+export const UI_KINDS = ['pages', 'actions', 'triggers', 'assets'] as const
 export type Kind = (typeof KINDS)[number]
 export const KIND_LABEL: Record<Kind | 'meta', string> = {
   meta: '剧本总览',
@@ -330,6 +364,7 @@ export const KIND_LABEL: Record<Kind | 'meta', string> = {
   scripts: '脚本',
   pages: '页面',
   actions: '动作',
+  triggers: '触发器',
   assets: '素材',
 }
 /** 实体类型的显示名：「角色」随规则包的叫法（CoC 叫调查员） */
@@ -345,10 +380,11 @@ export const ENTITY_SCHEMA = {
   scripts: Script,
   pages: Page,
   actions: Action,
+  triggers: Trigger,
   assets: Asset,
 } as const
 
-export type Entity = Location | Npc | Item | Quest | Lore | Investigator | VarDef | Script | Page | Action | Asset
+export type Entity = Location | Npc | Item | Quest | Lore | Investigator | VarDef | Script | Page | Action | Trigger | Asset
 export const entityName = (e: Entity): string => ('name' in e ? e.name : e.title)
 
 export function findEntity(doc: WorldDoc, kind: Kind, id: string): Entity | undefined {

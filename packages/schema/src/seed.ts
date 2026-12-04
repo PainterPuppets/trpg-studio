@@ -66,6 +66,7 @@ function bare(title: string, investigator: boolean): WorldDoc {
     scripts: [],
     pages: [],
     actions: [],
+    triggers: [],
     assets: [],
   }
 }
