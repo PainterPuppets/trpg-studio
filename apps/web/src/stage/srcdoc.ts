@@ -7,6 +7,8 @@ export interface StageState {
   items: string[]
   done: string[]
   turn: number
+  /** 每个对话页一条消息线：{ page, name, npcName, last, unread, typing }（联系人列表用） */
+  threads?: { page: string; name: string; npc: string | null; npcName: string | null; last: string; unread: number; typing: boolean }[]
 }
 export interface ChatMsg {
   id: string

@@ -437,3 +437,14 @@ textarea.code { font-family: var(--mono, ui-monospace, monospace); font-size: 12
 .assetview { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .assetview img { max-width: 260px; max-height: 420px; border-radius: 10px; border: 1px solid var(--line); background: #0c1311; }
 @media (max-width: 1280px) { .pageedit { grid-template-columns: 1fr; } .pageedit-preview { position: static; } }
+/* 试玩：别的联系人发来的通知（像手机横幅）、结局 */
+.stage-phone { position: relative; }
+.stage-notice { position: absolute; left: 10px; right: 10px; top: 10px; z-index: 30; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 14px; border: 0; border-radius: 16px; background: rgba(30,30,34,.92); color: #fff; text-align: left; font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.35); backdrop-filter: blur(10px); animation: notice-in .3s ease-out; cursor: pointer; }
+.stage-notice span { opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.stage-m .stage-notice { position: fixed; }
+@keyframes notice-in { from { transform: translateY(-120%); } }
+.stage-ending { position: absolute; inset: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 32px; background: rgba(8,12,11,.86); color: var(--ink); text-align: center; backdrop-filter: blur(6px); }
+.stage-ending h2 { margin: 0; font-family: var(--serif, serif); color: var(--brass); }
+.stage-ending p { margin: 0; line-height: 1.7; white-space: pre-wrap; }
+.stage-m .stage-ending { position: fixed; }
+.ctx-note { padding: 8px 10px; border: 1px solid rgba(127,209,189,.35); border-radius: 8px; background: rgba(127,209,189,.07); font-size: 13px; line-height: 1.6; }

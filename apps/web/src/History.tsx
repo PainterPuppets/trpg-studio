@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { type EntityDiff, get, post, type WorkInfo, type WorldDoc } from './api'
 import { Header, navigate, StartPlay, useToast } from './shell'
-import { FIELD_LABEL, TextDiff } from './TextDiff'
+import { fieldLabel, TextDiff } from './TextDiff'
 
 export function History({ workId }: { workId: string }) {
   const [info, setInfo] = useState<WorkInfo | null>(null)
@@ -129,7 +129,7 @@ function DiffList({ diff }: { diff: EntityDiff[] }) {
             d.fields.map((f) => (
               <div className="cs-item" key={f.field}>
                 <span className="mute" style={{ fontSize: 12 }}>
-                  {FIELD_LABEL[f.field] ?? f.field}
+                  {fieldLabel(f.field, d.kind)}
                 </span>
                 <TextDiff before={f.before} after={f.after} />
               </div>

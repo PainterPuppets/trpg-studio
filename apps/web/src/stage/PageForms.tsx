@@ -31,7 +31,7 @@ export function CondField({ doc, label, hint, value, onChange, readOnly }: { doc
       {value.map((c, i) => (
         <div className="row" key={i} style={{ gap: 6 }}>
           <select value={c.var} onChange={(e) => put(i, { var: e.target.value })} disabled={readOnly} aria-label="条件变量" style={{ flex: 2 }}>
-            {!doc.vars.some((v) => v.id === c.var) && !doc.actions.some((a) => a.id === c.var) && <option value={c.var}>{c.var}（不存在）</option>}
+            {!doc.vars.some((v) => v.id === c.var) && !doc.actions.some((a) => a.id === c.var) && !doc.triggers.some((t) => t.id === c.var) && <option value={c.var}>{c.var}（不存在）</option>}
             <optgroup label="变量">
               {doc.vars.filter((v) => v.scope === 'game').map((v) => (
                 <option key={v.id} value={v.id}>
@@ -46,6 +46,15 @@ export function CondField({ doc, label, hint, value, onChange, readOnly }: { doc
                 </option>
               ))}
             </optgroup>
+            {doc.triggers.length > 0 && (
+              <optgroup label="触发过的触发器">
+                {doc.triggers.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    已触发：{t.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
           <select value={c.op} onChange={(e) => put(i, { op: e.target.value })} disabled={readOnly} aria-label="比较" style={{ width: 70 }}>
             {['=', '!=', '>', '>=', '<', '<='].map((o) => (
@@ -162,6 +171,15 @@ export function PageFields({ doc, d, set, readOnly, onAsk }: { doc: WorldDoc; d:
             </select>
           </label>
         )}
+        {d.kind === 'chat' && (
+          <label className="field" style={{ width: 150 }}>
+            <span className="label">每条消息过去</span>
+            <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+              <input type="number" min={0} max={240} value={d.minutes ?? 0} onChange={(e) => set('minutes', Math.max(0, Number(e.target.value) || 0))} readOnly={readOnly} aria-label="每条消息过去几分钟" />
+              <span className="dim">分钟</span>
+            </div>
+          </label>
+        )}
         <label className="row" style={{ gap: 8 }}>
           <input type="checkbox" style={{ width: 'auto' }} checked={!!d.start} onChange={(e) => set('start', e.target.checked)} disabled={readOnly} />
           开局停在这一页
@@ -231,7 +249,8 @@ export function PageFields({ doc, d, set, readOnly, onAsk }: { doc: WorldDoc; d:
   )
 }
 
-const EFFECT_HINT = '每一项是一个效果：{"do":"set","var":"变量","value":true}、{"do":"add","var":"favor","value":5}、{"do":"give","item":"物品"}、{"do":"take","item":"物品"}、{"do":"event","text":"你把夜宵放在了客厅桌上","pages":["dm"]}。event 的文字会出现在 pages 指定的页面上（比如私信里的一行提示），并在下一轮对话时告诉 AI。'
+const EFFECT_HINT =
+  '每一项是一个效果：{"do":"set","var":"变量","value":true}、{"do":"add","var":"favor","value":5}、{"do":"give","item":"物品"}、{"do":"take","item":"物品"}、{"do":"event","text":"你把夜宵放在了客厅桌上","pages":["dm"]}、{"do":"message","page":"dm","prompt":"阿柚下播了，想约玩家吃夜宵但不好意思直说"}（对方主动发消息；写 text 就原样发）、{"do":"time","minutes":30}、{"do":"end","title":"结局名","epilogue":"尾声"}。event 的文字会出现在 pages 指定的页面上（比如私信里的一行提示），并在下一轮对话时告诉 AI。'
 
 export function ActionFields({ doc, d, set, readOnly, json }: { doc: WorldDoc; d: Rec; set: (k: string, v: unknown) => void; readOnly?: boolean; json: (label: string, value: unknown, onChange: (v: unknown) => void, rows: number, hint: string) => React.ReactNode }) {
   const usedBy = doc.pages.filter((p) => pageRefs(p.html).actions.some((r) => r.id === d.id))
@@ -255,6 +274,50 @@ export function ActionFields({ doc, d, set, readOnly, json }: { doc: WorldDoc; d
         <span className="label">哪些页面触发它</span>
         <div className="row" style={{ gap: 6 }}>{usedBy.length ? usedBy.map((p) => <span key={p.id} className="chip">{p.name}</span>) : <span className="mute">还没有页面用到它</span>}</div>
       </div>
+    </>
+  )
+}
+
+/** 触发器：什么时候（条件 + 到点时间）、做什么（效果，主动消息也在这里） */
+export function TriggerFields({ doc, d, set, readOnly, json }: { doc: WorldDoc; d: Rec; set: (k: string, v: unknown) => void; readOnly?: boolean; json: (label: string, value: unknown, onChange: (v: unknown) => void, rows: number, hint: string) => React.ReactNode }) {
+  const usedIn = doc.triggers.filter((t) => t.id !== d.id && t.when.some((c) => c.var === d.id))
+  return (
+    <>
+      <label className="field">
+        <span className="label">名称</span>
+        <input value={d.name ?? ''} onChange={(e) => set('name', e.target.value)} readOnly={readOnly} aria-label="名称" />
+      </label>
+      <label className="field">
+        <span className="label">说明 · 给 AI 看</span>
+        <textarea rows={2} value={d.description ?? ''} onChange={(e) => set('description', e.target.value)} readOnly={readOnly} aria-label="触发器说明" />
+      </label>
+      <div className="row" style={{ alignItems: 'flex-end' }}>
+        <label className="field" style={{ width: 170 }}>
+          <span className="label">到点（游戏时间）</span>
+          <input type="time" value={d.at ?? ''} onChange={(e) => set('at', e.target.value || null)} readOnly={readOnly} aria-label="到点时间" />
+        </label>
+        <label className="row" style={{ gap: 8 }}>
+          <input type="checkbox" style={{ width: 'auto' }} checked={d.once !== false} onChange={(e) => set('once', e.target.checked)} disabled={readOnly} />
+          只触发一次
+        </label>
+      </div>
+      <span className="hint" style={{ marginTop: -6 }}>
+        开局是 {String(Math.floor(doc.meta.startHour)).padStart(2, '0')}:{String(Math.round((doc.meta.startHour % 1) * 60)).padStart(2, '0')}，填的钟点按开局之后第一次到算（填 01:00 就是当晚的凌晨一点）。不填 = 不看时间。游戏时间靠对话页的「每条消息过去几分钟」、动作的 time 效果和主持人推进。
+      </span>
+      <CondField doc={doc} label="条件（全部满足）" hint="变量、做过的动作、触发过的触发器都可以作条件。引擎在玩家点了动作、换了页面、每一回合之后检查。" value={d.when ?? []} onChange={(v) => set('when', v)} readOnly={readOnly} />
+      {json('效果（JSON 数组，由引擎执行）', d.effects, (v) => set('effects', v ?? []), 8, EFFECT_HINT)}
+      {usedIn.length > 0 && (
+        <div className="field">
+          <span className="label">以它为条件的触发器</span>
+          <div className="row" style={{ gap: 6 }}>
+            {usedIn.map((t) => (
+              <span key={t.id} className="chip">
+                {t.name}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
     </>
   )
 }

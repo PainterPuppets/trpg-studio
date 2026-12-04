@@ -58,6 +58,28 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
   useEffect(() => {
     loadKp().catch(() => {})
   }, [p])
+  // 对方正在输入（主动消息生成中）：隔一会儿再取一次，直到发完
+  useEffect(() => {
+    if (!p.running || busy) return
+    const t = setTimeout(() => reload().catch(() => {}), 900)
+    return () => clearTimeout(t)
+  }, [p, busy])
+  // 别的联系人发来新消息（玩家不在那个对话里）：像手机通知一样弹一条，点了过去
+  const [notice, setNotice] = useState<{ page: string; name: string; text: string } | null>(null)
+  const seenIdx = useRef(Math.max(...initial.turns.map((t) => t.idx)))
+  useEffect(() => {
+    const fresh = p.turns.filter((t) => t.idx > seenIdx.current)
+    if (!fresh.length) return
+    seenIdx.current = Math.max(...fresh.map((t) => t.idx))
+    const other = [...fresh].reverse().find((t) => !t.input && t.page && t.page !== stage.page)
+    const th = other && stage.state.threads.find((x) => x.page === other.page)
+    if (other && th) setNotice({ page: th.page, name: th.npcName ?? th.name, text: th.last })
+  }, [p])
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(null), 6000)
+    return () => clearTimeout(t)
+  }, [notice])
   useEffect(() => {
     if (error) {
       toast.show(error.message.replace(/^\{"error":"(.*)"\}$/, '$1'))
@@ -89,23 +111,25 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
     })
     // 最后一回合之后（还没聊）的提示
     for (const n of notices.filter((x) => x.turn > lastIdx)) if (!out.some((o) => o.id === `n-${n.seq}`)) out.push({ id: `n-${n.seq}`, role: 'notice', text: n.text })
-    return { messages: out, busy }
+    return { messages: out, busy: busy || stage.typing === page.id }
   }, [messages, busy, p, page.id])
 
   const act = async (action: string, el?: string) => {
     const r = await post<ActResult>(`/play/${saveId}/act`, { action, element: el, page: page.id })
-    setP(r)
+    apply(r)
     return { ok: r.ok, reason: r.reason }
   }
   const goto = async (to: string) => {
     try {
-      setP(await post<PlayPayload>(`/play/${saveId}/goto`, { page: to }))
+      apply(await post<PlayPayload>(`/play/${saveId}/goto`, { page: to }))
+      setNotice(null)
     } catch (e) {
       toast.show(e)
     }
   }
   const send = (text: string) => {
     if (busy || noKp) return
+    if (p.running) return toast.show(`${stage.state.threads.find((x) => x.typing)?.npcName ?? '对方'}正在输入，等这条消息发完`)
     sendMessage({ text })
   }
 
@@ -157,6 +181,12 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
                 {ctx.model ?? ''} · 页面 {stage.pages.find((x) => x.id === ctx.page)?.name ?? ctx.page ?? '—'}
               </span>
             </div>
+            {ctx.proactive && (
+              <div className="ctx-note">
+                这一轮玩家没说话：触发器「{kp.triggers.find((t) => t.id === ctx.proactive!.from)?.name ?? ctx.proactive.from}」让对方主动发消息
+                {ctx.proactive.fixed ? '（固定文字，没调用模型）' : `，给主持人的提示：${ctx.proactive.prompt}`}
+              </div>
+            )}
             <span className="label">世界书 · 这一轮进没进上下文</span>
             <ul className="lorechecks" data-testid="lore-checks">
               {(ctx.lore ?? []).map((l) => (
@@ -209,6 +239,32 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
       )}
       {panel === 'state' && (
         <div className="field">
+          <span className="label">触发器 · 现在会不会触发</span>
+          <ul className="lorechecks" data-testid="trigger-checks">
+            {kp.triggers.length === 0 && <li className="mute">这部作品没有触发器</li>}
+            {kp.triggers.map((t) => (
+              <li key={t.id} className={t.fired ? 'hit' : 'miss'}>
+                <span className="chip">{t.fired ? '触发过' : '未触发'}</span>
+                <strong>{t.name}</strong>
+                {t.at && <span className="dim"> · {t.at}</span>}
+                <span className="dim">{t.reason}</span>
+              </li>
+            ))}
+          </ul>
+          {(kp.outbox.length > 0 || stage.pumpError) && (
+            <>
+              <span className="label">排队中的主动消息</span>
+              {stage.pumpError && <div className="cs-bad">{stage.pumpError}</div>}
+              <ul className="lorechecks">
+                {kp.outbox.map((o) => (
+                  <li key={o.seq} className="miss">
+                    <span className="chip">{stage.pages.find((x) => x.id === o.page)?.name ?? o.page}</span>
+                    {o.text || `（提示）${o.prompt}`}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <span className="label">页面能读到的状态（studio.state）</span>
           <pre className="mono ctxtext">{JSON.stringify(stage.state, null, 2)}</pre>
           <span className="label">跳到页面</span>
@@ -237,12 +293,34 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
     />
   )
   const backToEditor = () => navigate(`/w/${p.save.work_id}`)
+  /** 盖在页面上的：别的联系人发来的通知、结局 */
+  const overlay = (
+    <>
+      {notice && (
+        <button type="button" className="stage-notice" onClick={() => goto(notice.page)} data-testid="stage-notice">
+          <strong>{notice.name}</strong>
+          <span>{notice.text}</span>
+        </button>
+      )}
+      {stage.ended && (
+        <div className="stage-ending" data-testid="stage-ending">
+          <span className="label">结局</span>
+          <h2>{stage.ended.title}</h2>
+          {stage.ended.epilogue && <p>{stage.ended.epilogue}</p>}
+          <button className="btn" type="button" onClick={backToEditor}>
+            回到编辑器
+          </button>
+        </div>
+      )}
+    </>
+  )
 
   if (mobile)
     return (
       <div className="stage-m">
         {noKp && page.kind === 'chat' && <NotConnected role="kp" />}
         {frame}
+        {overlay}
         <button className="stage-fab" type="button" onClick={() => setSheet(true)} aria-label="创作者视角">
           视角
         </button>
@@ -286,7 +364,10 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
       <div className="stage">
         <div className="stage-phone-wrap">
           {noKp && page.kind === 'chat' && <NotConnected role="kp" />}
-          <div className="stage-phone">{frame}</div>
+          <div className="stage-phone">
+            {frame}
+            {overlay}
+          </div>
           <span className="mute" style={{ fontSize: 12 }}>
             手机宽度 390 · 当前页面：{page.name}（{page.kind === 'chat' ? '对话页' : '场景页'}）
           </span>

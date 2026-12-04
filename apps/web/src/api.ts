@@ -97,8 +97,23 @@ export interface StagePayload {
   page: string
   pages: { id: string; name: string; kind: 'chat' | 'scene'; npc: string | null; npcName: string | null; html: string; notices: { seq: number; turn: number; text: string }[] }[]
   assets: Record<string, string>
-  state: { vars: Record<string, unknown>; items: string[]; done: string[]; turn: number }
+  state: { vars: Record<string, unknown>; items: string[]; done: string[]; turn: number; threads: StageThread[] }
   actions: { id: string; name: string }[]
+  /** 对方正在输入的对话页 */
+  typing: string | null
+  /** 主动消息发不出去的原因 */
+  pumpError: string | null
+  ended: { title: string; epilogue: string } | null
+}
+/** 一个对话页的消息线（联系人列表、通知用） */
+export interface StageThread {
+  page: string
+  name: string
+  npc: string | null
+  npcName: string | null
+  last: string
+  unread: number
+  typing: boolean
 }
 export interface PlayPayload {
   save: { id: string; label: string; version: number; session_id: string | null; work_id: string }
@@ -130,7 +145,13 @@ export interface KpPayload {
       lore?: LoreCheck[]
       events?: { seq: number; page: string | null; text: string }[]
       page?: string
+      /** 对方主动发来的消息：哪个触发器、提示是什么、是不是固定文字 */
+      proactive?: { from: string; prompt: string; fixed: boolean }
     } | null
   }[]
   actions: { id: number; afterTurn: number; page: string | null; element: string | null; action: string; ok: boolean; detail: unknown; at: string }[]
+  /** 每个触发器现在的情况 */
+  triggers: { id: string; name: string; at: string | null; fired: boolean; due: boolean; reason: string }[]
+  /** 排队中的主动消息 */
+  outbox: { seq: number; page: string; from: string; text: string; prompt: string }[]
 }

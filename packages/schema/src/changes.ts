@@ -105,8 +105,8 @@ const dropPageRefs = (effects: Effect[], id: string): Effect[] =>
 /** 效果里用到 id 没有（变量、物品、页面） */
 const effectUses = (e: Effect, id: string) => ('var' in e && e.var === id) || ('item' in e && e.item === id) || (e.do === 'event' && e.pages.includes(id)) || (e.do === 'message' && e.page === id)
 
-/** 条件里用到的 id 能不能解析：变量或动作 */
-const condTargets = (doc: WorldDoc) => new Set([...doc.vars.map((v) => v.id), ...doc.actions.map((a) => a.id)])
+/** 条件里用到的 id 能不能解析：变量、动作（做过）、触发器（触发过） */
+const condTargets = (doc: WorldDoc) => new Set([...doc.vars.map((v) => v.id), ...doc.actions.map((a) => a.id), ...doc.triggers.map((t) => t.id)])
 
 /** 谁引用了这个 id（删除前给作者看） */
 export function references(doc: WorldDoc, id: string): { kind: Kind; id: string; name: string; how: string }[] {
@@ -164,7 +164,7 @@ export function validate(doc: WorldDoc): Issue[] {
     for (const it of v.items) if (seen.get(it) !== 'items') issues.push({ level: 'error', ref: { kind: 'investigators', id: v.id }, message: `${v.name} 的随身物品「${it}」不存在` })
   const targets = condTargets(doc)
   const condIssues = (conds: Condition[], ref: { kind: Kind; id: string }, what: string) => {
-    for (const c of conds) if (!targets.has(c.var)) issues.push({ level: 'error', ref, message: `${what}的条件引用了不存在的变量或动作「${c.var}」` })
+    for (const c of conds) if (!targets.has(c.var)) issues.push({ level: 'error', ref, message: `${what}的条件引用了不存在的变量、动作或触发器「${c.var}」` })
   }
   const isPage = (id: string) => seen.get(id) === 'pages'
   for (const lo of doc.lore) {
@@ -184,7 +184,8 @@ export function validate(doc: WorldDoc): Issue[] {
     const els = new Map<string, number>()
     for (const e of r.elements) els.set(e.id, (els.get(e.id) ?? 0) + 1)
     for (const [el, n] of els) if (n > 1) issues.push({ level: 'warn', ref, message: `页面「${p.name}」里 data-el="${el}" 出现了 ${n} 次，编辑器定位元素时会混淆` })
-    if (!p.html.trim()) issues.push({ level: 'warn', ref, message: `页面「${p.name}」还是空的` })
+    // 对话页留空时用平台的默认聊天外壳，不算空
+    if (!p.html.trim() && p.kind !== 'chat') issues.push({ level: 'warn', ref, message: `页面「${p.name}」还是空的` })
   }
   if (doc.pages.filter((p) => p.start).length > 1) issues.push({ level: 'error', ref: { kind: 'meta', id: 'meta' }, message: `只能有一个开局页面（现在是 ${doc.pages.filter((p) => p.start).map((p) => p.name).join('、')}）` })
   const effectIssues = (effects: Effect[], ref: { kind: Kind; id: string }, what: string) => {

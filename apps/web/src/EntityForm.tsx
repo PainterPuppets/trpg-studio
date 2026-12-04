@@ -4,9 +4,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { kindLabel, references, sp, termsOf } from '@trpg/schema'
 
 import type { Change, Issue, SessionPayload, WorldDoc } from './api'
-import { ActionFields, AssetFields, LoreExtra, PageFields } from './stage/PageForms'
+import { ActionFields, AssetFields, LoreExtra, PageFields, TriggerFields } from './stage/PageForms'
 
-type Kind = 'locations' | 'npcs' | 'items' | 'quests' | 'lore' | 'investigators' | 'vars' | 'scripts' | 'pages' | 'actions' | 'assets'
+type Kind = 'locations' | 'npcs' | 'items' | 'quests' | 'lore' | 'investigators' | 'vars' | 'scripts' | 'pages' | 'actions' | 'triggers' | 'assets'
 type Rec = Record<string, any>
 
 export function EntityForm(props: {
@@ -304,6 +304,14 @@ export function EntityForm(props: {
       {kind === 'pages' && <PageFields doc={doc} d={d} set={set} readOnly={ro} onAsk={props.onAsk} />}
       {kind === 'actions' && (
         <ActionFields doc={doc} d={d} set={set} readOnly={ro} json={(label, value, onChange, rows, hint) => (
+          <>
+            <JsonField label={label} value={value} onChange={onChange} readOnly={ro} rows={rows} />
+            <span className="hint" style={{ marginTop: -6 }}>{hint}</span>
+          </>
+        )} />
+      )}
+      {kind === 'triggers' && (
+        <TriggerFields doc={doc} d={d} set={set} readOnly={ro} json={(label, value, onChange, rows, hint) => (
           <>
             <JsonField label={label} value={value} onChange={onChange} readOnly={ro} rows={rows} />
             <span className="hint" style={{ marginTop: -6 }}>{hint}</span>

@@ -78,6 +78,8 @@ export function TextDiff({ before, after }: { before: unknown; after: unknown })
   )
 }
 
+/** 字段的显示名：同名字段在不同类型里意思不同时按类型区分（物品的 at 是位置，触发器的 at 是时间） */
+export const fieldLabel = (field: string, kind?: string) => (kind === 'triggers' ? ({ at: '到点时间', once: '只触发一次', when: '条件' } as Record<string, string>)[field] : undefined) ?? (kind === 'pages' && field === 'minutes' ? '每条消息过去几分钟' : undefined) ?? FIELD_LABEL[field] ?? field
 export const FIELD_LABEL: Record<string, string> = {
   public: '玩家可见',
   kp: '仅主持人',

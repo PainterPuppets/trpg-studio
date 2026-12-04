@@ -10,7 +10,7 @@ import { type AttachmentInfo, type Changeset, del, get, patch, post, put, type S
 import { CopyButton, isSendKey, Markdown, ScrollToBottom, useAutosize, useCoarse, useDraft, useElapsed, useStickToBottom } from './chat-ui'
 import { modelsChanged, type Provider, shortModel } from './Settings'
 import { openSettings, useMode } from './shell'
-import { FIELD_LABEL, TextDiff } from './TextDiff'
+import { fieldLabel, TextDiff } from './TextDiff'
 
 // 模式照 Claude Code：自动（≈ 自动接受编辑）/ 逐条确认 / 先出计划 / 问答，Shift+Tab 轮换
 type Mode = 'auto' | 'ask' | 'plan' | 'edit'
@@ -20,7 +20,7 @@ const MODE_LABEL: Record<Mode, string> = { auto: '自动', ask: '问答', plan: 
 const MODE_HINT: Record<Mode, string> = { auto: '修改直接写进草稿，可以撤回；点「保存」才进剧本', edit: '提出修改后等你逐条接受', plan: '先列计划，你确认后再提修改', ask: '只回答问题，不提修改' }
 const MODE_ICON: Record<Mode, 'bolt' | 'check' | 'list' | 'chat'> = { auto: 'bolt', edit: 'check', plan: 'list', ask: 'chat' }
 const MODE_KEY = 'agent.mode.v2'
-const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators', 'pages', 'actions', 'assets'] as const
+const KINDS = ['locations', 'npcs', 'items', 'quests', 'lore', 'investigators', 'pages', 'actions', 'triggers', 'assets'] as const
 
 /** 存的是带前缀的原文（系统提示靠模式前缀区分问答 / 计划 / 直接改）；显示时拆成「引用 / 模式 / 正文」 */
 function parseUser(raw: string): { refs: string[]; mode: Mode | null; text: string } {
@@ -1179,14 +1179,14 @@ function ChangesetCard({ cs, onDecide, onUndo, onRetry }: { cs: Changeset; onDec
             </label>
             {c.op === 'edit' ? (
               <div className="cs-f">
-                <span className="mute">{FIELD_LABEL[c.field] ?? c.field} · 局部替换</span>
+                <span className="mute">{fieldLabel(c.field, kind)} · 局部替换</span>
                 <TextDiff before={c.old_text} after={c.new_text} />
               </div>
             ) : d?.fields
               .filter((f) => f.field !== 'id')
               .map((f) => (
                 <div className="cs-f" key={f.field}>
-                  <span className="mute">{FIELD_LABEL[f.field] ?? f.field}</span>
+                  <span className="mute">{fieldLabel(f.field, kind)}</span>
                   <TextDiff before={f.before} after={f.after} />
                 </div>
               ))}
