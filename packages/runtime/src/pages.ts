@@ -1,11 +1,11 @@
 // 页面和动作：玩家在场景页上点一个元素 → 引擎执行对应的动作（不经过模型）→ 状态和时间线更新。
 // 触发器：条件满足（到了时间）时引擎自己执行效果，主动消息先进发件箱，由服务端逐条发出。
 // 条件也在这里求值：动作的前置条件、触发器的条件、世界书的使用条件用的是同一套。
-import type { Condition, Effect, Lore, Trigger, WorldDoc } from '@trpg/schema'
+import { type Action, type Condition, type Effect, type Lore, type Npc, pageRefs, type Trigger, type WorldDoc } from '@trpg/schema'
 
 import { execute } from './commands'
 import { Rejected } from './errors'
-import { advanceClock, clockLabel, type GameState, type TimelineEvent, type VarValue } from './state'
+import { advanceClock, clockLabel, type GameState, type TimelineEvent, type VarValue, worldOf } from './state'
 import { migrateState, writeVar } from './vars'
 
 /** 条件里的 var：动作 id（做过 = true）、触发器 id（触发过 = true）、整局变量，或第一名玩家角色的变量 */
@@ -45,18 +45,63 @@ export interface ActionResult {
   changes: string[]
 }
 
-/** 执行一个动作。不存在、做过了（once）、条件不满足都拒绝，状态不变 */
-export function performAction(doc: WorldDoc, state: GameState, actionId: string, from?: string): ActionResult {
+/**
+ * 谁在做：玩家在画面上点（默认）；主持人按玩家的话替他执行（host）；主持人扮演某个 NPC 执行（npc）
+ */
+export type Actor = { kind: 'player' } | { kind: 'host' } | { kind: 'npc'; id: string }
+
+/**
+ * 动作在哪能做：引用它的、属于地点的场景页所在的地点。null = 哪里都行（没有页面引用它，或者引用它的页面不属于地点，比如手机）
+ */
+export function actionPlaces(doc: WorldDoc, id: string): string[] | null {
+  const pages = doc.pages.filter((p) => p.kind !== 'part' && pageRefs(p.html).actions.some((x) => x.id === id))
+  if (!pages.length || pages.some((p) => !(p.kind === 'scene' && p.place))) return null
+  return [...new Set(pages.map((p) => p.place as string))]
+}
+
+/** 这个动作此刻能不能由 actor 做；不能时给出原因 */
+export function actionBlocked(doc: WorldDoc, s: GameState, a: Action, actor: Actor = { kind: 'player' }): string | null {
+  if (s.ended) return '这局已经结束了'
+  if (actor.kind === 'npc') {
+    if (!a.by.includes(actor.id)) return `「${a.name}」不是 ${doc.npcs.find((n) => n.id === actor.id)?.name ?? actor.id} 能做的事`
+  } else {
+    if (!a.by.includes('player')) return `「${a.name}」不是玩家角色能做的事`
+    if (actor.kind === 'host') {
+      if (a.manual) return `「${a.name}」只能玩家自己在画面上点`
+      const at = actionPlaces(doc, a.id)
+      const here = s.players[0]?.location
+      if (at && !at.includes(here)) return `「${a.name}」要在${at.map((x) => doc.locations.find((l) => l.id === x)?.name ?? x).join('或')}才能做，玩家角色现在在${doc.locations.find((l) => l.id === here)?.name ?? here}`
+    }
+  }
+  if (a.once && (s.done ?? []).includes(a.id)) return `「${a.name}」已经做过了`
+  const failed = failedConditions(doc, s, a.when)
+  if (failed.length) return `「${a.name}」现在做不了：${failed.map((f) => `${condLabel(f.cond)}（现在是 ${JSON.stringify(f.actual)}）`).join('；')}`
+  return null
+}
+
+/**
+ * 主持人此刻能执行的动作（每轮上下文里列出来）：替玩家执行的，和 npcs 里这些 NPC 能做的。条件不满足、不在那里的不列
+ */
+export function hostActions(doc: WorldDoc, s: GameState, npcs: string[]): { action: Action; actor: Actor }[] {
+  const out: { action: Action; actor: Actor }[] = []
+  for (const a of doc.actions) {
+    if (!actionBlocked(doc, s, a, { kind: 'host' })) out.push({ action: a, actor: { kind: 'host' } })
+    for (const n of npcs) if (!actionBlocked(doc, s, a, { kind: 'npc', id: n })) out.push({ action: a, actor: { kind: 'npc', id: n } })
+  }
+  return out
+}
+
+/** 执行一个动作。不存在、做过了（once）、条件不满足、不是 actor 能做的都拒绝，状态不变 */
+export function performAction(doc: WorldDoc, state: GameState, actionId: string, from?: string, actor: Actor = { kind: 'player' }): ActionResult {
   const a = doc.actions.find((x) => x.id === actionId)
   if (!a) throw new Rejected(`没有动作「${actionId}」`)
   const s = migrateState(doc, state)
   s.done ??= []
   s.timeline ??= []
-  if (s.ended) throw new Rejected('这局已经结束了')
-  if (a.once && s.done.includes(a.id)) throw new Rejected(`「${a.name}」已经做过了`)
-  const failed = failedConditions(doc, s, a.when)
-  if (failed.length) throw new Rejected(`「${a.name}」现在做不了：${failed.map((f) => `${condLabel(f.cond)}（现在是 ${JSON.stringify(f.actual)}）`).join('；')}`)
-  const { events, changes } = applyEffects(doc, s, a.effects, { action: a.id, page: from ?? screenOf(doc, s) })
+  const blocked = actionBlocked(doc, s, a, actor)
+  if (blocked) throw new Rejected(blocked)
+  const by = actor.kind === 'host' ? 'host' : actor.kind === 'npc' ? actor.id : undefined
+  const { events, changes } = applyEffects(doc, s, a.effects, { action: a.id, page: from ?? screenOf(doc, s), ...(by ? { by } : {}) })
   if (!s.done.includes(a.id)) s.done.push(a.id)
   return { state: s, events, changes }
 }
@@ -65,7 +110,7 @@ export function performAction(doc: WorldDoc, state: GameState, actionId: string,
  * 按顺序执行效果（动作和触发器共用），直接改 s。
  * message 只进发件箱（服务端发出）；end 结束这一局
  */
-export function applyEffects(doc: WorldDoc, s: GameState, effects: Effect[], src: { action?: string; trigger?: string; page: string | null }): { events: TimelineEvent[]; changes: string[] } {
+export function applyEffects(doc: WorldDoc, s: GameState, effects: Effect[], src: { action?: string; trigger?: string; page: string | null; by?: string }): { events: TimelineEvent[]; changes: string[] } {
   s.timeline ??= []
   const p1 = s.players[0]
   const events: TimelineEvent[] = []
@@ -84,12 +129,18 @@ export function applyEffects(doc: WorldDoc, s: GameState, effects: Effect[], src
       s.items[e.item] = { kind: 'nowhere' }
       changes.push(`失去 ${e.item}`)
     } else if (e.do === 'event') {
-      const ev: TimelineEvent = { seq: ++s.seq, turn: s.turn, page: src.page, action: src.action ?? src.trigger ?? '', text: e.text, pages: e.pages, seen: false, seenOn: [], ...(src.trigger ? { trigger: src.trigger } : {}) }
+      const ev: TimelineEvent = { seq: ++s.seq, turn: s.turn, page: src.page, action: src.action ?? src.trigger ?? '', text: e.text, pages: e.pages, seen: false, seenOn: [], ...(src.trigger ? { trigger: src.trigger } : {}), ...(src.by ? { by: src.by } : {}) }
       s.timeline.push(ev)
       events.push(ev)
     } else if (e.do === 'message') {
       ;(s.outbox ??= []).push({ seq: ++s.seq, page: e.page, from: src.trigger ?? src.action ?? '', text: e.text, prompt: e.prompt })
       changes.push(`排队一条主动消息 → ${e.page}`)
+    } else if (e.do === 'move') {
+      const st = s.npcs[e.npc]
+      if (!st) continue
+      const from = st.location
+      st.location = e.to
+      changes.push(`${e.npc}：${from ?? '不在场'} → ${e.to ?? '离场'}`)
     } else if (e.do === 'time') {
       const from = clockLabel(s)
       advanceClock(s, e)
@@ -222,8 +273,29 @@ export function turnPage(doc: WorldDoc, t: { idx: number; context?: unknown }): 
   return (doc.pages.find((x) => x.start && x.kind === 'chat') ?? doc.pages.find((x) => x.kind === 'chat'))?.id ?? null
 }
 
-/** 作品有不止一个对话页：主持人只回放当前对话的回合 */
-export const hasThreads = (doc: WorldDoc) => doc.pages.filter((p) => p.kind === 'chat').length > 1
+/** 能说话的页面：对话页（私信、群聊）和属于地点的场景页（面对面） */
+export const talkPages = (doc: WorldDoc) => doc.pages.filter((p) => p.kind === 'chat' || (p.kind === 'scene' && !!p.place))
+
+/** 作品有不止一个能说话的页面：每个是一条消息线，主持人只回放当前这条的回合 */
+export const hasThreads = (doc: WorldDoc) => talkPages(doc).length > 1
+
+/**
+ * 一段对话里有谁（不算玩家）：私信是那个 NPC；群聊是群成员；面对面是此刻和玩家在同一个地点的 NPC
+ */
+export function participants(script: WorldDoc, s: GameState, pageId: string): Npc[] {
+  const doc = worldOf(script, s)
+  const p = doc.pages.find((x) => x.id === pageId)
+  if (!p) return []
+  if (p.kind === 'chat') return (p.members.length ? p.members : p.npc ? [p.npc] : []).flatMap((id) => doc.npcs.filter((n) => n.id === id))
+  if (p.kind === 'scene' && p.place) return doc.npcs.filter((n) => s.npcs[n.id]?.location === p.place)
+  return []
+}
+
+/** 多人说话（群聊、面对面）：回复里每段要写明是谁说的 */
+export const isMultiTalk = (doc: WorldDoc, pageId: string | null | undefined) => {
+  const p = pageId ? doc.pages.find((x) => x.id === pageId) : undefined
+  return !!p && ((p.kind === 'chat' && p.members.length > 0) || (p.kind === 'scene' && !!p.place))
+}
 
 // ---------- 世界书：命中与否、原因 ----------
 

@@ -271,8 +271,8 @@ export function parseModule(files: FileTree): ParseResult {
       else if (at) itemAt.push({ path, rec, at })
     } else if (kind === 'quests') rec = { id, name: title, public: sec.public ?? '', kp: sec.kp ?? '', steps: listItems(sec.steps ?? ''), startActive: fm.start_active ?? false }
     else if (kind === 'lore') rec = { id, title, keys: fm.keys ?? [], always: fm.always ?? false, visibility: fm.visibility ?? 'kp', when: fm.when ?? [], scan: fm.scan, content: body.trim() }
-    else if (kind === 'pages') rec = { id, name: title, kind: fm.kind, npc: str(fm.npc) ?? null, place: str(fm.place) ?? null, start: fm.start === true, description: str(fm.description)?.trim() ?? '', minutes: fm.minutes ?? 0, html: body.replace(/\s+$/, '') }
-    else if (kind === 'actions') rec = { id, name: title, once: fm.once === true, when: fm.when ?? [], effects: fm.effects ?? [], description: body.trim() }
+    else if (kind === 'pages') rec = { id, name: title, kind: fm.kind, npc: str(fm.npc) ?? null, members: fm.members ?? [], place: str(fm.place) ?? null, start: fm.start === true, description: str(fm.description)?.trim() ?? '', minutes: fm.minutes ?? 0, html: body.replace(/\s+$/, '') }
+    else if (kind === 'actions') rec = { id, name: title, once: fm.once === true, by: fm.by ?? ['player'], manual: fm.manual === true, when: fm.when ?? [], effects: fm.effects ?? [], description: body.trim() }
     else if (kind === 'triggers') rec = { id, name: title, once: fm.once !== false, when: fm.when ?? [], at: fm.at === undefined || fm.at === null ? null : String(fm.at), effects: fm.effects ?? [], description: body.trim() }
     else if (kind === 'assets') rec = { id, name: title, file: str(fm.file), mime: fm.mime, hash: str(fm.hash), width: fm.width, height: fm.height, ...(fm.layer ? { layer: fm.layer } : {}), prompt: sec.prompt ?? '', alt: sec.alt ?? '' }
     else if (kind === 'vars')
@@ -421,12 +421,12 @@ export function renderEntity(kind: Kind, e: Entity): string {
   }
   if (kind === 'pages') {
     const p = e as Page
-    const fm = { id: p.id, type, title: p.name, kind: p.kind, ...(p.npc ? { npc: p.npc } : {}), ...(p.place ? { place: p.place } : {}), ...(p.start ? { start: true } : {}), ...(p.minutes ? { minutes: p.minutes } : {}), ...(p.description ? { description: p.description } : {}) }
+    const fm = { id: p.id, type, title: p.name, kind: p.kind, ...(p.npc ? { npc: p.npc } : {}), ...(p.members.length ? { members: p.members } : {}), ...(p.place ? { place: p.place } : {}), ...(p.start ? { start: true } : {}), ...(p.minutes ? { minutes: p.minutes } : {}), ...(p.description ? { description: p.description } : {}) }
     return `<!---\n${yaml(fm)}\n--->\n${p.html.trim() ? `\n${p.html.replace(/\s+$/, '')}\n` : ''}`
   }
   if (kind === 'actions') {
     const a = e as Action
-    return file({ id: a.id, type, title: a.name, ...(a.once ? { once: true } : {}), ...(a.when.length ? { when: a.when } : {}), ...(a.effects.length ? { effects: a.effects } : {}) }, a.description)
+    return file({ id: a.id, type, title: a.name, ...(a.once ? { once: true } : {}), ...(a.by.length === 1 && a.by[0] === 'player' ? {} : { by: a.by }), ...(a.manual ? { manual: true } : {}), ...(a.when.length ? { when: a.when } : {}), ...(a.effects.length ? { effects: a.effects } : {}) }, a.description)
   }
   if (kind === 'triggers') {
     const t = e as Trigger

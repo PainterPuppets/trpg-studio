@@ -105,6 +105,8 @@ export const Page = z.object({
   kind: z.enum(['chat', 'scene', 'part']).default('scene'),
   /** chat：和谁对话 */
   npc: Id.nullable().default(null),
+  /** chat：群聊的成员（写了就是群聊，npc 不用写）。群里的人都看得到群里说的话 */
+  members: z.array(Id).default([]),
   /** scene：这是哪个地点的画面。写了以后，玩家人在这个地点时看到的就是它；打开它 = 走到这个地点 */
   place: Id.nullable().default(null),
   /** 开局停在这个页面 */
@@ -130,6 +132,8 @@ export const Effect = z.discriminatedUnion('do', [
    * 两个都写时 text 优先
    */
   z.object({ do: z.literal('message'), page: Id, text: z.string().default(''), prompt: z.string().default('') }),
+  /** NPC 走到某个地点（to = null：离场）。走到玩家所在的地方，就能和玩家面对面说话 */
+  z.object({ do: z.literal('move'), npc: Id, to: Id.nullable() }),
   /** 推进游戏时间：minutes 分钟，或到下一个 toHour 点（例如 1 = 凌晨一点） */
   z.object({ do: z.literal('time'), minutes: z.number().int().min(1).max(60 * 24).optional(), toHour: z.number().min(0).max(23.99).optional() }),
   /** 这一局结束 */
@@ -146,6 +150,13 @@ export const Action = z.object({
   when: z.array(Condition).default([]),
   /** 只能做一次 */
   once: z.boolean().default(false),
+  /**
+   * 谁能做：player = 玩家角色（在画面上点，或者玩家说了要做、主持人替他执行）；NPC id = 这个 NPC（主持人扮演他时执行）。
+   * 不写 = 只有玩家
+   */
+  by: z.array(Id).default(['player']),
+  /** 只能玩家亲手点：主持人不能替玩家执行（结局选择、花钱这类关键决定） */
+  manual: z.boolean().default(false),
   effects: z.array(Effect).default([]),
 })
 

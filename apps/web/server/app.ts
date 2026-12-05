@@ -1,7 +1,7 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
 import { editPrompt, envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
 import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
-import { advanceClock, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, migrateState, noticesFor, performAction, playerView, Rejected, runTriggers, sceneOf, screenOf, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
+import { advanceClock, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, npcLabel, talkPages, worldOf, migrateState, noticesFor, performAction, playerView, Rejected, runTriggers, sceneOf, screenOf, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, KIND_LABEL, staleFor, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
 import { NO_RULESET, roommateHistory, RULESETS, STARTERS } from '@trpg/schema/seed'
 import { readFileSync } from 'node:fs'
@@ -791,6 +791,7 @@ export function createApp(opts: AppOptions) {
       let narration = item.text.trim()
       let context: Record<string, unknown> = { page: item.page }
       let told: number[] = []
+      let acted: { action: string; as: string }[] = []
       if (!narration) {
         let kp: ReturnType<typeof kpModel>
         try {
@@ -814,9 +815,21 @@ export function createApp(opts: AppOptions) {
         narration = r.narration
         context = { ...r.context, model: kp.ref }
         told = (r.context.events ?? []).map((e) => e.seq)
+        acted = r.calls.filter((x) => x.name === 'perform_action' && !x.isError).map((x) => x.input as { action: string; as: string })
       }
       // 提交：重新读状态，只改这条消息相关的
-      const fresh = migrateState(doc, db.save(saveId).state)
+      let fresh = migrateState(doc, db.save(saveId).state)
+      // 对方发消息时自己做了的动作（只能是他自己的动作）：在最新的状态上重做一遍，做不了就算了
+      for (const x of acted) {
+        try {
+          const done = performAction(doc, fresh, x.action, item.page, { kind: 'npc', id: x.as })
+          for (const e of done.events) (e.seenOn ??= []).push(item.page)
+          fresh = done.state
+          db.logAction(saveId, { afterTurn: fresh.turn, page: item.page, element: null, action: x.action, ok: true, detail: { by: x.as, changes: done.changes, events: done.events.map((e) => e.text) } })
+        } catch (e) {
+          if (!(e instanceof Rejected)) throw e
+        }
+      }
       fresh.turn += 1
       fresh.outbox = (fresh.outbox ?? []).filter((o) => o.seq !== item.seq)
       for (const e of fresh.timeline ?? []) if (told.includes(e.seq)) hasThreads(doc) ? (e.seenOn ??= []).includes(item.page) || e.seenOn.push(item.page) : (e.seen = true)
@@ -864,6 +877,11 @@ export function createApp(opts: AppOptions) {
   const stageOf = (saveId: string, doc: WorldDoc, s: GameState, turns: ReturnType<typeof db.turns>) => {
     // 每个对话页一条消息线：最后一条、未读数（玩家看到之后对方新发来的）、对方是不是正在输入
     const shown = screenOf(doc, s)
+    const world = worldOf(doc, s)
+    const label = (id: string) => {
+      const n = world.npcs.find((x) => x.id === id)
+      return n && s.players[0] ? npcLabel(s.players[0], n, s.npcs[id]) : (n?.name ?? id)
+    }
     const threads = doc.pages
       .filter((p) => p.kind === 'chat')
       .map((p) => {
@@ -878,7 +896,19 @@ export function createApp(opts: AppOptions) {
     const charVars = Object.fromEntries(Object.entries(p1?.vars ?? {}).filter(([k]) => doc.vars.find((v) => v.id === k)?.visibility === 'player'))
     return {
       page: shown ?? doc.pages[0].id,
-      pages: doc.pages.map((p) => ({ id: p.id, name: p.name, kind: p.kind, npc: p.npc, npcName: doc.npcs.find((n) => n.id === p.npc)?.name ?? null, html: p.html, notices: noticesFor(doc, s, p.id).map((e) => ({ seq: e.seq, turn: e.turn, text: e.text })) })),
+      pages: doc.pages.map((p) => ({
+        id: p.id,
+        name: p.name,
+        kind: p.kind,
+        npc: p.npc,
+        npcName: doc.npcs.find((n) => n.id === p.npc)?.name ?? null,
+        members: p.members.map((m) => ({ id: m, name: label(m) })),
+        place: p.place,
+        html: p.html,
+        notices: noticesFor(doc, s, p.id).map((e) => ({ seq: e.seq, turn: e.turn, text: e.text })),
+      })),
+      /** 每个人在玩家眼里叫什么（不认识的只给称呼）：多人对话按「名字：」拆分说话人时用 */
+      people: world.npcs.map((n) => ({ id: n.id, name: label(n.id) })),
       assets: Object.fromEntries(doc.assets.map((a) => [a.id, `/api/blobs/${a.hash}`])),
       state: {
         vars: { ...charVars, ...visibleVars },
@@ -891,6 +921,8 @@ export function createApp(opts: AppOptions) {
         threads,
         /** 人所在地点的场景页（收起手机之类的界面时回到这里）；所在地点没有画面时是 null */
         scene: sceneOf(doc, s),
+        /** 和玩家在同一个地点的人：面对面能说话的 */
+        present: world.npcs.filter((n) => s.npcs[n.id]?.location === s.players[0]?.location).map((n) => ({ id: n.id, name: label(n.id) })),
       },
       actions: doc.actions.map((a) => ({ id: a.id, name: a.name })),
       /** 对方正在输入的对话页 */
@@ -946,7 +978,8 @@ export function createApp(opts: AppOptions) {
     const model = kp.model
     const rec = (t: (typeof history)[number]): TurnRecord => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(sv.doc, t) })
     // 多个对话页：主持人只回放这个对话里的回合（房东不知道你和阿柚聊了什么）；前情提要是整局的，这时不用
-    const thread = sv.doc.pages.length && hasThreads(sv.doc) ? (base.page ?? null) : null
+    const thread = sv.doc.pages.length && hasThreads(sv.doc) ? screenOf(sv.doc, base) : null
+    if (thread && !talkPages(sv.doc).some((p) => p.id === thread)) throw new Conflict('这个页面上不能说话')
     if (thread) history = history.filter((t) => turnPage(sv.doc, t) === thread)
     // 前情提要：回退到它总结的回合之前，它就作废了
     let recap = thread ? null : db.recap(saveId)
@@ -991,9 +1024,15 @@ export function createApp(opts: AppOptions) {
     const pgId = screenOf(sv.doc, r.state)
     const pg = pgId ? sv.doc.pages.find((p) => p.id === pgId) : undefined
     if (pg?.kind === 'chat' && pg.minutes) advanceClock(r.state, { minutes: pg.minutes })
-    if (pg?.kind === 'chat') r.state.read = { ...r.state.read, [pg.id]: r.state.turn }
+    if (pg && talkPages(sv.doc).includes(pg)) r.state.read = { ...r.state.read, [pg.id]: r.state.turn }
     if (sv.doc.pages.length) r.state.page = (db.save(saveId).state as GameState).page ?? r.state.page
     const t = { player, input, narration: r.narration, events: r.events, calls: r.calls, context: { ...r.context, model: kp.ref, recap: recap ?? undefined }, parts: timelineParts(sv.doc, r.timeline, r.state) }
+    // 主持人执行的动作也记进动作记录（创作者视角）：谁做的、在哪
+    for (const x of r.calls) {
+      if (x.name !== 'perform_action') continue
+      const i = x.input as { action?: string; as?: string }
+      db.logAction(saveId, { afterTurn: base.turn, page: pgId, element: null, action: i.action ?? '', ok: !x.isError, detail: x.isError ? { by: i.as || 'host', reason: x.result } : { by: i.as || 'host', result: x.result } })
+    }
     return req.regenerate ? db.replaceLastTurn(saveId, last!.idx, t, r.state) : db.appendTurn(saveId, t, r.state)
   }
 
@@ -1137,7 +1176,8 @@ export function createApp(opts: AppOptions) {
     try {
       const s = gotoPage(sv.doc, sv.state as GameState, body.page)
       // 打开对话页 = 看过了这个对话里的消息
-      if (sv.doc.pages.find((p) => p.id === body.page)?.kind === 'chat') s.read = { ...s.read, [body.page]: s.turn }
+      const shown = screenOf(sv.doc, s)
+      if (shown && talkPages(sv.doc).some((p) => p.id === shown)) s.read = { ...s.read, [shown]: s.turn }
       db.setState(saveId, s)
     } catch (e) {
       if (e instanceof Rejected) throw new Conflict(e.message)

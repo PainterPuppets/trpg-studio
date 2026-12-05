@@ -12,11 +12,11 @@ const doc = () => {
   d.npcs.push({ id: 'ayou', name: '阿柚', title: '', public: '', kp: '', location: 'start', known: true }, { id: 'aunt', name: '王阿姨', title: '', public: '', kp: '', location: null, known: true })
   d.vars.push({ id: 'snack', name: '夜宵已放下', scope: 'game', type: 'boolean', initial: false } as never, { id: 'favor', name: '好感', scope: 'game', type: 'number', initial: 30 } as never)
   d.pages.push(
-    { id: 'dm', name: '私信', kind: 'chat', npc: 'ayou', place: null, start: true, description: '', minutes: 10, html: '' },
-    { id: 'aunt-dm', name: '房东', kind: 'chat', npc: 'aunt', place: null, start: false, description: '', minutes: 10, html: '' },
-    { id: 'room', name: '客厅', kind: 'scene', npc: null, place: null, start: false, description: '', minutes: 0, html: '' },
+    { id: 'dm', name: '私信', kind: 'chat', npc: 'ayou', members: [], place: null, start: true, description: '', minutes: 10, html: '' },
+    { id: 'aunt-dm', name: '房东', kind: 'chat', npc: 'aunt', members: [], place: null, start: false, description: '', minutes: 10, html: '' },
+    { id: 'room', name: '客厅', kind: 'scene', npc: null, members: [], place: null, start: false, description: '', minutes: 0, html: '' },
   )
-  d.actions.push({ id: 'put', name: '放下', description: '', when: [], once: true, effects: [{ do: 'set', var: 'snack', value: true }, { do: 'event', text: '你把夜宵放在了客厅桌上', pages: ['dm'] }] })
+  d.actions.push({ id: 'put', name: '放下', description: '', when: [], once: true, by: ['player'], manual: false, effects: [{ do: 'set', var: 'snack', value: true }, { do: 'event', text: '你把夜宵放在了客厅桌上', pages: ['dm'] }] })
   const t = (x: { id: string } & Record<string, unknown>) => Trigger.parse({ name: x.id, ...x })
   d.triggers.push(
     t({ id: 'rent', at: '23:00', effects: [{ do: 'message', page: 'aunt-dm', text: '小林啊，房租记得哦' }] }),

@@ -122,3 +122,19 @@ export function partCycle(parts: Record<string, string>): string[] | null {
   }
   return null
 }
+
+/**
+ * 多人对话的一段回复拆成「谁说的 + 说了什么」：按空行分段，段首是「名字：」的算这个人说的，
+ * 没有名字的段落是旁白（动作、环境）。单人对话把所有段落都算给 single。
+ * 回合里存的是原文，拆分只在显示的时候做，所以换成别的格式（比如说话工具）不用改存档
+ */
+export function speakerBlocks(text: string, people: { id: string; name: string }[], single?: { id: string; name: string } | null): { who: { id: string; name: string } | null; text: string }[] {
+  const blocks = text.split(/\n{2,}/).map((x) => x.trim()).filter(Boolean)
+  if (single) return blocks.map((t) => ({ who: single, text: t }))
+  const byName = [...people].sort((a, b) => b.name.length - a.name.length)
+  return blocks.map((t) => {
+    const m = t.match(/^[【\[]?([^：:\]】\n]{1,16})[】\]]?\s*[：:]\s*([\s\S]*)$/)
+    const who = m ? byName.find((p) => p.name === m[1].trim() || p.id === m[1].trim()) : undefined
+    return who && m ? { who, text: m[2].trim() } : { who: null, text: t }
+  })
+}

@@ -19,10 +19,10 @@ function doc(): WorldDoc {
     npcs: [{ id: 'ayou', name: '阿柚', title: '主播室友', public: '', kp: '', location: 'start', known: true }],
     vars: [{ id: 'snack_delivered', name: '夜宵已放下', scope: 'game', type: 'boolean', initial: false, visibility: 'player', context: true, format: '', kpEditable: false, description: '' }],
     pages: [
-      { id: 'dm', name: '私信', kind: 'chat', npc: 'ayou', place: null, start: true, description: '', minutes: 0, html: '<div id="chat"></div>' },
-      { id: 'living-room', name: '客厅', kind: 'scene', npc: null, place: null, start: false, description: '', minutes: 0, html: room },
+      { id: 'dm', name: '私信', kind: 'chat', npc: 'ayou', members: [], place: null, start: true, description: '', minutes: 0, html: '<div id="chat"></div>' },
+      { id: 'living-room', name: '客厅', kind: 'scene', npc: null, members: [], place: null, start: false, description: '', minutes: 0, html: room },
     ],
-    actions: [{ id: 'place-snack', name: '放下夜宵', description: '', when: [], once: true, effects: [{ do: 'set', var: 'snack_delivered', value: true }, { do: 'event', text: '你把夜宵放在客厅桌上', pages: ['dm'] }] }],
+    actions: [{ id: 'place-snack', name: '放下夜宵', description: '', when: [], once: true, by: ['player'], manual: false, effects: [{ do: 'set', var: 'snack_delivered', value: true }, { do: 'event', text: '你把夜宵放在客厅桌上', pages: ['dm'] }] }],
     assets: [{ id: 'living-room-bg', name: '客厅背景', file: 'living-room.jpg', mime: 'image/jpeg', hash: 'abcdef0123456789', prompt: '夜晚的客厅', alt: '' }],
   }
 }
@@ -89,8 +89,8 @@ describe('页面片段', () => {
       ...d,
       pages: [
         ...d.pages.map((p) => (p.id === 'living-room' ? { ...p, html: `<studio-part name="shell">${room}</studio-part>` } : p)),
-        { id: 'shell', name: '手机外框', kind: 'part', npc: null, place: null, start: false, description: '', minutes: 0, html: shell },
-        { id: 'homebar', name: 'Home 条', kind: 'part', npc: null, place: null, start: false, description: '', minutes: 0, html: homebar },
+        { id: 'shell', name: '手机外框', kind: 'part', npc: null, members: [], place: null, start: false, description: '', minutes: 0, html: shell },
+        { id: 'homebar', name: 'Home 条', kind: 'part', npc: null, members: [], place: null, start: false, description: '', minutes: 0, html: homebar },
       ],
     }
     expect(validate(withParts).filter((i) => i.level === 'error')).toEqual([])

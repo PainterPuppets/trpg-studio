@@ -14,11 +14,18 @@ export interface StageState {
   time?: string
   /** 每个对话页一条消息线：{ page, name, npcName, last, unread, typing }（联系人列表用） */
   threads?: { page: string; name: string; npc: string | null; npcName: string | null; last: string; unread: number; typing: boolean }[]
+  /** 人所在地点的场景页 */
+  scene?: string | null
+  /** 此刻和玩家在同一个地点的人（面对面能说话的） */
+  present?: { id: string; name: string }[]
 }
 export interface ChatMsg {
   id: string
-  role: 'user' | 'npc' | 'notice'
+  /** narration：面对面时的动作、环境描写（不是谁说的话） */
+  role: 'user' | 'npc' | 'notice' | 'narration'
   text: string
+  /** 谁说的（npc 消息）：群聊、面对面时每条不一样 */
+  from?: { id: string; name: string } | null
   streaming?: boolean
   /** 这个页面打开之后才到的消息（打开时已有的历史是 false）。页面可以只给它们做逐条出现的效果 */
   fresh?: boolean
@@ -29,6 +36,10 @@ export interface FrameInit {
   state: StageState
   assets: Record<string, string>
   npc: { id: string; name: string } | null
+  /** 页面名（群聊的群名） */
+  title?: string
+  /** 群聊成员 */
+  members?: { id: string; name: string }[]
   /** play：玩家在玩；edit：编辑器预览，点元素是「选中」而不是执行 */
   mode: 'play' | 'edit'
   /** 对话页：打开时已有的消息。页面脚本一开始就能读到历史，不用等第一次 change */
@@ -49,6 +60,8 @@ export const DEFAULT_CHAT_HTML = `<style>
   .npc { align-self:flex-start; background:var(--them); border-top-left-radius:4px; }
   .user { align-self:flex-end; background:var(--me); border-top-right-radius:4px; }
   .notice { align-self:center; font-size:12px; color:var(--sub); background:#e9e5df; border-radius:999px; padding:3px 12px; }
+  .narration { align-self:center; max-width:88%; font-size:13px; color:var(--sub); font-style:italic; text-align:center; }
+  .who { align-self:flex-start; font-size:12px; color:var(--sub); margin:2px 0 -4px 6px; }
   .typing { align-self:flex-start; color:var(--sub); font-size:13px; padding:4px 8px; }
   form { display:flex; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); background:#fff; border-top:1px solid #e6e1da; }
   input { flex:1; border:1px solid #e1dbd2; border-radius:20px; padding:9px 14px; font:inherit; background:#faf8f5; }
@@ -62,12 +75,18 @@ export const DEFAULT_CHAT_HTML = `<style>
 </div>
 <script>
   const log = document.getElementById('log'), t = document.getElementById('t'), send = document.getElementById('send')
-  document.getElementById('name').textContent = studio.chat.npc ? studio.chat.npc.name : ''
-  document.getElementById('av').textContent = studio.chat.npc ? studio.chat.npc.name[0] : '?'
+  const title = studio.chat.npc ? studio.chat.npc.name : studio.chat.title || ''
+  document.getElementById('name').textContent = title
+  document.getElementById('av').textContent = title ? title[0] : '?'
+  if (studio.chat.group) document.querySelector('header small').textContent = studio.chat.members.map((x) => x.name).join('、')
   function draw() {
     log.innerHTML = ''
+    let last = null
     for (const m of studio.chat.messages) {
-      const d = document.createElement('div'); d.className = 'msg ' + m.role; d.textContent = m.text; log.appendChild(d)
+      // 群聊：换人说话时在气泡上面写名字
+      if (m.role === 'npc' && m.from && studio.chat.group && (!last || last.role !== 'npc' || !last.from || last.from.id !== m.from.id)) { const w = document.createElement('div'); w.className = 'who'; w.textContent = m.from.name; log.appendChild(w) }
+      const d = document.createElement('div'); d.className = m.role === 'narration' ? 'narration' : 'msg ' + m.role; d.textContent = m.text; log.appendChild(d)
+      last = m
     }
     if (studio.chat.busy && !studio.chat.messages.some((m) => m.streaming)) { const d = document.createElement('div'); d.className = 'typing'; d.textContent = '对方正在输入…'; log.appendChild(d) }
     send.disabled = studio.chat.busy
@@ -96,7 +115,8 @@ const SDK = String.raw`(() => {
     goto(page) { if (INIT.mode !== 'edit') post({ type: 'goto', page: String(page) }) },
     asset(id) { return INIT.assets[id] || '' },
     chat: {
-      npc: INIT.npc, messages: INIT.chat ? INIT.chat.messages : [], busy: INIT.chat ? INIT.chat.busy : false,
+      npc: INIT.npc, title: INIT.title || '', group: !!(INIT.members && INIT.members.length), members: INIT.members || [],
+      messages: INIT.chat ? INIT.chat.messages : [], busy: INIT.chat ? INIT.chat.busy : false,
       send(text) { if (INIT.mode !== 'edit' && String(text).trim()) post({ type: 'send', text: String(text) }) },
       on(ev, fn) { return studio.on(ev === 'message' || ev === 'stream' ? 'change' : ev, fn) },
     },

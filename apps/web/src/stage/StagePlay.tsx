@@ -2,6 +2,7 @@
 // 玩家看到的就是当前页面（沙箱 iframe，竖屏 390 宽；平台不画手机外壳，作品自己决定画什么）；桌面上右边是创作者视角：本轮上下文、世界书命中与否、场景动作记录。
 // 对话页的消息走和叙述界面同一条对话引擎（/play/:id/chat）；场景动作走 /play/:id/act，由引擎执行。
 import { useChat } from '@ai-sdk/react'
+import { speakerBlocks } from '@trpg/schema'
 import { DefaultChatTransport } from 'ai'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -15,13 +16,11 @@ type Stage = NonNullable<PlayPayload['stage']>
 type ActResult = PlayPayload & { ok: boolean; reason?: string }
 
 const textOf = (m: PlayMessage) => m.parts.map((x) => (x.type === 'text' ? x.text : '')).join('')
-/** 一段回复按空行拆成几条消息气泡 */
 const toMsgs = (np: PlayPayload): PlayMessage[] =>
   np.turns.flatMap((t): PlayMessage[] => [
     ...(t.input ? [{ id: `u-${t.idx}`, role: 'user' as const, parts: [{ type: 'text' as const, text: t.input }] }] : []),
     { id: `turn-${t.idx}`, role: 'assistant' as const, parts: t.parts as PlayMessage['parts'] },
   ])
-const bubbles = (t: string) => t.split(/\n{2,}/).map((x) => x.trim()).filter(Boolean)
 
 export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPayload }) {
   const [p, setP] = useState<PlayPayload>(initial)
@@ -90,7 +89,10 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
 
   /** 当前对话页的消息：这一页上的回合（开场算第一页的）+ 时间线提示，按回合插在对应位置 */
   const chat = useMemo(() => {
-    if (page.kind !== 'chat') return undefined
+    // 能说话的页面：私信、群聊，和属于地点的场景页（面对面）
+    if (page.kind !== 'chat' && !(page.kind === 'scene' && page.place)) return undefined
+    const multi = page.kind === 'scene' || page.members.length > 0
+    const single = multi ? null : page.npc ? { id: page.npc, name: page.npcName ?? page.npc } : null
     const onPage = new Map(p.turns.map((t) => [t.idx, t.page ?? (t.idx === 0 ? (stage.pages.find((x) => x.kind === 'chat')?.id ?? null) : null)]))
     const notices = page.notices
     const out: ChatMsg[] = []
@@ -104,7 +106,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
       if (!mine) return
       const live = busy && i === messages.length - 1 && m.role === 'assistant'
       if (m.role === 'user') out.push({ id: m.id, role: 'user', text: textOf(m) })
-      else bubbles(textOf(m)).forEach((b, j) => out.push({ id: `${m.id}-${j}`, role: 'npc', text: b, streaming: live }))
+      else speakerBlocks(textOf(m), stage.people, single).forEach((b, j) => out.push(b.who ? { id: `${m.id}-${j}`, role: 'npc', text: b.text, from: b.who, streaming: live } : { id: `${m.id}-${j}`, role: page.kind === 'scene' ? 'narration' : 'npc', text: b.text, streaming: live }))
       if (m.role === 'assistant' && idx !== null) {
         pushNotices(idx)
         lastIdx = idx
@@ -294,7 +296,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
             key={x.id}
             html={x.html}
             parts={parts}
-            init={{ page: x.id, kind: x.kind, state: stage.state, assets: stage.assets, npc: x.npc ? { id: x.npc, name: x.npcName ?? x.npc } : null, mode: 'play' }}
+            init={{ page: x.id, kind: x.kind, state: stage.state, assets: stage.assets, npc: x.npc ? { id: x.npc, name: x.npcName ?? x.npc } : null, title: x.name, members: x.members, mode: 'play' }}
             state={stage.state}
             chat={chat}
             on={{ act, goto, send, error: (m) => console.warn(`[页面 ${x.id}]`, m) }}

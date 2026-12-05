@@ -125,6 +125,8 @@ export interface TimelineEvent {
   seenOn?: string[]
   /** 是触发器写的（不是玩家点的动作） */
   trigger?: string
+  /** 谁做的：不写 = 玩家在画面上点的；host = 主持人按玩家的话替他执行；NPC id = 这个 NPC 做的 */
+  by?: string
 }
 
 export function initialState(doc: WorldDoc, investigatorIds: string[], seed: string | number): GameState {

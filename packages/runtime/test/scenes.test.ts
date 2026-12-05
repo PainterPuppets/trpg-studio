@@ -12,7 +12,7 @@ const doc = () => {
     { id: 'roof', name: '天台', public: '', kp: '', exits: [] },
   ]
   d.meta.startLocation = 'flat'
-  const page = (id: string, kind: 'chat' | 'scene', place: string | null, start = false) => ({ id, name: id, kind, npc: kind === 'chat' ? 'ayou' : null, place, start, description: '', minutes: 0, html: '' })
+  const page = (id: string, kind: 'chat' | 'scene', place: string | null, start = false) => ({ id, name: id, kind, npc: kind === 'chat' ? 'ayou' : null, members: [] as string[], place, start, description: '', minutes: 0, html: '' })
   d.npcs.push({ id: 'ayou', name: '阿柚', title: '', public: '', kp: '', location: 'flat', known: true })
   d.pages.push(page('dm', 'chat', null), page('phone', 'scene', null), page('living-room', 'scene', 'flat', true), page('kitchen-scene', 'scene', 'kitchen'))
   return d
@@ -47,7 +47,7 @@ describe('画面和地点', () => {
 
   it('没有出口就走不过去', () => {
     const d = doc()
-    d.pages.push({ id: 'roof-scene', name: '天台', kind: 'scene', npc: null, place: 'roof', start: false, description: '', minutes: 0, html: '' })
+    d.pages.push({ id: 'roof-scene', name: '天台', kind: 'scene', npc: null, members: [], place: 'roof', start: false, description: '', minutes: 0, html: '' })
     const s = initialState(d, ['investigator'], 1)
     expect(() => gotoPage(d, s, 'roof-scene')).toThrow(/没有通往/)
   })

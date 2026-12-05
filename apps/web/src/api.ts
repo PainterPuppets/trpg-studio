@@ -95,9 +95,11 @@ export interface PlayTurn {
 /** 页面模式：存档那份作品快照里的页面、素材地址，和页面能读到的状态 */
 export interface StagePayload {
   page: string
-  pages: { id: string; name: string; kind: 'chat' | 'scene' | 'part'; npc: string | null; npcName: string | null; html: string; notices: { seq: number; turn: number; text: string }[] }[]
+  pages: { id: string; name: string; kind: 'chat' | 'scene' | 'part'; npc: string | null; npcName: string | null; members: { id: string; name: string }[]; place: string | null; html: string; notices: { seq: number; turn: number; text: string }[] }[]
+  /** 每个人在玩家眼里叫什么 */
+  people: { id: string; name: string }[]
   assets: Record<string, string>
-  state: { vars: Record<string, unknown>; items: string[]; done: string[]; turn: number; threads: StageThread[]; scene?: string | null }
+  state: { vars: Record<string, unknown>; items: string[]; done: string[]; turn: number; threads: StageThread[]; scene?: string | null; present?: { id: string; name: string }[] }
   actions: { id: string; name: string }[]
   /** 对方正在输入的对话页 */
   typing: string | null

@@ -3,7 +3,7 @@
 import type { WorldDoc } from '@trpg/schema'
 
 import { placeLabel } from './commands'
-import { checkLore, type LoreCheck, screenOf } from './pages'
+import { checkLore, hostActions, type LoreCheck, participants, screenOf } from './pages'
 import { clockLabel, exitOpen, type GameState, isImprovised, isNight, knowsNpc, type TimelineEvent, type Vars, worldOf } from './state'
 import { formatVar, isEmptyVar } from './vars'
 
@@ -79,17 +79,22 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
   const shown = screenOf(doc, s)
   const page = shown ? doc.pages.find((p) => p.id === shown) : undefined
   if (page) {
-    const npc = page.npc ? doc.npcs.find((n) => n.id === page.npc) : undefined
-    out.push(`\n# 当前页面：${page.name}（${page.id}，${page.kind === 'chat' ? `对话页${npc ? `，和 ${npc.name} 的对话` : ''}` : '场景页'}）`)
+    const people = participants(doc, s, page.id)
+    const group = page.kind === 'chat' && page.members.length > 0
+    const kind = page.kind === 'chat' ? (group ? `群聊，成员：${people.map((n) => n.name).join('、')}` : `对话页${people[0] ? `，和 ${people[0].name} 的对话` : ''}`) : page.place ? `场景页，玩家角色人在这里；面对面说话的是在场的人：${people.map((n) => n.name).join('、') || '现在没有别人'}` : '场景页'
+    out.push(`\n# 当前页面：${page.name}（${page.id}，${kind}）`)
     if (page.description.trim()) out.push(page.description.trim())
-    if (npc && !inj.npcs.includes(npc.id)) {
-      inj.npcs.push(npc.id)
-      out.push(`\n## 对话对象：${npc.name}（${npc.id}）· ${npc.title}`, `【玩家可见】${npc.public}`)
-      if (npc.kp.trim()) out.push(`【仅主持人】${npc.kp}`)
-      const rel = s.relations.filter((r) => r.npc === npc.id)
-      inj.relations += rel.length
-      if (rel.length) out.push(`【关系表】${rel.map((r) => `${r.id}：${r.note}`).join('；')}`)
-    }
+    // 私信和群聊的人不一定在身边：把他们的设定带上（在场的已经在上面的地点里了）
+    if (page.kind === 'chat')
+      for (const npc of people) {
+        if (inj.npcs.includes(npc.id)) continue
+        inj.npcs.push(npc.id)
+        out.push(`\n## ${group ? '群成员' : '对话对象'}：${npc.name}（${npc.id}）· ${npc.title}`, `【玩家可见】${npc.public}`)
+        if (npc.kp.trim()) out.push(`【仅主持人】${npc.kp}`)
+        const rel = s.relations.filter((r) => r.npc === npc.id)
+        inj.relations += rel.length
+        if (rel.length) out.push(`【关系表】${rel.map((r) => `${r.id}：${r.note}`).join('；')}`)
+      }
     const others = doc.pages.filter((p) => p.id !== page.id)
     if (others.length) out.push(`其他页面：${others.map((p) => `${p.id}=${p.name}`).join('、')}`)
   }
@@ -99,6 +104,15 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
     for (const e of unseen) out.push(`- [${doc.pages.find((p) => p.id === e.page)?.name ?? e.page ?? '场景'}] ${e.text}`)
   }
   if (s.done?.length) out.push(`\n# 玩家做过的动作\n${s.done.map((id) => `${id}=${doc.actions.find((a) => a.id === id)?.name ?? id}`).join('、')}`)
+  // 此刻能执行的动作：只列做得了的（条件满足、人在那里），主持人不会去试做不了的
+  const can = hostActions(doc, s, inj.npcs)
+  if (can.length) {
+    out.push('\n# 现在可以执行的动作（perform_action；由引擎执行，结果确定）')
+    for (const { action: a, actor } of can) {
+      const who = actor.kind === 'npc' ? `由 ${doc.npcs.find((n) => n.id === actor.id)?.name ?? actor.id} 做（as=${actor.id}）` : '替玩家执行：玩家这一轮明确说他的角色做了 / 要做这件事时'
+      out.push(`- ${a.id}=${a.name}｜${who}${a.description.trim() ? `｜${a.description.trim()}` : ''}`)
+    }
+  }
 
   const scan = [recentText, ...inj.locations.map((id) => doc.locations.find((l) => l.id === id)?.name ?? ''), ...inj.npcs.map((id) => doc.npcs.find((n) => n.id === id)?.name ?? '')].join('\n')
   const checks = checkLore(doc, s, { input: opts.input ?? recentText, recent: scan })

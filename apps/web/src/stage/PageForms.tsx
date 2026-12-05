@@ -272,6 +272,27 @@ export function ActionFields({ doc, d, set, readOnly, json }: { doc: WorldDoc; d
         <input type="checkbox" style={{ width: 'auto' }} checked={!!d.once} onChange={(e) => set('once', e.target.checked)} disabled={readOnly} />
         只能做一次
       </label>
+      <div className="field">
+        <span className="label">谁能做</span>
+        <div className="row" style={{ gap: 12 }}>
+          {[{ id: 'player', name: '玩家' }, ...doc.npcs].map((n) => {
+            const by: string[] = d.by ?? ['player']
+            return (
+              <label key={n.id} className="row" style={{ gap: 6 }}>
+                <input type="checkbox" style={{ width: 'auto' }} checked={by.includes(n.id)} disabled={readOnly} onChange={(e) => set('by', e.target.checked ? [...by, n.id] : by.filter((x) => x !== n.id))} />
+                {n.name}
+              </label>
+            )
+          })}
+        </div>
+        <span className="hint">玩家：在画面上点，或者玩家在对话里说了要做、主持人替他执行。角色：主持人扮演他时，他自己去做。</span>
+      </div>
+      {(d.by ?? ['player']).includes('player') && (
+        <label className="row" style={{ gap: 8 }}>
+          <input type="checkbox" style={{ width: 'auto' }} checked={!!d.manual} onChange={(e) => set('manual', e.target.checked)} disabled={readOnly} />
+          只能玩家亲手点（主持人不能替玩家执行，比如结局选择、花钱）
+        </label>
+      )}
       <CondField doc={doc} label="什么时候能做（全部满足）" hint="不满足时页面上点了会提示「现在做不了」，状态不变。" value={d.when ?? []} onChange={(v) => set('when', v)} readOnly={readOnly} />
       {json('效果（JSON 数组，由引擎执行，不经过 AI）', d.effects, (v) => set('effects', v ?? []), 8, EFFECT_HINT)}
       <div className="field">
