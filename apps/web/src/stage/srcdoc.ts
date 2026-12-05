@@ -7,6 +7,9 @@ export interface StageState {
   items: string[]
   done: string[]
   turn: number
+  /** 游戏时间：第几天、「23:05」 */
+  day?: number
+  time?: string
   /** 每个对话页一条消息线：{ page, name, npcName, last, unread, typing }（联系人列表用） */
   threads?: { page: string; name: string; npc: string | null; npcName: string | null; last: string; unread: number; typing: boolean }[]
 }

@@ -232,7 +232,7 @@ export function parseModule(files: FileTree): ParseResult {
         continue
       }
       seen.set(id, path)
-      const base = path.split('/').pop()!.replace(/\.(md|js)$/, '')
+      const base = path.split('/').pop()!.replace(/\.(md|js|html)$/, '')
       if (base !== id && base !== 'index') issues.push({ level: 'warn', path, line: 1, message: `文件名「${base}」和 id「${id}」不一致（不影响使用）` })
     }
     const sec = SECTIONS[kind] ? sections(body, bodyLine, SECTIONS[kind]!, path, issues) : {}

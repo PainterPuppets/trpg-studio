@@ -66,7 +66,7 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
 - pages：{ id, name, kind: "chat" | "scene", npc: 对话对象的 NPC id（chat 必填）, start: 开局页面, description: 给主持人和你看的页面说明, minutes: 对话页上玩家每发一条消息游戏时间过去几分钟（0 = 不走）, html: 页面的完整 HTML }。
   · 每个对话页是一条独立的消息线（一个联系人）：主持人只回放这个对话里的回合，别的联系人不知道你们聊了什么（除非通过事件或变量）。
   · 页面在手机上的沙箱 iframe 里运行（宽 375 左右，要做竖屏适配），不能联网、不能读外面，只能通过注入的全局对象 studio：
-    studio.state（{ vars, items, done, turn }：玩家看得到的变量、背包、做过的动作）、studio.on('state', fn)、studio.act(动作id) → Promise<{ ok, reason? }>、studio.goto(页面id)、studio.asset(素材id) → 地址、studio.page（当前页面 id）。
+    studio.state（{ vars, items, done, turn, day, time }：玩家看得到的变量、背包、做过的动作、游戏时间（time 形如 "23:05"））、studio.on('state', fn)、studio.act(动作id) → Promise<{ ok, reason? }>、studio.goto(页面id)、studio.asset(素材id) → 地址、studio.page（当前页面 id）。
     对话页另外有 studio.chat：messages（[{ id, role: 'user' | 'npc' | 'notice', text, streaming, fresh }]）、send(text)、on('message', fn)、on('stream', fn)、busy、npc（{ id, name }）。页面一打开 messages 里就是已有的历史（fresh 为 false，直接画出来，不要重播）；fresh 为 true 的是页面打开之后才到的，想做逐条出现、入场动画就只对它们做，按 id 记住哪些已经出现过（每次 change 拿到的是整个列表）。streaming 为 true 的那条还在写，文字会继续变长。
     studio.state.threads：每个对话页一条 { page, name, npcName, last: 最后一条消息, unread: 未读数, typing: 对方正在输入 }，做联系人列表（消息列表页）时用它，点一项 studio.goto(page)。别的联系人发来消息时，平台会自己弹一条通知。
   · 可点的元素用属性标注，平台自动接好点击：data-action="动作id"（执行动作）、data-goto="页面id"（换页面）；每个可点或可能被单独修改的元素都要有唯一的 data-el="元素id"，作者在编辑器里点它就能把它交给你改。

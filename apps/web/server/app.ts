@@ -836,6 +836,9 @@ export function createApp(opts: AppOptions) {
         items: doc.items.filter((it) => s.items[it.id]?.kind === 'player').map((it) => it.id),
         done: s.done ?? [],
         turn: s.turn,
+        /** 游戏时间：第几天、几点（「23:05」），页面做状态栏、时钟用 */
+        day: s.day,
+        time: `${String(Math.floor(s.minute / 60)).padStart(2, '0')}:${String(s.minute % 60).padStart(2, '0')}`,
         threads,
       },
       actions: doc.actions.map((a) => ({ id: a.id, name: a.name })),
