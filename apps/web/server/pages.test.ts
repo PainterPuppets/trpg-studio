@@ -174,26 +174,26 @@ describe('Agent 提案：校验失败、草稿已变', () => {
 })
 
 describe('试题作品的版本链种子', () => {
-  it('空数据库第一次启动：导入 v1–v9 和背景图，每一版都能开局', async () => {
+  it('空数据库第一次启动：导入 v1–v11 和背景图，每一版都能开局', async () => {
     const fresh = openDb(':memory:')
     const a = createApp({ db: fresh, kpModel: kp, assistantModel: agent })
     const get = async (p: string) => (await (await a.request(`/api${p}`)).json()) as any
     const w = (await get('/works')).find((x: any) => x.title === '我的合租室友是主播')
-    expect(w.head).toBe(9)
+    expect(w.head).toBe(11)
     const info = await get(`/works/${w.id}`)
-    expect(info.versions.map((v: any) => v.version)).toEqual([9, 8, 7, 6, 5, 4, 3, 2, 1])
-    for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+    expect(info.versions.map((v: any) => v.version)).toEqual([11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
+    for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
       const doc = (await get(`/works/${w.id}/versions/${version}`)).doc
       const r = await a.request(`/api/works/${w.id}/saves`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version, investigators: [doc.investigators[0].id] }) })
       const save = ((await r.json()) as any).id
       const p = await get(`/play/${save}`)
       expect(p.stage.page).toBe('dm')
-      expect(p.stage.pages.length).toBe(version === 1 ? 1 : version < 5 ? 2 : version < 7 ? 4 : 5)
+      expect(p.stage.pages.length).toBe(version === 1 ? 1 : version < 5 ? 2 : version < 7 ? 4 : version < 10 ? 5 : 9)
       expect(p.stage.state.time).toBe('22:30')
       for (const url of Object.values(p.stage.assets) as string[]) {
         const img = await a.request(url)
         expect(img.status).toBe(200)
-        expect(img.headers.get('content-type')).toBe('image/jpeg')
+        expect(img.headers.get('content-type')).toMatch(/^image\/(jpeg|png)$/)
       }
     }
     const v4 = (await get(`/works/${w.id}/versions/4`)).doc
@@ -209,5 +209,13 @@ describe('试题作品的版本链种子', () => {
     expect(html('dm')).not.toContain('living-room"')
     expect(html('living-room')).toContain("data-goto='phone'")
     expect(v8.vars.find((v: any) => v.id === 'here')).toMatchObject({ type: 'text', initial: 'living-room' })
+    // v10 起：共用部分是片段；夜宵和电视是从客厅图生成的图层，按状态显示
+    const v11 = (await get(`/works/${w.id}/versions/11`)).doc
+    expect(v11.pages.filter((p: any) => p.kind === 'part').map((p: any) => p.id).sort()).toEqual(['chat-app', 'contacts', 'phone-button', 'phone-shell'])
+    expect(v11.pages.find((p: any) => p.id === 'dm').html).toContain('<studio-part name="chat-app">')
+    expect(v11.assets.find((a: any) => a.id === 'living-room-snack').layer).toMatchObject({ of: 'living-room-bg' })
+    const room = v11.pages.find((p: any) => p.id === 'living-room').html as string
+    expect(room).toContain('data-show-if="put-snack"')
+    expect(room).toContain('data-show-if="tv_on"')
   })
 })
