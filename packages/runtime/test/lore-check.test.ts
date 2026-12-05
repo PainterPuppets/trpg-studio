@@ -1,4 +1,4 @@
-// 世界书逐条判定：限定页面 → 使用条件 → 常驻 → 触发词，每条都给出原因
+// 世界书逐条判定：使用条件 → 常驻 → 触发词，每条都给出原因
 import { blankDoc } from '@trpg/schema/seed'
 import { describe, expect, it } from 'vitest'
 
@@ -8,8 +8,8 @@ const doc = () => {
   const d = blankDoc('测试', 'none')
   d.vars.push({ id: 'snack', name: '夜宵已放下', scope: 'game', type: 'boolean', initial: false } as never)
   d.lore.push(
-    { id: 'always-gated', title: '常驻但有条件', keys: [], always: true, visibility: 'kp', when: [{ var: 'snack', op: '=', value: true }], scan: 'recent', pages: [], content: 'x' } as never,
-    { id: 'taste', title: '口味', keys: ['香菜'], always: false, visibility: 'kp', when: [{ var: 'snack', op: '=', value: true }], scan: 'input', pages: [], content: 'y' } as never,
+    { id: 'always-gated', title: '常驻但有条件', keys: [], always: true, visibility: 'kp', when: [{ var: 'snack', op: '=', value: true }], scan: 'recent', content: 'x' } as never,
+    { id: 'taste', title: '口味', keys: ['香菜'], always: false, visibility: 'kp', when: [{ var: 'snack', op: '=', value: true }], scan: 'input', content: 'y' } as never,
   )
   return d
 }

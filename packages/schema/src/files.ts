@@ -270,7 +270,7 @@ export function parseModule(files: FileTree): ParseResult {
       if (at === 'player') rec.at = { kind: 'player' }
       else if (at) itemAt.push({ path, rec, at })
     } else if (kind === 'quests') rec = { id, name: title, public: sec.public ?? '', kp: sec.kp ?? '', steps: listItems(sec.steps ?? ''), startActive: fm.start_active ?? false }
-    else if (kind === 'lore') rec = { id, title, keys: fm.keys ?? [], always: fm.always ?? false, visibility: fm.visibility ?? 'kp', when: fm.when ?? [], scan: fm.scan, pages: fm.pages ?? [], content: body.trim() }
+    else if (kind === 'lore') rec = { id, title, keys: fm.keys ?? [], always: fm.always ?? false, visibility: fm.visibility ?? 'kp', when: fm.when ?? [], scan: fm.scan, content: body.trim() }
     else if (kind === 'pages') rec = { id, name: title, kind: fm.kind, npc: str(fm.npc) ?? null, start: fm.start === true, description: str(fm.description)?.trim() ?? '', minutes: fm.minutes ?? 0, html: body.replace(/\s+$/, '') }
     else if (kind === 'actions') rec = { id, name: title, once: fm.once === true, when: fm.when ?? [], effects: fm.effects ?? [], description: body.trim() }
     else if (kind === 'triggers') rec = { id, name: title, once: fm.once !== false, when: fm.when ?? [], at: fm.at === undefined || fm.at === null ? null : String(fm.at), effects: fm.effects ?? [], description: body.trim() }
@@ -415,7 +415,6 @@ export function renderEntity(kind: Kind, e: Entity): string {
         ...(x.visibility !== 'kp' ? { visibility: x.visibility } : {}),
         ...(x.when.length ? { when: x.when } : {}),
         ...(x.scan !== 'recent' ? { scan: x.scan } : {}),
-        ...(x.pages.length ? { pages: x.pages } : {}),
       },
       x.content,
     )

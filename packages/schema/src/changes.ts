@@ -93,7 +93,6 @@ function cascadeDelete(doc: WorldDoc, id: string): WorldDoc {
     npcs: doc.npcs.map((n) => (n.location === id ? { ...n, location: null } : n)),
     items: doc.items.map((i) => ('id' in i.at && i.at.id === id ? { ...i, at: { kind: 'nowhere' as const } } : i)),
     investigators: doc.investigators.map((v) => ({ ...v, items: v.items.filter((x) => x !== id) })),
-    lore: doc.lore.map((x) => (x.pages.includes(id) ? { ...x, pages: x.pages.filter((p) => p !== id) } : x)),
     pages: doc.pages.map((p) => (p.npc === id ? { ...p, npc: null } : p)),
     actions: doc.actions.map((a) => ({ ...a, effects: dropPageRefs(a.effects, id) })),
     triggers: doc.triggers.map((t) => ({ ...t, effects: dropPageRefs(t.effects, id) })),
@@ -134,7 +133,6 @@ export function references(doc: WorldDoc, id: string): { kind: Kind; id: string;
   }
   for (const x of doc.lore) {
     if (x.when.some((c) => c.var === id)) out.push({ kind: 'lore', id: x.id, name: x.title, how: '使用条件' })
-    if (x.pages.includes(id)) out.push({ kind: 'lore', id: x.id, name: x.title, how: '生效页面' })
   }
   return out
 }
@@ -172,7 +170,6 @@ export function validate(doc: WorldDoc): Issue[] {
   for (const lo of doc.lore) {
     if (!lo.always && !lo.keys.length && !lo.when.length) issues.push({ level: 'warn', ref: { kind: 'lore', id: lo.id }, message: `世界书「${lo.title}」既不常驻、没有触发词，也没有使用条件，永远不会被注入` })
     condIssues(lo.when, { kind: 'lore', id: lo.id }, `世界书「${lo.title}」`)
-    for (const p of lo.pages) if (!isPage(p)) issues.push({ level: 'error', ref: { kind: 'lore', id: lo.id }, message: `世界书「${lo.title}」限定的页面「${p}」不存在` })
   }
   // 页面：引用的动作、页面、素材都要存在；内联脚本语法正确
   for (const p of doc.pages) {

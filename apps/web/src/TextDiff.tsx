@@ -105,7 +105,6 @@ export const FIELD_LABEL: Record<string, string> = {
   start: '开局页面',
   when: '条件',
   scan: '匹配范围',
-  pages: '限定页面',
   effects: '效果',
   once: '只能做一次',
   prompt: '生图提示词',

@@ -88,8 +88,6 @@ export const Lore = z.object({
   when: z.array(Condition).default([]),
   /** 关键词在哪里找：input = 只看本轮玩家输入；recent = 本轮输入加最近两轮对话和在场的名字 */
   scan: z.enum(['input', 'recent']).default('recent'),
-  /** 只在这些页面上生效；空 = 所有页面 */
-  pages: z.array(Id).default([]),
   content: prose,
 })
 

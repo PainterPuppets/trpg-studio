@@ -90,7 +90,7 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
   · prompt 写给主持人看：此刻发生了什么、对方想说什么、语气，不要写成台词。
 - 条件（动作、触发器、世界书的 when）：{ var: 变量id、动作id（做过 = true）或触发器id（触发过 = true）, op: "=" | "!=" | ">" | ">=" | "<" | "<=", value }，全部满足才算。
 - assets：图片素材，{ id, name, file, mime, hash, width, height, prompt, alt, layer? }。layer = { of: 原图 id, left, top, width }（百分比）表示它是叠在原图上的图层，由 make_layer 生成。只用 generate_image / make_layer 新建（它会生成图片并提出一份新增素材的提案），不要手写 hash。alt 写清画面里有什么、东西大概在哪（百分比位置），看不到图的时候靠它摆热区。
-- 世界书（lore）的使用条件：when（状态条件）、scan（"input" 只看本轮玩家输入里的触发词，"recent" 还看最近两轮和在场的名字）、pages（只在这些页面生效）。要让命中和不命中容易验证时用 scan: "input"。
+- 世界书（lore）的使用条件：when（状态条件）、scan（"input" 只看本轮玩家输入里的触发词，"recent" 还看最近两轮和在场的名字）。要让命中和不命中容易验证时用 scan: "input"。
 
 改页面（局部修改）：
 - 只改页面的一部分时用 { op: "edit", kind: "pages", id, field: "html", old_text: 原文, new_text: 新文字 }：old_text 必须是从 read_entity 读到的、在 html 里正好出现一次的原文（带上足够的上下文）。不要为改一个元素整页 upsert。

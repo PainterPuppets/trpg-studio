@@ -94,19 +94,6 @@ export function LoreExtra({ doc, d, set, readOnly }: { doc: WorldDoc; d: Rec; se
           </select>
         </label>
       </div>
-      {doc.pages.length > 0 && (
-        <div className="field">
-          <span className="label">只在这些页面生效（不选 = 所有页面）</span>
-          <div className="row" style={{ gap: 12 }}>
-            {doc.pages.map((p) => (
-              <label key={p.id} className="row" style={{ gap: 6 }}>
-                <input type="checkbox" style={{ width: 'auto' }} checked={(d.pages ?? []).includes(p.id)} disabled={readOnly} onChange={(e) => set('pages', e.target.checked ? [...(d.pages ?? []), p.id] : (d.pages ?? []).filter((x: string) => x !== p.id))} />
-                {p.name}
-              </label>
-            ))}
-          </div>
-        </div>
-      )}
     </>
   )
 }

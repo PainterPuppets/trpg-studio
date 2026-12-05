@@ -197,7 +197,7 @@ describe('试题作品的版本链种子', () => {
       }
     }
     const v4 = (await get(`/works/${w.id}/versions/4`)).doc
-    expect(v4.lore.find((l: any) => l.id === 'ayou-snack-taste')).toMatchObject({ when: [{ var: 'snack_placed', value: true }], scan: 'input', pages: ['dm'] })
+    expect(v4.lore.find((l: any) => l.id === 'ayou-snack-taste')).toMatchObject({ when: [{ var: 'snack_placed', value: true }], scan: 'input' })
     expect(v4.pages.find((p: any) => p.id === 'living-room').html).toContain('data-action=\'put-snack\'')
     const v6 = (await get(`/works/${w.id}/versions/6`)).doc
     expect(v6.triggers.map((t: any) => t.id)).toEqual(expect.arrayContaining(['wang-complaint', 'nudge-snack', 'stream-end-invite', 'goodnight', 'end-together']))
