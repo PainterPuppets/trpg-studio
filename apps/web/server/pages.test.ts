@@ -174,15 +174,15 @@ describe('Agent 提案：校验失败、草稿已变', () => {
 })
 
 describe('试题作品的版本链种子', () => {
-  it('空数据库第一次启动：导入 v1–v8 和背景图，每一版都能开局', async () => {
+  it('空数据库第一次启动：导入 v1–v9 和背景图，每一版都能开局', async () => {
     const fresh = openDb(':memory:')
     const a = createApp({ db: fresh, kpModel: kp, assistantModel: agent })
     const get = async (p: string) => (await (await a.request(`/api${p}`)).json()) as any
     const w = (await get('/works')).find((x: any) => x.title === '我的合租室友是主播')
-    expect(w.head).toBe(8)
+    expect(w.head).toBe(9)
     const info = await get(`/works/${w.id}`)
-    expect(info.versions.map((v: any) => v.version)).toEqual([8, 7, 6, 5, 4, 3, 2, 1])
-    for (const version of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    expect(info.versions.map((v: any) => v.version)).toEqual([9, 8, 7, 6, 5, 4, 3, 2, 1])
+    for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
       const doc = (await get(`/works/${w.id}/versions/${version}`)).doc
       const r = await a.request(`/api/works/${w.id}/saves`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version, investigators: [doc.investigators[0].id] }) })
       const save = ((await r.json()) as any).id
@@ -202,8 +202,8 @@ describe('试题作品的版本链种子', () => {
     const v6 = (await get(`/works/${w.id}/versions/6`)).doc
     expect(v6.triggers.map((t: any) => t.id)).toEqual(expect.arrayContaining(['wang-complaint', 'nudge-snack', 'stream-end-invite', 'goodnight', 'end-together']))
     expect(v6.pages.find((p: any) => p.id === 'wang-chat')).toMatchObject({ kind: 'chat', npc: 'wang', minutes: 10 })
-    // v8：手机是拿在手里的东西。两个对话页是同一个聊天软件，对话页里不再有「去客厅」
-    const v8 = (await get(`/works/${w.id}/versions/8`)).doc
+    // v8 起手机是拿在手里的东西（v9 是最新的）。两个对话页是同一个聊天软件，对话页里不再有「去客厅」
+    const v8 = (await get(`/works/${w.id}/versions/9`)).doc
     const html = (id: string) => v8.pages.find((p: any) => p.id === id).html as string
     expect(html('dm')).toBe(html('wang-chat'))
     expect(html('dm')).not.toContain('living-room"')

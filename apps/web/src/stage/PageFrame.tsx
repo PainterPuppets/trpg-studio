@@ -24,6 +24,8 @@ export function PageFrame(props: {
   on: FrameHandlers
   title?: string
   className?: string
+  /** iframe 加载完（图片也到了）、画出第一帧之后 */
+  onLoaded?: () => void
 }) {
   const ref = useRef<HTMLIFrameElement>(null)
   const ready = useRef(false)
@@ -74,5 +76,13 @@ export function PageFrame(props: {
   useEffect(() => {
     if (ready.current && props.highlight !== undefined) send({ type: 'highlight', el: props.highlight })
   }, [props.highlight])
-  return <iframe ref={ref} className={props.className ?? 'pageframe'} title={props.title ?? props.init.page} sandbox="allow-scripts allow-forms" srcDoc={srcdoc} data-testid={`page-${props.init.page}`} />
+  const loaded = useRef(props.onLoaded)
+  loaded.current = props.onLoaded
+  useEffect(() => {
+    // 图片太慢也不要一直挂着旧页面
+    const t = setTimeout(() => loaded.current?.(), 1200)
+    return () => clearTimeout(t)
+  }, [srcdoc])
+  const onLoad = () => requestAnimationFrame(() => requestAnimationFrame(() => loaded.current?.()))
+  return <iframe ref={ref} className={props.className ?? 'pageframe'} title={props.title ?? props.init.page} sandbox="allow-scripts allow-forms" srcDoc={srcdoc} onLoad={onLoad} data-testid={`page-${props.init.page}`} />
 }

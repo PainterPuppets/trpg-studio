@@ -1,5 +1,5 @@
 // 页面模式的试玩：作品有页面（私信、客厅……）时用它。
-// 玩家看到的就是当前页面（沙箱 iframe，手机宽度）；桌面上右边是创作者视角：本轮上下文、世界书命中与否、场景动作记录。
+// 玩家看到的就是当前页面（沙箱 iframe，竖屏 390 宽；平台不画手机外壳，作品自己决定画什么）；桌面上右边是创作者视角：本轮上下文、世界书命中与否、场景动作记录。
 // 对话页的消息走和叙述界面同一条对话引擎（/play/:id/chat）；场景动作走 /play/:id/act，由引擎执行。
 import { useChat } from '@ai-sdk/react'
 import { DefaultChatTransport } from 'ai'
@@ -281,17 +281,38 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
     </div>
   )
 
+  // 换页面时旧页面先留着，新页面（连同图片）加载完再盖上去，换页不闪白
+  const [shown, setShown] = useState(page.id)
+  const leaving = shown !== page.id ? stage.pages.find((x) => x.id === shown) : undefined
+  // 两个页面放在同一个带 key 的数组里：旧的 iframe 原样留着，不会被重新挂载
   const frame = (
-    <PageFrame
-      key={page.id}
-      html={page.html}
-      init={{ page: page.id, kind: page.kind, state: stage.state, assets: stage.assets, npc: page.npc ? { id: page.npc, name: page.npcName ?? page.npc } : null, mode: 'play' }}
-      state={stage.state}
-      chat={chat}
-      on={{ act, goto, send, error: (m) => console.warn(`[页面 ${page.id}]`, m) }}
-      className="pageframe"
-      title={page.name}
-    />
+    <div className="stage-frames">
+      {[...(leaving ? [leaving] : []), page].map((x) =>
+        x === page ? (
+          <PageFrame
+            key={x.id}
+            html={x.html}
+            init={{ page: x.id, kind: x.kind, state: stage.state, assets: stage.assets, npc: x.npc ? { id: x.npc, name: x.npcName ?? x.npc } : null, mode: 'play' }}
+            state={stage.state}
+            chat={chat}
+            on={{ act, goto, send, error: (m) => console.warn(`[页面 ${x.id}]`, m) }}
+            onLoaded={() => setShown(x.id)}
+            className={leaving ? 'pageframe entering' : 'pageframe'}
+            title={x.name}
+          />
+        ) : (
+          <PageFrame
+            key={x.id}
+            html={x.html}
+            init={{ page: x.id, kind: x.kind, state: stage.state, assets: stage.assets, npc: x.npc ? { id: x.npc, name: x.npcName ?? x.npc } : null, mode: 'play' }}
+            state={stage.state}
+            on={{}}
+            className="pageframe-leaving"
+            title={x.name}
+          />
+        ),
+      )}
+    </div>
   )
   const backToEditor = () => navigate(`/w/${p.save.work_id}`)
   /** 盖在页面上的：别的联系人发来的通知、结局 */
@@ -373,14 +394,14 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
         }
       />
       <div className="stage">
-        <div className="stage-phone-wrap">
+        <div className="stage-screen-wrap">
           {noKp && page.kind === 'chat' && <NotConnected role="kp" />}
-          <div className="stage-phone">
+          <div className="stage-screen">
             {frame}
             {overlay}
           </div>
           <span className="mute" style={{ fontSize: 12 }}>
-            手机宽度 390 · 当前页面：{page.name}（{page.kind === 'chat' ? '对话页' : '场景页'}）
+            竖屏 390 宽 · 当前页面：{page.name}（{page.kind === 'chat' ? '对话页' : '场景页'}）
           </span>
         </div>
         <aside className="stage-side">{creator}</aside>

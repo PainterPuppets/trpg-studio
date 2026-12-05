@@ -1,0 +1,108 @@
+<!---
+id: messages
+type: page
+title: 消息
+kind: scene
+description: 手机上的聊天软件首页：每个联系人一行，显示最后一条消息和未读数，点进去是对应对话。
+--->
+
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d0a12; font: 15px/1.45 -apple-system, 'PingFang SC', 'Noto Sans SC', sans-serif; }
+  .world { position: absolute; inset: 0; }
+  .world img { width: 100%; height: 100%; object-fit: cover; filter: blur(3px) brightness(.45) saturate(.8); transform: scale(1.06); }
+  .putaway { position: absolute; left: 0; right: 0; top: 0; height: 52px; border: 0; background: none; color: rgba(255,255,255,.62); font: 500 12px/1 -apple-system, 'PingFang SC', sans-serif; letter-spacing: .5px; cursor: pointer; z-index: 2; }
+  .putaway::before { content: ''; display: block; width: 36px; height: 4px; margin: 0 auto 7px; border-radius: 2px; background: rgba(255,255,255,.45); }
+  .phone { position: absolute; left: 10px; right: 10px; top: 52px; bottom: 10px; border-radius: 48px; background: #111; padding: 9px; box-shadow: 0 0 0 1.5px #3a3a40, 0 30px 60px rgba(0,0,0,.55), inset 0 0 0 1px #000; transition: transform .28s cubic-bezier(.4,0,.8,.4); z-index: 1; }
+  .phone.down { transform: translateY(110%); }
+  .phone.up { animation: up .38s cubic-bezier(.2,.85,.25,1); }
+  @keyframes up { from { transform: translateY(105%); } to { transform: none; } }
+  .screen { position: relative; height: 100%; border-radius: 40px; overflow: hidden; display: flex; flex-direction: column; background: var(--screen, #fff); color: var(--ink, #111); }
+  .sbar { flex: none; height: 46px; display: flex; align-items: center; justify-content: space-between; padding: 6px 28px 0 30px; font: 600 15px/1 -apple-system, 'SF Pro Text', 'PingFang SC', sans-serif; color: var(--sbar, #111); position: relative; z-index: 3; }
+  .island { position: absolute; left: 50%; top: 10px; width: 100px; height: 28px; margin-left: -50px; border-radius: 16px; background: #000; }
+  .sicons { display: flex; align-items: center; gap: 5px; font-size: 12px; }
+  .bat { width: 24px; height: 12px; border: 1.5px solid currentColor; border-radius: 4px; padding: 1.5px; opacity: .9; position: relative; }
+  .bat::after { content: ''; position: absolute; right: -4px; top: 3px; width: 2px; height: 4px; border-radius: 1px; background: currentColor; }
+  .bat i { display: block; height: 100%; width: 62%; border-radius: 1.5px; background: currentColor; }
+  .content { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; }
+  .homebar { flex: none; height: 22px; display: grid; place-items: center; cursor: pointer; background: var(--homebg, transparent); }
+  .homebar i { width: 128px; height: 5px; border-radius: 3px; background: var(--sbar, #111); opacity: .85; }
+
+  .screen { --screen: #ededed; --sbar: #111; --homebg: #fff; }
+  .head { flex: none; display: flex; align-items: center; height: 44px; padding: 0 12px; background: #ededed; position: relative; }
+  .head b { position: absolute; left: 0; right: 0; text-align: center; font-size: 17px; pointer-events: none; }
+  .back { border: 0; background: none; font: 400 26px/1 -apple-system, sans-serif; color: #111; padding: 4px 8px; cursor: pointer; }
+  .list { flex: 1; overflow: auto; background: #fff; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; cursor: pointer; position: relative; }
+  .row::after { content: ''; position: absolute; left: 76px; right: 0; bottom: 0; height: 1px; background: #ececec; }
+  .row:active { background: #e5e5e5; }
+  .av { flex: none; width: 48px; height: 48px; border-radius: 8px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 20px; position: relative; }
+  .dot { position: absolute; right: -6px; top: -6px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #fa5151; color: #fff; font: 600 11px/18px -apple-system, sans-serif; text-align: center; }
+  .mid { flex: 1; min-width: 0; }
+  .mid b { display: block; font-size: 16px; font-weight: 500; color: #111; }
+  .mid span { display: block; margin-top: 3px; color: #999; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mid span.typing { color: #576b95; }
+  .empty { padding: 40px; text-align: center; color: #aaa; }
+</style>
+
+<div class="world"><img id="world" alt=""></div>
+<button class="putaway" id="putaway" data-el="putaway">收起手机</button>
+<div class="phone" id="phone" data-el="phone">
+  <div class="screen">
+    <div class="sbar"><span id="clock" data-el="clock">22:30</span><div class="island"></div><span class="sicons">5G <span class="bat"><i></i></span></span></div>
+    <div class="content">
+      <div class="head"><button class="back" data-goto="phone" data-el="back">‹</button><b>消息</b></div>
+      <div class="list" id="list" data-el="list"></div>
+    </div>
+    <div class="homebar" data-goto="phone" data-el="homebar" title="回主屏幕"><i></i></div>
+  </div>
+</div>
+
+<script>
+  const SCENE_BG = { 'living-room': 'living-room-bg' }
+  const here = () => ((studio.state && studio.state.vars) || {}).here || 'living-room'
+  function shell() {
+    const img = document.getElementById('world')
+    const src = studio.asset(SCENE_BG[here()] || 'living-room-bg')
+    if (img.getAttribute('src') !== src) img.src = src
+    document.getElementById('clock').textContent = (studio.state && studio.state.time) || '22:30'
+  }
+  document.getElementById('putaway').addEventListener('click', () => {
+    document.getElementById('phone').classList.add('down')
+    setTimeout(() => studio.goto(here()), 260)
+  })
+  studio.on('state', shell)
+  shell()
+
+  const AV = { ayou: { t: '柚', bg: 'linear-gradient(135deg,#ffb86b,#ff6fa0)' }, wang: { t: '王', bg: 'linear-gradient(135deg,#f6c25b,#e8902c)' } }
+  const avOf = (npc, name) => AV[npc] || { t: (name || '?').slice(0, 1), bg: '#8aa0c8' }
+
+  const list = document.getElementById('list')
+  function draw() {
+    const th = (studio.state && studio.state.threads) || []
+    list.innerHTML = ''
+    if (!th.length) { list.innerHTML = '<div class="empty">还没有消息</div>'; return }
+    for (const t of th) {
+      const row = document.createElement('div')
+      row.className = 'row'
+      row.dataset.el = 'row-' + t.page
+      const a = avOf(t.npc, t.npcName || t.name)
+      const av = document.createElement('div')
+      av.className = 'av'
+      av.style.background = a.bg
+      av.textContent = a.t
+      if (t.unread) { const d = document.createElement('b'); d.className = 'dot'; d.textContent = t.unread > 99 ? '99+' : t.unread; av.appendChild(d) }
+      const mid = document.createElement('div')
+      mid.className = 'mid'
+      const b = document.createElement('b'); b.textContent = t.npcName || t.name
+      const s = document.createElement('span')
+      if (t.typing) { s.className = 'typing'; s.textContent = '对方正在输入…' } else s.textContent = t.last || ' '
+      mid.append(b, s)
+      row.append(av, mid)
+      row.addEventListener('click', () => studio.goto(t.page))
+      list.appendChild(row)
+    }
+  }
+  studio.on('state', draw)
+  draw()
+</script>
