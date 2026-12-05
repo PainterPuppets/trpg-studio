@@ -337,7 +337,8 @@ export function AssetFields({ doc, d, set, readOnly, sid, onPayload, onError }: 
   const [what, setWhat] = useState('')
   const [layerName, setLayerName] = useState('')
   const makeLayer = () =>
-    run('layer', () => fetch(`/api/sessions/${sid}/assets/layer`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ base: d.id, name: layerName.trim() || `${d.name} · 图层`, what }) })).then(() => {
+    run('layer', () => fetch(`/api/sessions/${sid}/assets/layer`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ base: d.id, name: layerName.trim() || `${d.name} · 图层`, what }) })).then((ok) => {
+      if (!ok) return
       setWhat('')
       setLayerName('')
     })
@@ -348,8 +349,10 @@ export function AssetFields({ doc, d, set, readOnly, sid, onPayload, onError }: 
       const j = await r.json()
       if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`)
       onPayload?.(j)
+      return true
     } catch (e) {
       onError?.(e)
+      return false
     } finally {
       setBusy(null)
     }
