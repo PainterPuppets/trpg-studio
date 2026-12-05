@@ -16,6 +16,11 @@ type ActResult = PlayPayload & { ok: boolean; reason?: string }
 
 const textOf = (m: PlayMessage) => m.parts.map((x) => (x.type === 'text' ? x.text : '')).join('')
 /** 一段回复按空行拆成几条消息气泡 */
+const toMsgs = (np: PlayPayload): PlayMessage[] =>
+  np.turns.flatMap((t): PlayMessage[] => [
+    ...(t.input ? [{ id: `u-${t.idx}`, role: 'user' as const, parts: [{ type: 'text' as const, text: t.input }] }] : []),
+    { id: `turn-${t.idx}`, role: 'assistant' as const, parts: t.parts as PlayMessage['parts'] },
+  ])
 const bubbles = (t: string) => t.split(/\n{2,}/).map((x) => x.trim()).filter(Boolean)
 
 export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPayload }) {
@@ -34,6 +39,8 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
 
   const { messages, setMessages, sendMessage, status, error, clearError } = useChat<PlayMessage>({
     id: `stage-${saveId}`,
+    // 历史在第一次渲染就在：页面 iframe 建起来时把这些当作已有的历史（不标 fresh）
+    messages: toMsgs(initial),
     transport: new DefaultChatTransport({
       api: `/api/play/${saveId}/chat`,
       prepareSendMessagesRequest: ({ messages: ms, trigger }) => ({ body: { trigger, input: trigger === 'submit-message' ? textOf(ms.at(-1)!) : undefined } }),
@@ -41,20 +48,12 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
     onFinish: () => reload().catch(toast.show),
   })
   const busy = status === 'submitted' || status === 'streaming'
-  const toMsgs = (np: PlayPayload): PlayMessage[] =>
-    np.turns.flatMap((t): PlayMessage[] => [
-      ...(t.input ? [{ id: `u-${t.idx}`, role: 'user' as const, parts: [{ type: 'text' as const, text: t.input }] }] : []),
-      { id: `turn-${t.idx}`, role: 'assistant' as const, parts: t.parts as PlayMessage['parts'] },
-    ])
   const apply = (np: PlayPayload) => {
     setP(np)
     setMessages(toMsgs(np))
   }
   const reload = async () => apply(await get<PlayPayload>(`/play/${saveId}`))
   const loadKp = async () => setKp(await get<KpPayload>(`/play/${saveId}/kp`))
-  useEffect(() => {
-    setMessages(toMsgs(initial))
-  }, [])
   useEffect(() => {
     loadKp().catch(() => {})
   }, [p])

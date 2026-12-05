@@ -15,6 +15,8 @@ export interface ChatMsg {
   role: 'user' | 'npc' | 'notice'
   text: string
   streaming?: boolean
+  /** 这个页面打开之后才到的消息（打开时已有的历史是 false）。页面可以只给它们做逐条出现的效果 */
+  fresh?: boolean
 }
 export interface FrameInit {
   page: string
@@ -24,6 +26,8 @@ export interface FrameInit {
   npc: { id: string; name: string } | null
   /** play：玩家在玩；edit：编辑器预览，点元素是「选中」而不是执行 */
   mode: 'play' | 'edit'
+  /** 对话页：打开时已有的消息。页面脚本一开始就能读到历史，不用等第一次 change */
+  chat?: { messages: ChatMsg[]; busy: boolean }
 }
 
 /** 对话页没写 HTML 时用的默认聊天外壳（作者或 Agent 可以整页重写成自己的样子） */
@@ -87,7 +91,7 @@ const SDK = String.raw`(() => {
     goto(page) { if (INIT.mode !== 'edit') post({ type: 'goto', page: String(page) }) },
     asset(id) { return INIT.assets[id] || '' },
     chat: {
-      npc: INIT.npc, messages: [], busy: false,
+      npc: INIT.npc, messages: INIT.chat ? INIT.chat.messages : [], busy: INIT.chat ? INIT.chat.busy : false,
       send(text) { if (INIT.mode !== 'edit' && String(text).trim()) post({ type: 'send', text: String(text) }) },
       on(ev, fn) { return studio.on(ev === 'message' || ev === 'stream' ? 'change' : ev, fn) },
     },

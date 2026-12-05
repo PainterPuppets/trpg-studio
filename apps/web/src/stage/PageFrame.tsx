@@ -12,6 +12,8 @@ export interface FrameHandlers {
   error?(message: string): void
 }
 
+const mark = (c: { messages: ChatMsg[]; busy: boolean }, history: Set<string>) => ({ ...c, messages: c.messages.map((m) => ({ ...m, fresh: !history.has(m.id) })) })
+
 export function PageFrame(props: {
   html: string
   init: FrameInit
@@ -29,16 +31,19 @@ export function PageFrame(props: {
   on.current = props.on
   const latest = useRef({ state: props.state, chat: props.chat, highlight: props.highlight })
   latest.current = { state: props.state, chat: props.chat, highlight: props.highlight }
-  // 只有页面 HTML、页面 id、素材、模式变了才重建 iframe；状态和对话用消息推
-  const srcdoc = useMemo(
-    () => buildSrcdoc(props.html, { ...props.init, state: latest.current.state }, window.location.origin),
-    [props.html, props.init.page, props.init.mode, JSON.stringify(props.init.assets), props.init.npc?.id],
-  )
+  // 只有页面 HTML、页面 id、素材、模式变了才重建 iframe；状态和对话用消息推。
+  // 打开时已有的消息随 srcdoc 一起给（页面脚本一开始就能画出历史），之后到的标 fresh
+  const { srcdoc, history } = useMemo(() => {
+    const chat = latest.current.chat
+    const history = new Set(chat?.messages.map((m) => m.id) ?? [])
+    return { history, srcdoc: buildSrcdoc(props.html, { ...props.init, state: latest.current.state, ...(chat ? { chat: mark(chat, history) } : {}) }, window.location.origin) }
+  }, [props.html, props.init.page, props.init.mode, JSON.stringify(props.init.assets), props.init.npc?.id])
   const send = (m: Record<string, unknown>) => ref.current?.contentWindow?.postMessage({ __studio: 1, ...m }, '*')
+  const pushChat = (c: NonNullable<typeof props.chat>) => send({ type: 'chat', ...mark(c, history) })
   const pushAll = () => {
     const l = latest.current
     send({ type: 'state', state: l.state })
-    if (l.chat) send({ type: 'chat', ...l.chat })
+    if (l.chat) pushChat(l.chat)
     if (l.highlight !== undefined) send({ type: 'highlight', el: l.highlight })
   }
   useEffect(() => {
@@ -64,7 +69,7 @@ export function PageFrame(props: {
     if (ready.current) send({ type: 'state', state: props.state })
   }, [JSON.stringify(props.state)])
   useEffect(() => {
-    if (ready.current && props.chat) send({ type: 'chat', ...props.chat })
+    if (ready.current && props.chat) pushChat(props.chat)
   }, [JSON.stringify(props.chat)])
   useEffect(() => {
     if (ready.current && props.highlight !== undefined) send({ type: 'highlight', el: props.highlight })
