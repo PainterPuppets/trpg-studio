@@ -441,6 +441,9 @@ textarea.code { font-family: var(--mono, ui-monospace, monospace); font-size: 12
 .pageedit-code textarea { min-height: 600px; font-size: 12px; line-height: 1.5; white-space: pre; }
 .assetview { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .assetview img { max-width: 260px; max-height: 420px; border-radius: 10px; border: 1px solid var(--line); background: #0c1311; }
+.layerview { position: relative; width: 260px; line-height: 0; }
+.layerview img { width: 100%; max-width: none; max-height: none; }
+.layerview img + img { border: 0; border-radius: 0; background: none; outline: 1px dashed rgba(201,164,92,.8); }
 @media (max-width: 1280px) { .pageedit { grid-template-columns: 1fr; } .pageedit-preview { position: static; } }
 /* 试玩：别的联系人发来的通知（像手机横幅）、结局 */
 .stage-screen { position: relative; }

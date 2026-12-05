@@ -97,13 +97,14 @@ export const Lore = z.object({
 
 /**
  * 页面：作品里的一个 HTML 文件，试玩时放在沙箱 iframe 里运行，只能通过注入的 studio 对象和外面打交道。
- * chat = 对话页（私信）：绑定一个 NPC，消息收发走对话引擎；scene = 场景页：自由布局，靠动作改变状态。
+ * chat = 对话页（私信）：绑定一个 NPC，消息收发走对话引擎；scene = 场景页：自由布局，靠动作改变状态；
+ * part = 页面片段：不能单独打开，别的页面用 <studio-part name="id"> 引用（手机外框、通用按钮这类多个页面共用的部分）。
  * 可点的元素用 data-el（稳定 id，编辑器定位用）和 data-action（动作 id）标注。
  */
 export const Page = z.object({
   id: Id,
   name: z.string().min(1),
-  kind: z.enum(['chat', 'scene']).default('scene'),
+  kind: z.enum(['chat', 'scene', 'part']).default('scene'),
   /** chat：和谁对话 */
   npc: Id.nullable().default(null),
   /** 开局停在这个页面 */
@@ -183,6 +184,11 @@ export const Asset = z.object({
   prompt: prose,
   /** 图上有什么、东西大概在哪：给看不到图的模型用 */
   alt: prose,
+  /**
+   * 图层：从另一张图（of）上「只改一处」生成，抠出改动的那一块，透明背景。
+   * left / top / width 是它在原图上的位置（百分比），页面里照这个摆就能和原图严丝合缝地叠上
+   */
+  layer: z.object({ of: Id, left: z.number(), top: z.number(), width: z.number() }).optional(),
 })
 
 /** 角色卡上的数值：键是规则包里角色变量的 id（例如 CoC 的 hp、san、skills），值的类型由变量声明决定 */

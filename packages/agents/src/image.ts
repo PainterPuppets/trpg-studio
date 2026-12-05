@@ -19,7 +19,12 @@ export interface GeneratedImage {
 export interface ImageModel {
   name: string
   generate(prompt: string, opts?: { aspect?: Aspect; signal?: AbortSignal }): Promise<GeneratedImage>
+  /** 在一张图上改：给原图和要改什么，返回改过的整张图（模型不支持看图改图时没有这个方法） */
+  edit?(image: GeneratedImage, prompt: string, opts?: { aspect?: Aspect; signal?: AbortSignal }): Promise<GeneratedImage>
 }
+
+/** 改图的提示词：只改一处，其余保持原样（生成图层靠的就是「别的地方没变」） */
+export const editPrompt = (what: string) => `只修改这张图里的一处：${what}。除此之外，画面的构图、视角、光线、所有其他物件和画风必须和原图完全一样，不要移动或重画任何别的东西。输出和原图同样尺寸、同样比例的图。`
 
 /** 提示词前面统一加上：原创，不出现已有作品的角色、商标和文字（生成的图会进公开的作品） */
 export const IMAGE_GUARD = '原创插画。不要出现任何已有动画、游戏、电影里的角色或吉祥物，不要商标，不要可读的文字和水印。'
@@ -55,6 +60,18 @@ export function imageModelFor(ref: string, providers: ProviderConfig[], envKey: 
         if (!f) throw new Error(`模型没有返回图片${r.text ? `（它说：${r.text.slice(0, 120)}）` : ''}`)
         return { data: f.uint8Array, mime: f.mediaType }
       },
+      async edit(image, prompt, o) {
+        const model = p.type === 'google' ? createGoogle({ apiKey, baseURL: p.baseURL })(modelId) : createGateway({ apiKey, baseURL: p.baseURL })(modelId)
+        const r = await generateText({
+          model,
+          messages: [{ role: 'user', content: [{ type: 'file', data: image.data, mediaType: image.mime }, { type: 'text', text: full(prompt) }] }],
+          abortSignal: o?.signal,
+          providerOptions: { google: { responseModalities: ['IMAGE', 'TEXT'], ...(o?.aspect ? { imageConfig: { aspectRatio: o.aspect } } : {}) } },
+        })
+        const f = r.files.find((x) => x.mediaType.startsWith('image/'))
+        if (!f) throw new Error(`模型没有返回图片${r.text ? `（它说：${r.text.slice(0, 120)}）` : ''}`)
+        return { data: f.uint8Array, mime: f.mediaType }
+      },
     }
   if (p.type === 'openai-compatible')
     return {
@@ -67,6 +84,25 @@ export function imageModelFor(ref: string, providers: ProviderConfig[], envKey: 
           body: JSON.stringify({
             model: modelId,
             messages: [{ role: 'user', content: `生成一张图片：${full(prompt)}` }],
+            ...(o?.aspect ? { extra_body: { google: { image_config: { aspect_ratio: o.aspect } } } } : {}),
+          }),
+          signal: o?.signal ?? AbortSignal.timeout(180_000),
+        })
+        const text = await res.text()
+        if (!res.ok) throw new Error(`${res.status} ${text.slice(0, 300)}`)
+        const img = parseImageReply(text)
+        if (!img) throw new Error(`模型没有返回图片：${text.slice(0, 200)}`)
+        return img
+      },
+      async edit(image, prompt, o) {
+        if (!p.baseURL) throw new Error(`${p.name} 缺少 baseURL`)
+        const url = `data:${image.mime};base64,${Buffer.from(image.data).toString('base64')}`
+        const res = await fetch(`${p.baseURL.replace(/\/$/, '')}/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
+          body: JSON.stringify({
+            model: modelId,
+            messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url } }, { type: 'text', text: full(prompt) }] }],
             ...(o?.aspect ? { extra_body: { google: { image_config: { aspect_ratio: o.aspect } } } } : {}),
           }),
           signal: o?.signal ?? AbortSignal.timeout(180_000),

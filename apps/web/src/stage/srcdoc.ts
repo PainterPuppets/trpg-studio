@@ -1,3 +1,5 @@
+import { expandParts } from '@trpg/schema'
+
 // 页面沙箱：作品里的页面 HTML → iframe srcdoc。
 // iframe 用 sandbox="allow-scripts allow-forms"：不同源，读不到编辑器、cookie 和接口；allow-forms 只是让 submit 事件能触发，真正的提交被 CSP 的 form-action 挡住。CSP 也禁止联网，
 // 页面只能通过注入的 studio 对象（postMessage 桥）和外面打交道。素材写 asset:<id>，这里换成真实地址。
@@ -23,7 +25,7 @@ export interface ChatMsg {
 }
 export interface FrameInit {
   page: string
-  kind: 'chat' | 'scene'
+  kind: 'chat' | 'scene' | 'part'
   state: StageState
   assets: Record<string, string>
   npc: { id: string; name: string } | null
@@ -138,7 +140,7 @@ const SDK = String.raw`(() => {
       const el = t.closest('[data-el]')
       e.preventDefault(); e.stopPropagation()
       mark(el ? el.dataset.el : null)
-      post({ type: 'select', el: el ? el.dataset.el : null, tag: el ? el.tagName.toLowerCase() : null, text: el ? (el.textContent || '').trim().slice(0, 40) : '' })
+      post({ type: 'select', el: el ? el.dataset.el : null, part: el && el.dataset.part ? el.dataset.part : null, tag: el ? el.tagName.toLowerCase() : null, text: el ? (el.textContent || '').trim().slice(0, 40) : '' })
       return
     }
     const a = t.closest('[data-action]'), g = t.closest('[data-goto]')
@@ -169,9 +171,9 @@ const BASE_CSS = `[data-action],[data-goto]{cursor:pointer}[hidden]{display:none
 
 const esc = (s: string) => s.replace(/</g, '\\u003c')
 
-/** 页面 HTML → 完整的 srcdoc。origin：素材和库的来源（CSP 只放行它） */
-export function buildSrcdoc(html: string, init: FrameInit, origin: string): string {
-  const body = (html.trim() || (init.kind === 'chat' ? DEFAULT_CHAT_HTML : '<p style="padding:24px;color:#888">（这个页面还是空的）</p>')).replace(/asset:([a-z0-9][a-z0-9_-]*)/g, (m, id: string) => (init.assets[id] ? origin + init.assets[id] : m))
+/** 页面 HTML → 完整的 srcdoc。origin：素材和库的来源（CSP 只放行它）；parts：作品里的页面片段（id → HTML），先把引用展开 */
+export function buildSrcdoc(html: string, init: FrameInit, origin: string, parts: Record<string, string> = {}): string {
+  const body = (expandParts(html, parts).trim() || (init.kind === 'chat' ? DEFAULT_CHAT_HTML : '<p style="padding:24px;color:#888">（这个页面还是空的）</p>')).replace(/asset:([a-z0-9][a-z0-9_-]*)/g, (m, id: string) => (init.assets[id] ? origin + init.assets[id] : m))
   const csp = `default-src 'none'; script-src 'unsafe-inline' ${origin}; style-src 'unsafe-inline' ${origin}; img-src ${origin} data: blob:; media-src ${origin} data:; font-src ${origin} data:; connect-src 'none'; form-action 'none'`
   const importmap = JSON.stringify({ imports: { preact: `${origin}/api/vendor/preact.mjs`, 'preact/hooks': `${origin}/api/vendor/preact-hooks.mjs`, htm: `${origin}/api/vendor/htm.mjs` } })
   const assets = Object.fromEntries(Object.entries(init.assets).map(([k, v]) => [k, origin + v]))

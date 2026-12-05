@@ -1,5 +1,5 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
-import { envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
+import { editPrompt, envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
 import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
 import { advanceClock, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, migrateState, noticesFor, performAction, playerView, Rejected, runTriggers, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, KIND_LABEL, staleFor, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
@@ -15,6 +15,7 @@ import { z } from 'zod'
 
 import { type AttachmentInfo, Conflict, type Db, driftLabel, ImportError, NotFound, threadTitle } from './db'
 import { attachmentSource, inlineAttachments } from './attach'
+import { extractLayer } from './layer'
 import { ExtractError, extract, MAX_UPLOAD } from './extract'
 import { eventParts, legacyParts, type Part, type PlayMessage, replaceText, timelineParts } from './parts'
 
@@ -114,6 +115,38 @@ export function createApp(opts: AppOptions) {
         const b = db.blob(hash)
         return b ? { mediaType: b.mime, data: b.data } : null
       },
+      ...(m.edit
+        ? {
+            // 改图 → 抠图层。模型偶尔会把别处也重画：改动区域以外变化太多就重来，最多三次
+            layer: async (baseHash: string, what: string, signal?: AbortSignal) => {
+              const b = db.blob(baseHash)
+              if (!b) throw new Error('原图不见了')
+              const size = imageSize(b.data)
+              const ratio = size ? size.width / size.height : 9 / 16
+              const aspect = (['9:16', '3:4', '1:1', '4:3', '16:9'] as const).reduce((best, a) => {
+                const [x, y] = a.split(':').map(Number)
+                const [bx, by] = best.split(':').map(Number)
+                return Math.abs(x / y - ratio) < Math.abs(bx / by - ratio) ? a : best
+              }, '9:16' as const as '9:16' | '3:4' | '1:1' | '4:3' | '16:9')
+              let last = ''
+              for (let tries = 1; tries <= 3; tries++) {
+                try {
+                  const img = await m.edit!({ data: b.data, mime: b.mime }, editPrompt(what), { aspect, signal })
+                  const l = await extractLayer(b.data, img.data)
+                  if (l.outside > 0.5) {
+                    last = `模型把改动区域以外也重画了（${l.outside}% 的像素变了）`
+                    continue
+                  }
+                  return { hash: db.putBlob(l.png, 'image/png'), mime: 'image/png', width: l.width, height: l.height, left: l.left, top: l.top, width_pct: l.widthPct, tries }
+                } catch (e) {
+                  if (signal?.aborted) throw e
+                  last = e instanceof Error ? e.message.slice(0, 300) : String(e)
+                }
+              }
+              throw new Error(`生成图层失败（${m.name}）：${last}`)
+            },
+          }
+        : {}),
     }
   }
   /** 当前角色用哪个模型（设置里选的）；没选就抛 NoModel */
@@ -367,6 +400,21 @@ export function createApp(opts: AppOptions) {
     if (!tools) throw new NoModel(NO_MODEL.image)
     const img = await tools.generate(body.prompt, body.aspect, c.req.raw.signal)
     const entity = assetEntity(db.sessionDoc(db.session(sid)), { ...body, ...img })
+    db.editDraft(sid, [{ op: 'upsert', kind: 'assets', entity }])
+    return c.json({ id: entity.id, ...sessionPayload(sid, threadQ(c)) })
+  })
+  /** 从一张素材生成图层（编辑器素材面板的按钮）：结果直接进草稿 */
+  api.post('/sessions/:sid/assets/layer', async (c) => {
+    const sid = c.req.param('sid')
+    const body = z.object({ id: z.string().optional(), name: z.string().min(1), base: z.string(), what: z.string().min(4) }).parse(await c.req.json())
+    const tools = imageTools()
+    if (!tools) throw new NoModel(NO_MODEL.image)
+    if (!tools.layer) throw new Conflict('当前的图像模型不能在原图上改图，换一个支持看图改图的模型（例如 Gemini 图像模型）')
+    const doc = db.sessionDoc(db.session(sid))
+    const b = doc.assets.find((x) => x.id === body.base)
+    if (!b) throw new Conflict(`没有素材「${body.base}」`)
+    const r = await tools.layer(b.hash, body.what, c.req.raw.signal)
+    const entity = { ...assetEntity(doc, { id: body.id, name: body.name, hash: r.hash, mime: r.mime, width: r.width, height: r.height, prompt: body.what, alt: `叠在「${b.name}」上的图层：${body.what}` }), layer: { of: b.id, left: r.left, top: r.top, width: r.width_pct } }
     db.editDraft(sid, [{ op: 'upsert', kind: 'assets', entity }])
     return c.json({ id: entity.id, ...sessionPayload(sid, threadQ(c)) })
   })

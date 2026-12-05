@@ -95,7 +95,7 @@ export interface PlayTurn {
 /** 页面模式：存档那份作品快照里的页面、素材地址，和页面能读到的状态 */
 export interface StagePayload {
   page: string
-  pages: { id: string; name: string; kind: 'chat' | 'scene'; npc: string | null; npcName: string | null; html: string; notices: { seq: number; turn: number; text: string }[] }[]
+  pages: { id: string; name: string; kind: 'chat' | 'scene' | 'part'; npc: string | null; npcName: string | null; html: string; notices: { seq: number; turn: number; text: string }[] }[]
   assets: Record<string, string>
   state: { vars: Record<string, unknown>; items: string[]; done: string[]; turn: number; threads: StageThread[] }
   actions: { id: string; name: string }[]

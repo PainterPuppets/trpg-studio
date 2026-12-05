@@ -2,7 +2,7 @@
 // 所以校验、级联删除、diff、三路合并都只有一份实现。
 import { z } from 'zod'
 
-import { pageRefs } from './pages'
+import { pageRefs, partCycle } from './pages'
 import { type Condition, type Effect, ENTITY_SCHEMA, type Entity, entityName, findEntity, Id, KINDS, type Kind, locate, Meta, WorldDoc } from './world'
 
 const KindEnum = z.enum(KINDS)
@@ -121,7 +121,9 @@ export function references(doc: WorldDoc, id: string): { kind: Kind; id: string;
     if (r.pages.some((x) => x.id === id)) out.push({ kind: 'pages', id: p.id, name: p.name, how: '页面跳转' })
     if (r.assets.some((x) => x.id === id)) out.push({ kind: 'pages', id: p.id, name: p.name, how: '页面用的素材' })
     if (p.npc === id) out.push({ kind: 'pages', id: p.id, name: p.name, how: '对话对象' })
+    if (r.parts.some((x) => x.id === id)) out.push({ kind: 'pages', id: p.id, name: p.name, how: '引用的片段' })
   }
+  for (const x of doc.assets) if (x.layer?.of === id) out.push({ kind: 'assets', id: x.id, name: x.name, how: '图层的原图' })
   for (const a of doc.actions) {
     if (a.when.some((c) => c.var === id)) out.push({ kind: 'actions', id: a.id, name: a.name, how: '前置条件' })
     if (a.effects.some((e) => effectUses(e, id))) out.push({ kind: 'actions', id: a.id, name: a.name, how: '效果' })
@@ -179,6 +181,14 @@ export function validate(doc: WorldDoc): Issue[] {
     const r = pageRefs(p.html)
     for (const a of r.actions) if (seen.get(a.id) !== 'actions') issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${a.line} 行引用了不存在的动作「${a.id}」` })
     for (const g of r.pages) if (!isPage(g.id)) issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${g.line} 行跳转到不存在的页面「${g.id}」` })
+    for (const g of r.pages) if (isPage(g.id) && doc.pages.find((x) => x.id === g.id)?.kind === 'part') issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${g.line} 行跳转到片段「${g.id}」：片段不能单独打开，只能用 <studio-part> 引用` })
+    for (const x of r.parts) {
+      const t = doc.pages.find((q) => q.id === x.id)
+      if (!t) issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${x.line} 行引用了不存在的片段「${x.id}」` })
+      else if (t.kind !== 'part') issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${x.line} 行用 <studio-part> 引用的「${t.name}」不是片段（kind 要是 part）` })
+    }
+    if (p.kind === 'part' && p.start) issues.push({ level: 'error', ref, message: `片段「${p.name}」不能当开局页面` })
+    if (p.kind === 'part' && p.npc) issues.push({ level: 'warn', ref, message: `片段「${p.name}」绑定的对话对象不起作用（只有对话页才绑定 NPC）` })
     for (const a of r.assets) if (seen.get(a.id) !== 'assets') issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${a.line} 行用了不存在的素材「${a.id}」` })
     for (const e of r.syntax) issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${e.line} 行脚本有语法错误：${e.message}` })
     const els = new Map<string, number>()
@@ -187,6 +197,9 @@ export function validate(doc: WorldDoc): Issue[] {
     // 对话页留空时用平台的默认聊天外壳，不算空
     if (!p.html.trim() && p.kind !== 'chat') issues.push({ level: 'warn', ref, message: `页面「${p.name}」还是空的` })
   }
+  for (const x of doc.assets) if (x.layer && seen.get(x.layer.of) !== 'assets') issues.push({ level: 'error', ref: { kind: 'assets', id: x.id }, message: `图层「${x.name}」的原图「${x.layer.of}」不存在` })
+  const cycle = partCycle(Object.fromEntries(doc.pages.filter((p) => p.kind === 'part').map((p) => [p.id, p.html])))
+  if (cycle) issues.push({ level: 'error', ref: { kind: 'pages', id: cycle[0] }, message: `片段循环引用：${cycle.join(' → ')}` })
   if (doc.pages.filter((p) => p.start).length > 1) issues.push({ level: 'error', ref: { kind: 'meta', id: 'meta' }, message: `只能有一个开局页面（现在是 ${doc.pages.filter((p) => p.start).map((p) => p.name).join('、')}）` })
   const effectIssues = (effects: Effect[], ref: { kind: Kind; id: string }, what: string) => {
     for (const e of effects) {

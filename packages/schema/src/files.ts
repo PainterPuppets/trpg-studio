@@ -274,7 +274,7 @@ export function parseModule(files: FileTree): ParseResult {
     else if (kind === 'pages') rec = { id, name: title, kind: fm.kind, npc: str(fm.npc) ?? null, start: fm.start === true, description: str(fm.description)?.trim() ?? '', minutes: fm.minutes ?? 0, html: body.replace(/\s+$/, '') }
     else if (kind === 'actions') rec = { id, name: title, once: fm.once === true, when: fm.when ?? [], effects: fm.effects ?? [], description: body.trim() }
     else if (kind === 'triggers') rec = { id, name: title, once: fm.once !== false, when: fm.when ?? [], at: fm.at === undefined || fm.at === null ? null : String(fm.at), effects: fm.effects ?? [], description: body.trim() }
-    else if (kind === 'assets') rec = { id, name: title, file: str(fm.file), mime: fm.mime, hash: str(fm.hash), width: fm.width, height: fm.height, prompt: sec.prompt ?? '', alt: sec.alt ?? '' }
+    else if (kind === 'assets') rec = { id, name: title, file: str(fm.file), mime: fm.mime, hash: str(fm.hash), width: fm.width, height: fm.height, ...(fm.layer ? { layer: fm.layer } : {}), prompt: sec.prompt ?? '', alt: sec.alt ?? '' }
     else if (kind === 'vars')
       rec = {
         id,
@@ -436,7 +436,7 @@ export function renderEntity(kind: Kind, e: Entity): string {
   if (kind === 'assets') {
     const a = e as Asset
     return file(
-      { id: a.id, type, title: a.name, file: a.file, mime: a.mime, hash: a.hash, ...(a.width ? { width: a.width } : {}), ...(a.height ? { height: a.height } : {}) },
+      { id: a.id, type, title: a.name, file: a.file, mime: a.mime, hash: a.hash, ...(a.width ? { width: a.width } : {}), ...(a.height ? { height: a.height } : {}), ...(a.layer ? { layer: a.layer } : {}) },
       [section('提示词', a.prompt), section('画面', a.alt)].filter(Boolean).join('\n'),
     )
   }

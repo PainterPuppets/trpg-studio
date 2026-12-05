@@ -159,7 +159,7 @@ export function initialState(doc: WorldDoc, investigatorIds: string[], seed: str
     rng: seedFrom(seed),
     seq: 0,
     ended: null,
-    ...(doc.pages.length ? { page: (doc.pages.find((p) => p.start) ?? doc.pages[0]).id, done: [], timeline: [] } : {}),
+    ...(doc.pages.length ? { page: (doc.pages.find((p) => p.start && p.kind !== 'part') ?? doc.pages.find((p) => p.kind !== 'part') ?? doc.pages[0]).id, done: [], timeline: [] } : {}),
   }
 }
 

@@ -118,7 +118,7 @@ export function PageFields({ doc, d, set, readOnly, onAsk }: { doc: WorldDoc; d:
     const t = setTimeout(() => setShown(d.html ?? ''), 300)
     return () => clearTimeout(t)
   }, [d.html])
-  const [picked, setPicked] = useState<{ el: string | null; tag: string | null; text: string } | null>(null)
+  const [picked, setPicked] = useState<{ el: string | null; part: string | null; tag: string | null; text: string } | null>(null)
   const [err, setErr] = useState<string | null>(null)
   useEffect(() => setErr(null), [shown])
   const npc = doc.npcs.find((n) => n.id === d.npc)
@@ -140,7 +140,8 @@ export function PageFields({ doc, d, set, readOnly, onAsk }: { doc: WorldDoc; d:
   )
   const ask = () => {
     if (!picked?.el) return
-    onAsk(`页面「${d.name}」(${d.id}) 的元素 data-el="${picked.el}"（<${picked.tag}>${picked.text ? `「${picked.text}」` : ''}）`)
+    const part = picked.part ? doc.pages.find((x) => x.id === picked.part) : undefined
+    onAsk(part ? `页面片段「${part.name}」(${part.id}) 的元素 data-el="${picked.el}"（<${picked.tag}>${picked.text ? `「${picked.text}」` : ''}；在页面「${d.name}」的预览里选中，改片段会影响所有引用它的页面）` : `页面「${d.name}」(${d.id}) 的元素 data-el="${picked.el}"（<${picked.tag}>${picked.text ? `「${picked.text}」` : ''}）`)
   }
   return (
     <>
@@ -154,6 +155,7 @@ export function PageFields({ doc, d, set, readOnly, onAsk }: { doc: WorldDoc; d:
           <select value={d.kind} onChange={(e) => set('kind', e.target.value)} disabled={readOnly} aria-label="页面类型">
             <option value="chat">对话页（私信）：玩家在这里和角色聊天</option>
             <option value="scene">场景页：可以点的地方，触发动作</option>
+            <option value="part">页面片段：多个页面共用的部分，用 &lt;studio-part&gt; 引用</option>
           </select>
         </label>
       </div>
@@ -199,6 +201,7 @@ export function PageFields({ doc, d, set, readOnly, onAsk }: { doc: WorldDoc; d:
               init={{ page: d.id, kind: d.kind, state: previewState(doc), assets: assetUrls(doc), npc: npc ? { id: npc.id, name: npc.name } : null, mode: 'edit' }}
               state={previewState(doc)}
               chat={d.kind === 'chat' ? { messages: sample, busy: false } : undefined}
+              parts={Object.fromEntries(doc.pages.filter((x) => x.kind === 'part').map((x) => [x.id, x.html]))}
               highlight={picked?.el ?? null}
               on={{ select: setPicked, error: setErr }}
               title={`${d.name} 预览`}
@@ -209,6 +212,7 @@ export function PageFields({ doc, d, set, readOnly, onAsk }: { doc: WorldDoc; d:
               <>
                 <span>
                   选中 <code>{picked.el}</code> <span className="mute">&lt;{picked.tag}&gt; {picked.text}</span>
+                  {picked.part && <span className="chip">来自片段 {doc.pages.find((x) => x.id === picked.part)?.name ?? picked.part}</span>}
                 </span>
                 <button className="btn sm" type="button" onClick={ask}>
                   @ 交给 Agent
@@ -328,6 +332,15 @@ export function AssetFields({ doc, d, set, readOnly, sid, onPayload, onError }: 
   const [aspect, setAspect] = useState(d.width && d.height && d.width > d.height ? '16:9' : '9:16')
   const file = useRef<HTMLInputElement>(null)
   const usedBy = doc.pages.filter((p) => pageRefs(p.html).assets.some((r) => r.id === d.id))
+  const layer = d.layer as { of: string; left: number; top: number; width: number } | undefined
+  const base = layer ? doc.assets.find((x) => x.id === layer.of) : undefined
+  const [what, setWhat] = useState('')
+  const [layerName, setLayerName] = useState('')
+  const makeLayer = () =>
+    run('layer', () => fetch(`/api/sessions/${sid}/assets/layer`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ base: d.id, name: layerName.trim() || `${d.name} · 图层`, what }) })).then(() => {
+      setWhat('')
+      setLayerName('')
+    })
   const run = async (what: string, f: () => Promise<Response>) => {
     setBusy(what)
     try {
@@ -353,10 +366,23 @@ export function AssetFields({ doc, d, set, readOnly, sid, onPayload, onError }: 
   return (
     <>
       <div className="assetview">
-        <img src={`/api/blobs/${d.hash}`} alt={d.alt ?? d.name} />
+        {layer && base ? (
+          <div className="layerview" data-testid="layer-preview">
+            <img src={`/api/blobs/${base.hash}`} alt={base.name} />
+            <img src={`/api/blobs/${d.hash}`} alt={d.name} style={{ position: 'absolute', left: `${layer.left}%`, top: `${layer.top}%`, width: `${layer.width}%` }} />
+          </div>
+        ) : (
+          <img src={`/api/blobs/${d.hash}`} alt={d.alt ?? d.name} />
+        )}
         <span className="mute mono" style={{ fontSize: 12 }}>
           {d.file} · {d.width && d.height ? `${d.width}×${d.height}` : d.mime}
         </span>
+        {layer && (
+          <span className="hint">
+            图层：叠在「{base?.name ?? layer.of}」上，left {layer.left}% · top {layer.top}% · width {layer.width}%。页面里放在原图的同一个容器里：
+            <code className="mono">{`<img src="asset:${d.id}" style="position:absolute;left:${layer.left}%;top:${layer.top}%;width:${layer.width}%" data-show-if="…">`}</code>
+          </span>
+        )}
       </div>
       <div className="grid2">
         <label className="field">
@@ -391,6 +417,19 @@ export function AssetFields({ doc, d, set, readOnly, sid, onPayload, onError }: 
             {busy === 'upload' ? '上传中…' : '换一张图'}
           </button>
           <input ref={file} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={(e) => e.target.files?.[0] && void upload(e.target.files[0])} />
+        </div>
+      )}
+      {!readOnly && sid && !layer && (
+        <div className="field">
+          <span className="label">从这张图生成图层</span>
+          <span className="hint">让图像模型在这张图上只改一处（放上一样东西、打开电视、灯亮起来），抠出改动的那块做成透明图层。页面里叠在原图上，配合 data-show-if 按状态显示。</span>
+          <textarea rows={2} value={what} onChange={(e) => setWhat(e.target.value)} placeholder="改哪一处、改成什么样，例如：在画面中下方的矮茶几上放一盒打开的炒粉和一罐没有商标的冰饮料" aria-label="图层要改什么" />
+          <div className="row">
+            <input value={layerName} onChange={(e) => setLayerName(e.target.value)} placeholder={`图层名字（默认「${d.name} · 图层」）`} aria-label="图层名字" style={{ flex: 1 }} />
+            <button className="btn" type="button" disabled={!!busy || what.trim().length < 4} onClick={() => void makeLayer()}>
+              {busy === 'layer' ? '生成中…（几十秒）' : '生成图层'}
+            </button>
+          </div>
         </div>
       )}
       <div className="field">

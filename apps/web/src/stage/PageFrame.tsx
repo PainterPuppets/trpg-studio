@@ -8,7 +8,8 @@ export interface FrameHandlers {
   act?(action: string, el?: string): Promise<{ ok: boolean; reason?: string }>
   goto?(page: string): void
   send?(text: string): void
-  select?(sel: { el: string | null; tag: string | null; text: string }): void
+  /** part：这个元素来自哪个页面片段（没有 = 页面自己的） */
+  select?(sel: { el: string | null; part: string | null; tag: string | null; text: string }): void
   error?(message: string): void
 }
 
@@ -19,6 +20,8 @@ export function PageFrame(props: {
   init: FrameInit
   state: StageState
   chat?: { messages: ChatMsg[]; busy: boolean }
+  /** 作品里的页面片段：id → HTML */
+  parts?: Record<string, string>
   /** 编辑预览：高亮这个元素 */
   highlight?: string | null
   on: FrameHandlers
@@ -38,8 +41,8 @@ export function PageFrame(props: {
   const { srcdoc, history } = useMemo(() => {
     const chat = latest.current.chat
     const history = new Set(chat?.messages.map((m) => m.id) ?? [])
-    return { history, srcdoc: buildSrcdoc(props.html, { ...props.init, state: latest.current.state, ...(chat ? { chat: mark(chat, history) } : {}) }, window.location.origin) }
-  }, [props.html, props.init.page, props.init.mode, JSON.stringify(props.init.assets), props.init.npc?.id])
+    return { history, srcdoc: buildSrcdoc(props.html, { ...props.init, state: latest.current.state, ...(chat ? { chat: mark(chat, history) } : {}) }, window.location.origin, props.parts) }
+  }, [props.html, JSON.stringify(props.parts ?? {}), props.init.page, props.init.mode, JSON.stringify(props.init.assets), props.init.npc?.id])
   const send = (m: Record<string, unknown>) => ref.current?.contentWindow?.postMessage({ __studio: 1, ...m }, '*')
   const pushChat = (c: NonNullable<typeof props.chat>) => send({ type: 'chat', ...mark(c, history) })
   const pushAll = () => {
@@ -52,7 +55,7 @@ export function PageFrame(props: {
     ready.current = false
     const f = async (e: MessageEvent) => {
       if (e.source !== ref.current?.contentWindow || !e.data?.__studio) return
-      const m = e.data as { type: string; id?: number; action?: string; el?: string | null; page?: string; text?: string; tag?: string | null; message?: string }
+      const m = e.data as { type: string; id?: number; action?: string; el?: string | null; part?: string | null; page?: string; text?: string; tag?: string | null; message?: string }
       if (m.type === 'ready') {
         ready.current = true
         pushAll()
@@ -61,7 +64,7 @@ export function PageFrame(props: {
         send({ type: 'result', id: m.id, ...r })
       } else if (m.type === 'goto' && m.page) on.current.goto?.(m.page)
       else if (m.type === 'send' && m.text) on.current.send?.(m.text)
-      else if (m.type === 'select') on.current.select?.({ el: m.el ?? null, tag: m.tag ?? null, text: m.text ?? '' })
+      else if (m.type === 'select') on.current.select?.({ el: m.el ?? null, part: m.part ?? null, tag: m.tag ?? null, text: m.text ?? '' })
       else if (m.type === 'error' && m.message) on.current.error?.(m.message)
     }
     window.addEventListener('message', f)

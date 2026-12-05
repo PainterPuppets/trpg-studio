@@ -158,7 +158,9 @@ export function runTriggers(doc: WorldDoc, s: GameState): FiredTrigger[] {
 }
 
 export function gotoPage(doc: WorldDoc, state: GameState, pageId: string): GameState {
-  if (!doc.pages.some((p) => p.id === pageId)) throw new Rejected(`没有页面「${pageId}」`)
+  const p = doc.pages.find((x) => x.id === pageId)
+  if (!p) throw new Rejected(`没有页面「${pageId}」`)
+  if (p.kind === 'part') throw new Rejected(`「${p.name}」是页面片段，不能单独打开`)
   return { ...state, page: pageId }
 }
 

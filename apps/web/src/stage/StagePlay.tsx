@@ -270,7 +270,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
           <pre className="mono ctxtext">{JSON.stringify(stage.state, null, 2)}</pre>
           <span className="label">跳到页面</span>
           <div className="row">
-            {stage.pages.map((x) => (
+            {stage.pages.filter((x) => x.kind !== 'part').map((x) => (
               <button key={x.id} className={`btn sm${x.id === page.id ? ' on' : ''}`} type="button" onClick={() => goto(x.id)}>
                 {x.name}
               </button>
@@ -283,6 +283,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
 
   // 换页面时旧页面先留着，新页面（连同图片）加载完再盖上去，换页不闪白
   const [shown, setShown] = useState(page.id)
+  const parts = useMemo(() => Object.fromEntries(stage.pages.filter((x) => x.kind === 'part').map((x) => [x.id, x.html])), [stage.pages])
   const leaving = shown !== page.id ? stage.pages.find((x) => x.id === shown) : undefined
   // 两个页面放在同一个带 key 的数组里：旧的 iframe 原样留着，不会被重新挂载
   const frame = (
@@ -292,6 +293,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
           <PageFrame
             key={x.id}
             html={x.html}
+            parts={parts}
             init={{ page: x.id, kind: x.kind, state: stage.state, assets: stage.assets, npc: x.npc ? { id: x.npc, name: x.npcName ?? x.npc } : null, mode: 'play' }}
             state={stage.state}
             chat={chat}
@@ -304,6 +306,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
           <PageFrame
             key={x.id}
             html={x.html}
+            parts={parts}
             init={{ page: x.id, kind: x.kind, state: stage.state, assets: stage.assets, npc: x.npc ? { id: x.npc, name: x.npcName ?? x.npc } : null, mode: 'play' }}
             state={stage.state}
             on={{}}

@@ -29,6 +29,8 @@ export interface RejectedProposal {
 export interface ImageTools {
   generate(prompt: string, aspect: Aspect, signal?: AbortSignal): Promise<{ hash: string; mime: string; width?: number; height?: number }>
   read(hash: string): Media | null
+  /** 从一张图生成图层：让模型只改一处，抠出改动的那块（透明 PNG）和它在原图上的位置（百分比）。图像模型不能改图时没有 */
+  layer?(baseHash: string, what: string, signal?: AbortSignal): Promise<{ hash: string; mime: string; width: number; height: number; left: number; top: number; width_pct: number; tries: number }>
 }
 
 export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作助手，帮作者修改一个剧本。剧本由 AI 主持人带玩家玩，可能是跑团模组，也可能是综艺、恋爱、日常、悬疑等任何题材，不要默认是跑团或 CoC。规则由作品自带的规则包决定（见 meta.ruleset 和「规则」部分），可以没有。
@@ -63,12 +65,15 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
 - 只是提问时直接回答，不要提案。
 
 页面、动作、素材（玩家看到的界面；作品没有页面时，试玩是默认的叙述界面）：
-- pages：{ id, name, kind: "chat" | "scene", npc: 对话对象的 NPC id（chat 必填）, start: 开局页面, description: 给主持人和你看的页面说明, minutes: 对话页上玩家每发一条消息游戏时间过去几分钟（0 = 不走）, html: 页面的完整 HTML }。
+- pages：{ id, name, kind: "chat" | "scene" | "part", npc: 对话对象的 NPC id（chat 必填）, start: 开局页面, description: 给主持人和你看的页面说明, minutes: 对话页上玩家每发一条消息游戏时间过去几分钟（0 = 不走）, html: 页面的完整 HTML }。
   · 每个对话页是一条独立的消息线（一个联系人）：主持人只回放这个对话里的回合，别的联系人不知道你们聊了什么（除非通过事件或变量）。
   · 页面在手机上的沙箱 iframe 里运行（宽 375 左右，要做竖屏适配），不能联网、不能读外面，只能通过注入的全局对象 studio：
     studio.state（{ vars, items, done, turn, day, time }：玩家看得到的变量、背包、做过的动作、游戏时间（time 形如 "23:05"））、studio.on('state', fn)、studio.act(动作id) → Promise<{ ok, reason? }>、studio.goto(页面id)、studio.asset(素材id) → 地址、studio.page（当前页面 id）。
     对话页另外有 studio.chat：messages（[{ id, role: 'user' | 'npc' | 'notice', text, streaming, fresh }]）、send(text)、on('message', fn)、on('stream', fn)、busy、npc（{ id, name }）。页面一打开 messages 里就是已有的历史（fresh 为 false，直接画出来，不要重播）；fresh 为 true 的是页面打开之后才到的，想做逐条出现、入场动画就只对它们做，按 id 记住哪些已经出现过（每次 change 拿到的是整个列表）。streaming 为 true 的那条还在写，文字会继续变长。
     studio.state.threads：每个对话页一条 { page, name, npcName, last: 最后一条消息, unread: 未读数, typing: 对方正在输入 }，做联系人列表（消息列表页）时用它，点一项 studio.goto(page)。别的联系人发来消息时，平台会自己弹一条通知。
+  · 页面片段（kind: "part"）：多个页面共用的部分（手机外框、聊天逻辑、每个场景都有的按钮）写成片段，别的页面用 <studio-part name="片段id">本页内容</studio-part> 引用；片段里 <studio-slot></studio-slot> 的位置放「本页内容」，片段里也能再引用片段。拼页面时展开，改片段所有引用它的页面一起变。片段不能单独打开、不能当开局页、不能 data-goto 过去。同样的 HTML 出现在两个以上页面时，抽成片段。
+  · 按状态显示 / 隐藏：data-show-if="条件" / data-hide-if="条件"，条件是动作 id（做过了）或玩家看得到的变量名（为真），前面加 ! 取反。平台在状态变化时自动切换，不用写脚本。只给主持人看的变量（visibility: kp）页面读不到。
+  · 场景里的东西随状态出现、变化（放下的夜宵、打开的电视、亮起的灯）：用 make_layer 从场景图生成图层（透明背景，带它在原图上的位置），放在原图的同一个容器里，配 data-show-if。不要用 CSS 色块或 emoji 冒充画面里的东西。
   · 可点的元素用属性标注，平台自动接好点击：data-action="动作id"（执行动作）、data-goto="页面id"（换页面）；每个可点或可能被单独修改的元素都要有唯一的 data-el="元素id"，作者在编辑器里点它就能把它交给你改。
   · 图片写 src="asset:素材id"，CSS 里写 url(asset:素材id)，平台会换成真实地址。场景页的背景图上放热区：用一个 position:relative 的容器包住图片，热区 position:absolute，left/top/width/height 用百分比，这样换屏幕尺寸也对得上。
   · 可以写 <script type="module">，平台在 import map 里提供 preact 和 htm（import { h, render } from 'preact'; import htm from 'htm'），不需要编译。也可以只写 HTML + CSS，靠 data-action / data-goto 交互。
@@ -84,7 +89,7 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
   · 游戏时间要能走到 at：给对话页设 minutes，或者给动作加 time 效果（比如「回房间等她下播」直接 toHour）。
   · prompt 写给主持人看：此刻发生了什么、对方想说什么、语气，不要写成台词。
 - 条件（动作、触发器、世界书的 when）：{ var: 变量id、动作id（做过 = true）或触发器id（触发过 = true）, op: "=" | "!=" | ">" | ">=" | "<" | "<=", value }，全部满足才算。
-- assets：图片素材，{ id, name, file, mime, hash, width, height, prompt, alt }。只用 generate_image 新建（它会生成图片并提出一份新增素材的提案），不要手写 hash。alt 写清画面里有什么、东西大概在哪（百分比位置），看不到图的时候靠它摆热区。
+- assets：图片素材，{ id, name, file, mime, hash, width, height, prompt, alt, layer? }。layer = { of: 原图 id, left, top, width }（百分比）表示它是叠在原图上的图层，由 make_layer 生成。只用 generate_image / make_layer 新建（它会生成图片并提出一份新增素材的提案），不要手写 hash。alt 写清画面里有什么、东西大概在哪（百分比位置），看不到图的时候靠它摆热区。
 - 世界书（lore）的使用条件：when（状态条件）、scan（"input" 只看本轮玩家输入里的触发词，"recent" 还看最近两轮和在场的名字）、pages（只在这些页面生效）。要让命中和不命中容易验证时用 scan: "input"。
 
 改页面（局部修改）：
@@ -377,6 +382,30 @@ export function assistantTools(
               return caps.images && media ? withMedia(`${text}\n图片见附件（${img.width ?? '?'}×${img.height ?? '?'}）。摆热区前先看清物件的位置。`, [media]) : text
             },
           }),
+          ...(opts.images.layer
+            ? {
+                make_layer: tool({
+                  description:
+                    '从一张场景图生成「图层」：让图像模型在原图上只改一处（放上一样东西、打开电视、灯亮起来），抠出改动的那一块，存成透明背景的图，并给出它在原图上的位置。页面里把它按位置叠在原图上、配 data-show-if 按状态显示，就能做到「点了放下夜宵，茶几上出现一份夜宵」。作为一份「新增素材」提案。要几十秒。',
+                  input: z.object({
+                    id: z.string().describe('图层素材 id，例如 living-room-snack'),
+                    name: z.string().describe('名字，例如「客厅 · 茶几上的夜宵」'),
+                    base: z.string().describe('原图的素材 id'),
+                    what: z.string().min(6).describe('只改哪一处、改成什么样，写清位置，例如「在画面中下方的矮茶几上放一盒打开的炒粉和一罐没有商标的冰饮料」'),
+                  }),
+                  run: async ({ id, name, base, what }) => {
+                    const b = cur().assets.find((x) => x.id === base)
+                    if (!b) throw new Error(`没有素材「${base}」`)
+                    const r = await opts.images!.layer!(b.hash, what, opts.signal)
+                    const pos = { of: base, left: r.left, top: r.top, width: r.width_pct }
+                    const text = propose(`生成图层「${name}」`, [{ op: 'upsert', kind: 'assets', entity: { id, name, file: `${id}.png`, mime: r.mime, hash: r.hash, width: r.width, height: r.height, prompt: what, alt: `叠在「${b.name}」上的图层：${what}`, layer: pos } }])
+                    const place = `在原图上的位置：left ${r.left}%、top ${r.top}%、width ${r.width_pct}%（高度按图片比例自动）。页面里放在原图的同一个容器（position: relative，和原图一样大）里：<img src="asset:${id}" style="position:absolute;left:${r.left}%;top:${r.top}%;width:${r.width_pct}%" data-show-if="…">。物件图层放在光照图层上面。`
+                    const media = opts.images!.read(r.hash)
+                    return caps.images && media ? withMedia(`${text}\n${place}\n（试了 ${r.tries} 次）`, [media]) : `${text}\n${place}`
+                  },
+                }),
+              }
+            : {}),
           view_asset: tool({
             description: '看一张素材图片（摆热区、写 alt 前先看）',
             input: z.object({ id: z.string() }),
