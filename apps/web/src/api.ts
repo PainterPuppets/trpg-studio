@@ -97,7 +97,7 @@ export interface StagePayload {
   page: string
   pages: { id: string; name: string; kind: 'chat' | 'scene' | 'part'; npc: string | null; npcName: string | null; html: string; notices: { seq: number; turn: number; text: string }[] }[]
   assets: Record<string, string>
-  state: { vars: Record<string, unknown>; items: string[]; done: string[]; turn: number; threads: StageThread[] }
+  state: { vars: Record<string, unknown>; items: string[]; done: string[]; turn: number; threads: StageThread[]; scene?: string | null }
   actions: { id: string; name: string }[]
   /** 对方正在输入的对话页 */
   typing: string | null

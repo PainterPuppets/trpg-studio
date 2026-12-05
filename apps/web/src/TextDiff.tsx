@@ -86,6 +86,7 @@ export const FIELD_LABEL: Record<string, string> = {
   name: '名称',
   title: '身份',
   location: '所在地点',
+  place: '所属地点',
   exits: '出口',
   at: '位置',
   steps: '步骤',

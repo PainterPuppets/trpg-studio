@@ -65,10 +65,12 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
 - 只是提问时直接回答，不要提案。
 
 页面、动作、素材（玩家看到的界面；作品没有页面时，试玩是默认的叙述界面）：
-- pages：{ id, name, kind: "chat" | "scene" | "part", npc: 对话对象的 NPC id（chat 必填）, start: 开局页面, description: 给主持人和你看的页面说明, minutes: 对话页上玩家每发一条消息游戏时间过去几分钟（0 = 不走）, html: 页面的完整 HTML }。
+- pages：{ id, name, kind: "chat" | "scene" | "part", npc: 对话对象的 NPC id（chat 必填）, place: 这个场景页是哪个地点的画面（scene 用）, start: 开局页面, description: 给主持人和你看的页面说明, minutes: 对话页上玩家每发一条消息游戏时间过去几分钟（0 = 不走）, html: 页面的完整 HTML }。
+  · 场景页是某个地点的画面：写 place（地点 id），一个地点最多一个场景页。玩家人在哪个地点，看到的就是那个地点的场景页；data-goto 到另一个地点的场景页 = 走过去（要有出口，和主持人移动玩家一样），主持人在对话里把人移到别的地点，画面也跟着换。所以要加一个新的可去的地方：新建地点（写房间本身：样子、气味、仅主持人的秘密，加上双向出口）+ 属于它的场景页（description 只写这个画面上能做什么，不要再描写一遍房间）。不要用变量记「玩家在哪个场景」。
+  · 手机、私信、背包这类拿在手里的东西不属于地点（不写 place）：打开时人不动；收起时 studio.goto(studio.state.scene) 回到人所在地点的场景。
   · 每个对话页是一条独立的消息线（一个联系人）：主持人只回放这个对话里的回合，别的联系人不知道你们聊了什么（除非通过事件或变量）。
   · 页面在手机上的沙箱 iframe 里运行（宽 375 左右，要做竖屏适配），不能联网、不能读外面，只能通过注入的全局对象 studio：
-    studio.state（{ vars, items, done, turn, day, time }：玩家看得到的变量、背包、做过的动作、游戏时间（time 形如 "23:05"））、studio.on('state', fn)、studio.act(动作id) → Promise<{ ok, reason? }>、studio.goto(页面id)、studio.asset(素材id) → 地址、studio.page（当前页面 id）。
+    studio.state（{ vars, items, done, turn, day, time, scene }：玩家看得到的变量、背包、做过的动作、游戏时间（time 形如 "23:05"）、人所在地点的场景页 id）、studio.on('state', fn)、studio.act(动作id) → Promise<{ ok, reason? }>、studio.goto(页面id)、studio.asset(素材id) → 地址、studio.page（当前页面 id）。
     对话页另外有 studio.chat：messages（[{ id, role: 'user' | 'npc' | 'notice', text, streaming, fresh }]）、send(text)、on('message', fn)、on('stream', fn)、busy、npc（{ id, name }）。页面一打开 messages 里就是已有的历史（fresh 为 false，直接画出来，不要重播）；fresh 为 true 的是页面打开之后才到的，想做逐条出现、入场动画就只对它们做，按 id 记住哪些已经出现过（每次 change 拿到的是整个列表）。streaming 为 true 的那条还在写，文字会继续变长。
     studio.state.threads：每个对话页一条 { page, name, npcName, last: 最后一条消息, unread: 未读数, typing: 对方正在输入 }，做联系人列表（消息列表页）时用它，点一项 studio.goto(page)。别的联系人发来消息时，平台会自己弹一条通知。
   · 页面片段（kind: "part"）：多个页面共用的部分（手机外框、聊天逻辑、每个场景都有的按钮）写成片段，别的页面用 <studio-part name="片段id">本页内容</studio-part> 引用；片段里 <studio-slot></studio-slot> 的位置放「本页内容」，片段里也能再引用片段。拼页面时展开，改片段所有引用它的页面一起变。片段不能单独打开、不能当开局页、不能 data-goto 过去。同样的 HTML 出现在两个以上页面时，抽成片段。

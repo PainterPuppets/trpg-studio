@@ -3,6 +3,7 @@
 // 条件也在这里求值：动作的前置条件、触发器的条件、世界书的使用条件用的是同一套。
 import type { Condition, Effect, Lore, Trigger, WorldDoc } from '@trpg/schema'
 
+import { execute } from './commands'
 import { Rejected } from './errors'
 import { advanceClock, clockLabel, type GameState, type TimelineEvent, type VarValue } from './state'
 import { migrateState, writeVar } from './vars'
@@ -55,7 +56,7 @@ export function performAction(doc: WorldDoc, state: GameState, actionId: string,
   if (a.once && s.done.includes(a.id)) throw new Rejected(`「${a.name}」已经做过了`)
   const failed = failedConditions(doc, s, a.when)
   if (failed.length) throw new Rejected(`「${a.name}」现在做不了：${failed.map((f) => `${condLabel(f.cond)}（现在是 ${JSON.stringify(f.actual)}）`).join('；')}`)
-  const { events, changes } = applyEffects(doc, s, a.effects, { action: a.id, page: from ?? s.page ?? null })
+  const { events, changes } = applyEffects(doc, s, a.effects, { action: a.id, page: from ?? screenOf(doc, s) })
   if (!s.done.includes(a.id)) s.done.push(a.id)
   return { state: s, events, changes }
 }
@@ -148,7 +149,7 @@ export function runTriggers(doc: WorldDoc, s: GameState): FiredTrigger[] {
       if (!d.due) continue
       thisCall.add(t.id)
       ;(s.fired ??= []).includes(t.id) || s.fired.push(t.id)
-      const r = applyEffects(doc, s, t.effects, { trigger: t.id, page: s.page ?? null })
+      const r = applyEffects(doc, s, t.effects, { trigger: t.id, page: screenOf(doc, s) })
       out.push({ id: t.id, name: t.name, reason: d.reason, ...r })
       any = true
     }
@@ -157,11 +158,37 @@ export function runTriggers(doc: WorldDoc, s: GameState): FiredTrigger[] {
   return out
 }
 
+// ---------- 画面：人在哪 + 打开了什么 ----------
+
+/** 玩家（第一名玩家角色）所在地点的画面：属于这个地点的场景页 */
+export function sceneOf(doc: WorldDoc, s: GameState): string | null {
+  const here = s.players[0]?.location
+  return doc.pages.find((p) => p.kind === 'scene' && p.place && p.place === here)?.id ?? null
+}
+
+/**
+ * 玩家现在看到的画面。唯一的推导：所有「当前页面」都从这里取。
+ * 打开的是界面（对话页、没绑地点的旧场景页）就是它；打开的是属于地点的场景页（或什么都没开），看到的是人所在地点的场景
+ */
+export function screenOf(doc: WorldDoc, s: GameState): string | null {
+  const p = s.page ? doc.pages.find((x) => x.id === s.page) : undefined
+  if (p && !(p.kind === 'scene' && p.place)) return p.id
+  return sceneOf(doc, s) ?? p?.id ?? null
+}
+
+/**
+ * 打开一个页面。属于地点的场景页 = 走到那个地点：和主持人的 move_player 一样要有出口，进入地点的自动脚本照常运行；
+ * 已经在那里就是收起手机之类的界面，回到场景
+ */
 export function gotoPage(doc: WorldDoc, state: GameState, pageId: string): GameState {
   const p = doc.pages.find((x) => x.id === pageId)
   if (!p) throw new Rejected(`没有页面「${pageId}」`)
   if (p.kind === 'part') throw new Rejected(`「${p.name}」是页面片段，不能单独打开`)
-  return { ...state, page: pageId }
+  let s = state
+  if (p.kind === 'scene' && p.place && s.players[0] && s.players[0].location !== p.place) {
+    s = execute(doc, s, 'move_player', { to: p.place, reason: `玩家在画面上走到「${p.name}」` }).state
+  }
+  return { ...s, page: pageId }
 }
 
 /** 某个页面该显示的时间线提示 */

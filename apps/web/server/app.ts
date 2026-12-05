@@ -1,7 +1,7 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
 import { editPrompt, envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
 import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
-import { advanceClock, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, migrateState, noticesFor, performAction, playerView, Rejected, runTriggers, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
+import { advanceClock, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, migrateState, noticesFor, performAction, playerView, Rejected, runTriggers, sceneOf, screenOf, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, KIND_LABEL, staleFor, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
 import { NO_RULESET, roommateHistory, RULESETS, STARTERS } from '@trpg/schema/seed'
 import { readFileSync } from 'node:fs'
@@ -781,7 +781,7 @@ export function createApp(opts: AppOptions) {
       const fired = runTriggers(doc, s)
       if (fired.length) {
         db.setState(saveId, s)
-        for (const f of fired) db.logAction(saveId, { afterTurn: s.turn, page: s.page ?? null, element: null, action: f.id, ok: true, detail: { trigger: true, name: f.name, reason: f.reason, changes: f.changes, events: f.events.map((e) => e.text) } })
+        for (const f of fired) db.logAction(saveId, { afterTurn: s.turn, page: screenOf(sv.doc, s), element: null, action: f.id, ok: true, detail: { trigger: true, name: f.name, reason: f.reason, changes: f.changes, events: f.events.map((e) => e.text) } })
       }
       const item = s.outbox?.[0]
       if (!item) {
@@ -820,7 +820,7 @@ export function createApp(opts: AppOptions) {
       fresh.turn += 1
       fresh.outbox = (fresh.outbox ?? []).filter((o) => o.seq !== item.seq)
       for (const e of fresh.timeline ?? []) if (told.includes(e.seq)) hasThreads(doc) ? (e.seenOn ??= []).includes(item.page) || e.seenOn.push(item.page) : (e.seen = true)
-      if (fresh.page === item.page) fresh.read = { ...fresh.read, [item.page]: fresh.turn }
+      if (screenOf(doc, fresh) === item.page) fresh.read = { ...fresh.read, [item.page]: fresh.turn }
       db.appendTurn(saveId, { player: null, input: '', narration, events: [], calls: [], context: { ...context, page: item.page, proactive: { from: item.from, prompt: item.prompt, fixed: !!item.text.trim() } }, parts: [{ type: 'text', text: narration }] }, fresh)
       typing.delete(saveId)
       pumpErrors.delete(saveId)
@@ -863,20 +863,21 @@ export function createApp(opts: AppOptions) {
    */
   const stageOf = (saveId: string, doc: WorldDoc, s: GameState, turns: ReturnType<typeof db.turns>) => {
     // 每个对话页一条消息线：最后一条、未读数（玩家看到之后对方新发来的）、对方是不是正在输入
+    const shown = screenOf(doc, s)
     const threads = doc.pages
       .filter((p) => p.kind === 'chat')
       .map((p) => {
         const mine = turns.filter((t) => turnPage(doc, t) === p.id)
         const last = mine.at(-1)
         const lastLine = last ? (last.narration.split(/\n{2,}/).map((x) => x.trim()).filter(Boolean).at(-1) ?? '') : ''
-        const read = s.page === p.id ? Infinity : (s.read?.[p.id] ?? 0)
+        const read = shown === p.id ? Infinity : (s.read?.[p.id] ?? 0)
         return { page: p.id, name: p.name, npc: p.npc, npcName: doc.npcs.find((n) => n.id === p.npc)?.name ?? null, last: lastLine, unread: mine.filter((t) => t.idx > read).length, typing: typing.get(saveId) === p.id }
       })
     const visibleVars = Object.fromEntries(Object.entries(s.vars).filter(([k]) => doc.vars.find((v) => v.id === k)?.visibility !== 'kp'))
     const p1 = s.players[0]
     const charVars = Object.fromEntries(Object.entries(p1?.vars ?? {}).filter(([k]) => doc.vars.find((v) => v.id === k)?.visibility === 'player'))
     return {
-      page: s.page ?? doc.pages[0].id,
+      page: shown ?? doc.pages[0].id,
       pages: doc.pages.map((p) => ({ id: p.id, name: p.name, kind: p.kind, npc: p.npc, npcName: doc.npcs.find((n) => n.id === p.npc)?.name ?? null, html: p.html, notices: noticesFor(doc, s, p.id).map((e) => ({ seq: e.seq, turn: e.turn, text: e.text })) })),
       assets: Object.fromEntries(doc.assets.map((a) => [a.id, `/api/blobs/${a.hash}`])),
       state: {
@@ -888,6 +889,8 @@ export function createApp(opts: AppOptions) {
         day: s.day,
         time: `${String(Math.floor(s.minute / 60)).padStart(2, '0')}:${String(s.minute % 60).padStart(2, '0')}`,
         threads,
+        /** 人所在地点的场景页（收起手机之类的界面时回到这里）；所在地点没有画面时是 null */
+        scene: sceneOf(doc, s),
       },
       actions: doc.actions.map((a) => ({ id: a.id, name: a.name })),
       /** 对方正在输入的对话页 */
@@ -985,7 +988,8 @@ export function createApp(opts: AppOptions) {
     })
     signal.throwIfAborted()
     // 对话页：每条消息过去几分钟；玩家看过了这条回复；回合进行时玩家可能换了页面，以现在的为准
-    const pg = r.state.page ? sv.doc.pages.find((p) => p.id === r.state.page) : undefined
+    const pgId = screenOf(sv.doc, r.state)
+    const pg = pgId ? sv.doc.pages.find((p) => p.id === pgId) : undefined
     if (pg?.kind === 'chat' && pg.minutes) advanceClock(r.state, { minutes: pg.minutes })
     if (pg?.kind === 'chat') r.state.read = { ...r.state.read, [pg.id]: r.state.turn }
     if (sv.doc.pages.length) r.state.page = (db.save(saveId).state as GameState).page ?? r.state.page
@@ -1113,7 +1117,7 @@ export function createApp(opts: AppOptions) {
     if (running.has(saveId)) throw new Conflict('主持人正在回复，稍后再操作')
     const sv = db.save(saveId)
     const state = sv.state as GameState
-    const page = body.page ?? state.page ?? null
+    const page = body.page ?? screenOf(sv.doc, state)
     try {
       const r = performAction(sv.doc, state, body.action, page ?? undefined)
       db.setState(saveId, r.state)

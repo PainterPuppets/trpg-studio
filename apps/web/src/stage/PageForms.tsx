@@ -160,6 +160,19 @@ export function PageFields({ doc, d, set, readOnly, onAsk }: { doc: WorldDoc; d:
             </select>
           </label>
         )}
+        {d.kind === 'scene' && (
+          <label className="field" style={{ flex: 1 }}>
+            <span className="label">是哪个地点的画面</span>
+            <select value={d.place ?? ''} onChange={(e) => set('place', e.target.value || null)} disabled={readOnly} aria-label="所属地点">
+              <option value="">（不属于地点：手机、菜单这类拿在手里的界面）</option>
+              {doc.locations.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {d.kind === 'chat' && (
           <label className="field" style={{ width: 150 }}>
             <span className="label">每条消息过去</span>

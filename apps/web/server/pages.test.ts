@@ -174,15 +174,15 @@ describe('Agent 提案：校验失败、草稿已变', () => {
 })
 
 describe('试题作品的版本链种子', () => {
-  it('空数据库第一次启动：导入 v1–v13 和背景图，每一版都能开局', async () => {
+  it('空数据库第一次启动：导入 v1–v14 和背景图，每一版都能开局', async () => {
     const fresh = openDb(':memory:')
     const a = createApp({ db: fresh, kpModel: kp, assistantModel: agent })
     const get = async (p: string) => (await (await a.request(`/api${p}`)).json()) as any
     const w = (await get('/works')).find((x: any) => x.title === '我的合租室友是主播')
-    expect(w.head).toBe(13)
+    expect(w.head).toBe(14)
     const info = await get(`/works/${w.id}`)
-    expect(info.versions.map((v: any) => v.version)).toEqual([13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
-    for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
+    expect(info.versions.map((v: any) => v.version)).toEqual([14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
+    for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]) {
       const doc = (await get(`/works/${w.id}/versions/${version}`)).doc
       const r = await a.request(`/api/works/${w.id}/saves`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version, investigators: [doc.investigators[0].id] }) })
       const save = ((await r.json()) as any).id
@@ -226,5 +226,22 @@ describe('试题作品的版本链种子', () => {
     expect(v13.lore[0]).toMatchObject({ when: [{ var: 'snack_placed', value: true }], scan: 'input' })
     expect(v13.npcs.find((n: any) => n.id === 'ayou').public).toContain('柚子皮')
     expect(v13.locations.find((l: any) => l.id === 'flat').public).toContain('合租约定')
+    // v14：场景页属于地点；不再用变量 here 记场景
+    const v14 = (await get(`/works/${w.id}/versions/14`)).doc
+    expect(v14.pages.find((p: any) => p.id === 'living-room').place).toBe('flat')
+    expect(v14.pages.find((p: any) => p.id === 'kitchen-scene').place).toBe('kitchen')
+    expect(v14.vars.find((v: any) => v.id === 'here')).toBeUndefined()
+    expect(v14.pages.find((p: any) => p.id === 'phone-shell').html).toContain('studio.state.scene')
+    // 试玩 v14：走到厨房 → 拿出手机 → 收起，回到厨房
+    const post = async (p: string, body: unknown) => (await (await a.request(`/api${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()) as any
+    const sid = (await post(`/works/${w.id}/saves`, { version: 14, investigators: [v14.investigators[0].id] })).id
+    expect((await post(`/play/${sid}/goto`, { page: 'living-room' })).stage.state.scene).toBe('living-room')
+    let st = await post(`/play/${sid}/goto`, { page: 'kitchen-scene' })
+    expect(st.stage.page).toBe('kitchen-scene')
+    expect(st.view.players[0].scene.id).toBe('kitchen')
+    st = await post(`/play/${sid}/goto`, { page: 'phone' })
+    expect(st.stage).toMatchObject({ page: 'phone', state: { scene: 'kitchen-scene' } })
+    st = await post(`/play/${sid}/goto`, { page: st.stage.state.scene })
+    expect(st.stage.page).toBe('kitchen-scene')
   })
 })

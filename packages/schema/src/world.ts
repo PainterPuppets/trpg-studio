@@ -95,7 +95,7 @@ export const Lore = z.object({
 
 /**
  * 页面：作品里的一个 HTML 文件，试玩时放在沙箱 iframe 里运行，只能通过注入的 studio 对象和外面打交道。
- * chat = 对话页（私信）：绑定一个 NPC，消息收发走对话引擎；scene = 场景页：自由布局，靠动作改变状态；
+ * chat = 对话页（私信）：绑定一个 NPC，消息收发走对话引擎；scene = 场景页：某个地点的画面（place），自由布局，靠动作改变状态；
  * part = 页面片段：不能单独打开，别的页面用 <studio-part name="id"> 引用（手机外框、通用按钮这类多个页面共用的部分）。
  * 可点的元素用 data-el（稳定 id，编辑器定位用）和 data-action（动作 id）标注。
  */
@@ -105,6 +105,8 @@ export const Page = z.object({
   kind: z.enum(['chat', 'scene', 'part']).default('scene'),
   /** chat：和谁对话 */
   npc: Id.nullable().default(null),
+  /** scene：这是哪个地点的画面。写了以后，玩家人在这个地点时看到的就是它；打开它 = 走到这个地点 */
+  place: Id.nullable().default(null),
   /** 开局停在这个页面 */
   start: z.boolean().default(false),
   /** 页面说明：给 AI 主持人和编辑 Agent 看（这个页面是什么、在这里怎么回应） */

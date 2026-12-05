@@ -3,7 +3,7 @@
 import type { WorldDoc } from '@trpg/schema'
 
 import { placeLabel } from './commands'
-import { checkLore, type LoreCheck } from './pages'
+import { checkLore, type LoreCheck, screenOf } from './pages'
 import { clockLabel, exitOpen, type GameState, isImprovised, isNight, knowsNpc, type TimelineEvent, type Vars, worldOf } from './state'
 import { formatVar, isEmptyVar } from './vars'
 
@@ -76,7 +76,8 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
     }
   }
 
-  const page = s.page ? doc.pages.find((p) => p.id === s.page) : undefined
+  const shown = screenOf(doc, s)
+  const page = shown ? doc.pages.find((p) => p.id === shown) : undefined
   if (page) {
     const npc = page.npc ? doc.npcs.find((n) => n.id === page.npc) : undefined
     out.push(`\n# 当前页面：${page.name}（${page.id}，${page.kind === 'chat' ? `对话页${npc ? `，和 ${npc.name} 的对话` : ''}` : '场景页'}）`)
@@ -126,7 +127,7 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
     '\n# 不在场的 NPC',
     offstage.map((n) => `${n.id}=${n.name}${s.npcs[n.id]?.location ? `（在 ${doc.locations.find((l) => l.id === s.npcs[n.id].location)?.name}）` : '（未登场）'}`).join('、'),
   )
-  return { text: out.join('\n'), injected: inj, lore: checks, events: unseen, ...(s.page ? { page: s.page } : {}) }
+  return { text: out.join('\n'), injected: inj, lore: checks, events: unseen, ...(shown ? { page: shown } : {}) }
 }
 
 /** 一个地点的完整场景：地点文字、在场 NPC（含与在场玩家角色的关系）、这里的物品 */

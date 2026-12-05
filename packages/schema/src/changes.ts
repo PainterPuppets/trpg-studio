@@ -93,7 +93,7 @@ function cascadeDelete(doc: WorldDoc, id: string): WorldDoc {
     npcs: doc.npcs.map((n) => (n.location === id ? { ...n, location: null } : n)),
     items: doc.items.map((i) => ('id' in i.at && i.at.id === id ? { ...i, at: { kind: 'nowhere' as const } } : i)),
     investigators: doc.investigators.map((v) => ({ ...v, items: v.items.filter((x) => x !== id) })),
-    pages: doc.pages.map((p) => (p.npc === id ? { ...p, npc: null } : p)),
+    pages: doc.pages.map((p) => (p.npc === id ? { ...p, npc: null } : p.place === id ? { ...p, place: null } : p)),
     actions: doc.actions.map((a) => ({ ...a, effects: dropPageRefs(a.effects, id) })),
     triggers: doc.triggers.map((t) => ({ ...t, effects: dropPageRefs(t.effects, id) })),
   }
@@ -120,6 +120,7 @@ export function references(doc: WorldDoc, id: string): { kind: Kind; id: string;
     if (r.pages.some((x) => x.id === id)) out.push({ kind: 'pages', id: p.id, name: p.name, how: '页面跳转' })
     if (r.assets.some((x) => x.id === id)) out.push({ kind: 'pages', id: p.id, name: p.name, how: '页面用的素材' })
     if (p.npc === id) out.push({ kind: 'pages', id: p.id, name: p.name, how: '对话对象' })
+    if (p.place === id) out.push({ kind: 'pages', id: p.id, name: p.name, how: '画面所属的地点' })
     if (r.parts.some((x) => x.id === id)) out.push({ kind: 'pages', id: p.id, name: p.name, how: '引用的片段' })
   }
   for (const x of doc.assets) if (x.layer?.of === id) out.push({ kind: 'assets', id: x.id, name: x.name, how: '图层的原图' })
@@ -175,6 +176,10 @@ export function validate(doc: WorldDoc): Issue[] {
   for (const p of doc.pages) {
     const ref = { kind: 'pages' as const, id: p.id }
     if (p.kind === 'chat' && (!p.npc || seen.get(p.npc) !== 'npcs')) issues.push({ level: 'error', ref, message: `对话页「${p.name}」要绑定一个存在的 NPC${p.npc ? `（「${p.npc}」不存在）` : ''}` })
+    if (p.place && p.kind !== 'scene') issues.push({ level: 'error', ref, message: `只有场景页能属于一个地点；「${p.name}」是${p.kind === 'chat' ? '对话页' : '片段'}` })
+    if (p.place && seen.get(p.place) !== 'locations') issues.push({ level: 'error', ref, message: `场景页「${p.name}」所属的地点「${p.place}」不存在` })
+    const twin = p.place ? doc.pages.find((q) => q.id !== p.id && q.place === p.place) : undefined
+    if (twin && doc.pages.indexOf(twin) < doc.pages.indexOf(p)) issues.push({ level: 'error', ref, message: `地点「${p.place}」已经有场景页「${twin.name}」了：一个地点只有一个画面` })
     const r = pageRefs(p.html)
     for (const a of r.actions) if (seen.get(a.id) !== 'actions') issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${a.line} 行引用了不存在的动作「${a.id}」` })
     for (const g of r.pages) if (!isPage(g.id)) issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${g.line} 行跳转到不存在的页面「${g.id}」` })
