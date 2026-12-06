@@ -1,0 +1,61 @@
+<!---
+id: talk
+type: page
+title: 当面说话
+kind: part
+description: "场景里有人在身边时，画面上方出现的对话框：最近几句话（谁说的、旁白）和输入框。身边没人、也没说过话时不显示。用 studio.chat（这个地点的对话）。"
+--->
+
+<style>
+  .talk { position: absolute; left: 12px; right: 12px; top: 54px; z-index: 4; display: none; flex-direction: column; gap: 8px; padding: 12px; border-radius: 16px; background: rgba(18,12,22,.78); border: 1px solid rgba(255,248,238,.14); backdrop-filter: blur(8px); color: #fff8ee; }
+  .talk.on { display: flex; }
+  .talk .who-here { font-size: 12px; color: rgba(255,248,238,.6); }
+  .talk .lines { max-height: 34vh; overflow: auto; display: flex; flex-direction: column; gap: 6px; font-size: 14.5px; line-height: 1.5; }
+  .talk .line b { color: #ffcf8a; font-weight: 600; margin-right: 4px; }
+  .talk .line.me { text-align: right; color: #d9f5c9; }
+  .talk .line.nar { color: rgba(255,248,238,.62); font-style: italic; font-size: 13px; }
+  .talk .line.notice { color: rgba(255,248,238,.5); font-size: 12px; text-align: center; }
+  .talk .typing { font-size: 12px; color: rgba(255,248,238,.5); }
+  .talk form { display: flex; gap: 8px; }
+  .talk input { flex: 1; min-width: 0; border: 1px solid rgba(255,248,238,.22); border-radius: 18px; padding: 8px 12px; background: rgba(255,255,255,.08); color: #fff8ee; font: inherit; font-size: 14px; }
+  .talk button { border: 0; border-radius: 18px; padding: 0 14px; background: #ff9a6b; color: #2a1408; font: 600 14px/1 -apple-system, 'PingFang SC', sans-serif; }
+  .talk button:disabled { opacity: .45; }
+</style>
+<div class="talk" id="talk" data-el="talk">
+  <div class="who-here" id="talk-who"></div>
+  <div class="lines" id="talk-lines"></div>
+  <form id="talk-form" data-el="talk-input"><input id="talk-text" autocomplete="off" enterkeyhint="send" placeholder="说点什么…"><button id="talk-send">说</button></form>
+</div>
+<script>
+(() => {
+  const box = document.getElementById('talk'), lines = document.getElementById('talk-lines'), who = document.getElementById('talk-who')
+  const input = document.getElementById('talk-text'), send = document.getElementById('talk-send')
+  function draw() {
+    const here = (studio.state && studio.state.present) || []
+    const ms = studio.chat.messages.filter((m) => m.role !== 'notice' || here.length)
+    box.classList.toggle('on', here.length > 0)
+    who.textContent = here.length ? `${here.map((x) => x.name).join('、')} 在这里` : ''
+    lines.innerHTML = ''
+    for (const m of ms.slice(-8)) {
+      const d = document.createElement('div')
+      d.className = 'line ' + (m.role === 'user' ? 'me' : m.role === 'narration' ? 'nar' : m.role === 'notice' ? 'notice' : '')
+      if (m.role === 'npc' && m.from) { const b = document.createElement('b'); b.textContent = m.from.name; d.append(b) }
+      d.append(document.createTextNode(m.text))
+      lines.append(d)
+    }
+    if (studio.chat.busy) { const t = document.createElement('div'); t.className = 'typing'; t.textContent = '……'; lines.append(t) }
+    send.disabled = studio.chat.busy
+    lines.scrollTop = lines.scrollHeight
+  }
+  studio.chat.on('change', draw)
+  studio.on('state', draw)
+  draw()
+  document.getElementById('talk-form').addEventListener('submit', (e) => {
+    e.preventDefault()
+    const v = input.value.trim()
+    if (!v || send.disabled) return
+    input.value = ''
+    studio.chat.send(v)
+  })
+})()
+</script>

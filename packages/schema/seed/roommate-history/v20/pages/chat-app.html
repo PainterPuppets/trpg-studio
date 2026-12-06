@@ -1,0 +1,137 @@
+<!---
+id: chat-app
+type: page
+title: 聊天软件
+kind: part
+description: "仿微信的对话界面（私信和群聊）：返回消息列表、标题栏显示对方名字（群聊是群名和人数）和「对方正在输入…」，群聊里每条消息上面写说话人，对方的新消息一条一条到（间隔按字数），打开时的历史直接显示。每个联系人的对话页都套这个片段，长得完全一样。"
+--->
+
+<style>
+  .screen { --screen: #ededed; --sbar: #111; --homebg: #f7f7f7; }
+  .head { flex: none; display: flex; align-items: center; height: 46px; padding: 0 12px; background: #ededed; border-bottom: 1px solid #dcdcdc; position: relative; }
+  .back { border: 0; background: none; font: 400 26px/1 -apple-system, sans-serif; color: #111; padding: 4px 8px; cursor: pointer; z-index: 1; }
+  .title { position: absolute; left: 60px; right: 60px; text-align: center; pointer-events: none; }
+  .title b { display: block; font-size: 16.5px; font-weight: 600; color: #111; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .title small { display: block; margin-top: 1px; font-size: 11px; color: #888; }
+  .title small.live { color: #fa5151; }
+  .log { flex: 1; overflow: auto; padding: 14px 12px 10px; display: flex; flex-direction: column; gap: 14px; overscroll-behavior: contain; }
+  .row { display: flex; align-items: flex-start; gap: 9px; max-width: 100%; }
+  .row.user { flex-direction: row-reverse; }
+  .av { flex: none; width: 40px; height: 40px; border-radius: 6px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 17px; }
+  .av.me { background: linear-gradient(135deg, #7db7ff, #4c7bd9); }
+  .bub { position: relative; max-width: calc(100% - 110px); padding: 9px 12px; border-radius: 6px; font-size: 15.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: #111; }
+  .npc .bub { background: #fff; }
+  .col { display: flex; flex-direction: column; gap: 3px; max-width: calc(100% - 110px); }
+  .col .bub { max-width: 100%; }
+  .who { font-size: 12px; color: #888; padding-left: 2px; }
+  .user .bub { background: #95ec69; }
+  .npc .bub::before, .user .bub::before { content: ''; position: absolute; top: 13px; border: 6px solid transparent; }
+  .npc .bub::before { left: -11px; border-right-color: #fff; }
+  .user .bub::before { right: -11px; border-left-color: #95ec69; }
+  .notice { align-self: center; max-width: 80%; padding: 3px 9px; border-radius: 4px; background: #dadada; color: #fff; font-size: 12px; text-align: center; }
+  .pop { animation: pop .26s cubic-bezier(.2,.9,.3,1.25); transform-origin: left top; }
+  @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.92); } to { opacity: 1; transform: none; } }
+  .bar { flex: none; display: flex; gap: 8px; align-items: center; padding: 8px 10px; background: #f7f7f7; border-top: 1px solid #e2e2e2; }
+  .bar input { flex: 1; min-width: 0; height: 38px; border: 0; border-radius: 6px; padding: 0 10px; font: inherit; font-size: 15.5px; background: #fff; outline: none; }
+  .bar button { flex: none; height: 34px; border: 0; border-radius: 6px; padding: 0 14px; background: #07c160; color: #fff; font: 500 14.5px/1 -apple-system, 'PingFang SC', sans-serif; cursor: pointer; }
+  .bar button:disabled { background: #c8e9d6; }
+</style>
+
+      <div class="head" data-el="header"><button class="back" data-goto="messages" data-el="back">‹</button><div class="title"><b id="name"></b><small id="status"></small></div></div>
+      <div class="log" id="log" data-el="log"></div>
+      <form class="bar" id="form" data-el="composer"><input id="text" autocomplete="off" enterkeyhint="send"><button id="send" data-el="send">发送</button></form>
+<studio-part name="contacts"></studio-part>
+<script>
+  const group = !!studio.chat.group
+  const npc = studio.chat.npc || { id: studio.page, name: studio.chat.title || '对方' }
+  const av = avOf(npc.id, npc.name)
+  const log = document.getElementById('log'), input = document.getElementById('text'), send = document.getElementById('send')
+  const nameEl = document.getElementById('name'), statusEl = document.getElementById('status')
+  input.placeholder = ''
+  const revealed = new Set()
+  let popId = null, pumping = false
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  // 第一条还没放出来的对方新消息：它和它后面的都先不画
+  const held = () => studio.chat.messages.find((m) => m.fresh && m.role === 'npc' && !revealed.has(m.id))
+  function liveLine() {
+    if (npc.id !== 'ayou') return ''
+    const h = Number(((studio.state && studio.state.time) || '22:30').slice(0, 2))
+    return h >= 1 && h < 5 ? '' : '● 直播中'
+  }
+  function header() {
+    const typing = !!held() || studio.chat.busy
+    nameEl.textContent = typing && !group ? '对方正在输入…' : group ? `${npc.name}（${studio.chat.members.length + 1}）` : npc.name
+    const live = liveLine()
+    statusEl.textContent = typing ? '' : live
+    statusEl.className = live ? 'live' : ''
+    send.disabled = typing
+  }
+  function bubble(m) {
+    if (m.role === 'notice') { const d = document.createElement('div'); d.className = 'notice'; d.textContent = m.text; return d }
+    const row = document.createElement('div')
+    row.className = 'row ' + m.role
+    const a = document.createElement('div')
+    a.className = 'av' + (m.role === 'user' ? ' me' : '')
+    if (m.role === 'user') a.textContent = '我'
+    else {
+      const x = group && m.from ? avOf(m.from.id, m.from.name) : av
+      a.textContent = x.t
+      a.style.background = x.bg
+    }
+    const b = document.createElement('div')
+    b.className = 'bub' + (m.id === popId ? ' pop' : '')
+    b.textContent = m.text
+    if (group && m.role === 'npc' && m.from) {
+      const col = document.createElement('div')
+      col.className = 'col'
+      const who = document.createElement('small')
+      who.className = 'who'
+      who.textContent = m.from.name
+      col.append(who, b)
+      row.append(a, col)
+    } else row.append(a, b)
+    return row
+  }
+  function draw() {
+    const stop = held()
+    log.innerHTML = ''
+    for (const m of studio.chat.messages) {
+      if (m === stop) break
+      log.appendChild(bubble(m))
+    }
+    popId = null
+    header()
+    log.scrollTop = log.scrollHeight
+  }
+  async function pump() {
+    if (pumping) return
+    pumping = true
+    for (;;) {
+      const m = held()
+      if (!m) break
+      header()
+      if (m.streaming) { await sleep(150); continue }
+      const ms = studio.chat.messages, i = ms.indexOf(m), prev = ms[i - 1]
+      const first = !prev || prev.role !== 'npc'
+      const len = (m.text || '').length
+      await sleep(first ? 350 + Math.random() * 300 : Math.min(2200, 550 + len * 75) + Math.random() * 250)
+      if (!studio.chat.messages.some((x) => x.id === m.id)) continue
+      revealed.add(m.id)
+      popId = m.id
+      draw()
+    }
+    pumping = false
+    draw()
+  }
+  studio.chat.on('change', () => { draw(); pump() })
+  studio.on('state', header)
+  draw()
+  pump()
+  document.getElementById('form').addEventListener('submit', (e) => {
+    e.preventDefault()
+    const v = input.value.trim()
+    if (!v || send.disabled) return
+    input.value = ''
+    studio.chat.send(v)
+  })
+</script>

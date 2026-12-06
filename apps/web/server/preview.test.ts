@@ -23,6 +23,7 @@ const HTML = `<style>
   <img class="layer" src="asset:lamp" data-el="lamp" data-show-if="lamp_on" style="left:60%;top:20%;width:30%">
 </div>
 <button class="hot" data-action="lamp-on" data-el="lamp-btn">开灯</button>
+<div style="position:absolute;left:10%;top:70%;width:40%;height:4%;pointer-events:none" data-el="tip">提示牌</div>
 <div class="mask"></div>
 <button style="position:absolute;left:110%;top:10px" data-goto="room" data-el="lost">在屏幕外</button>`
 
@@ -63,6 +64,8 @@ describe('页面预览截图', () => {
     expect(before.text).toMatch(/data-el="lamp"[^\n]*隐藏；按状态隐藏（data-show-if="lamp_on"）/)
     expect(before.text).toMatch(/data-el="lamp-btn"[^\n]*被挡住[^\n]*中心点被 <div\.mask> 挡住/)
     expect(before.text).toMatch(/data-el="lost"[^\n]*在屏幕外/)
+    // 点不到的提示牌（pointer-events: none）不算被挡住
+    expect(before.text).toMatch(/data-el="tip"[^\n]*：可见/)
 
     const after = await previewPage(doc, { page: 'room', viewport: 'both', after: ['lamp-on'] }, deps)
     expect(after.text).toContain('左 375×667，右 375×812')
@@ -71,6 +74,30 @@ describe('页面预览截图', () => {
     const m2 = await sharp(after.media[0].data).metadata()
     expect(m2.width).toBeGreaterThan(1500)
   }, 30_000)
+
+  it('图层要和原图对齐：原样叠上去不报；裁出一块、挪了位置都报出来', async () => {
+    const doc = await fixture()
+    const page = (body: string) =>
+      WorldDoc.parse({
+        ...doc,
+        pages: [{ ...doc.pages[0], html: `<style>html,body{margin:0;height:100%}.bg{position:relative;width:100%;height:100%}.bg>img.base{position:absolute;left:0;top:0;width:100%;height:100%}.layer{position:absolute;height:auto}</style><div class="bg"><img class="base" src="asset:room">${body}</div>` }],
+      })
+    const ok = await previewPage(page(`<img class="layer" src="asset:lamp" data-el="lamp" style="left:60%;top:20%;width:30%">`), { page: 'room', viewport: 'short' }, deps)
+    expect(ok.text).toMatch(/data-el="lamp"[^\n]*可见/)
+    expect(ok.text).not.toContain('的图层')
+
+    // 这次厨房踩的坑：用 overflow:hidden 的小窗口只露出碗，再搬到别处
+    const win = await previewPage(page(`<div class="bowl" data-el="lamp" style="position:absolute;left:10%;top:60%;width:15%;height:6%;overflow:hidden"><img src="asset:lamp" style="position:absolute;width:400%;left:-250%;top:-100%"></div>`), { page: 'room', viewport: 'short' }, deps)
+    expect(win.text).toMatch(/素材 lamp[^\n]*没和原图对齐：按原图它应在屏幕 x 60–90%/)
+    expect(win.text).toMatch(/被外面的 <div\.bowl> 裁掉了一部分（overflow: hidden）/)
+
+    const clip = await previewPage(page(`<img class="layer" src="asset:lamp" data-el="lamp" style="left:60%;top:20%;width:30%;clip-path:inset(20% 20% 20% 20%)">`), { page: 'room', viewport: 'short' }, deps)
+    expect(clip.text).toMatch(/data-el="lamp"[^\n]*图层，自己有 clip-path/)
+    expect(clip.text).not.toContain('没和原图对齐')
+
+    const nobase = await previewPage(WorldDoc.parse({ ...doc, pages: [{ ...doc.pages[0], html: `<img src="asset:lamp" data-el="lamp" style="width:50%">` }] }), { page: 'room', viewport: 'short' }, deps)
+    expect(nobase.text).toMatch(/图层，页面里没有它的原图 room/)
+  }, 60_000)
 
   it('页面报错会列出来', async () => {
     const doc = await fixture()

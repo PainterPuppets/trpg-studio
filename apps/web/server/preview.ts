@@ -126,8 +126,11 @@ interface Measured {
   broken: boolean
 }
 
+/** 图层素材在原图上的位置（百分比），id → { of: 原图 id, left, top, width } */
+type LayerMap = Record<string, { of: string; left: number; top: number; width: number }>
+
 /** 在页面里运行：量所有 data-el、data-action、data-goto 元素和图片 */
-function measureInPage(): Measured[] {
+function measureInPage(layers: LayerMap): Measured[] {
   const vw = innerWidth
   const vh = innerHeight
   const r1 = (n: number) => Math.round(n * 10) / 10
@@ -176,7 +179,8 @@ function measureInPage(): Measured[] {
         status = 'partial'
         detail = `${Math.round((1 - frac) * 100)}% 在屏幕外`
       }
-      if (status !== 'offscreen' && he.tagName !== 'IMG') {
+      // 只对点得到的东西查遮挡：pointer-events: none 的提示牌、装饰本来就点不到
+      if (status !== 'offscreen' && he.tagName !== 'IMG' && cs.pointerEvents !== 'none') {
         const cx = Math.min(vw - 1, Math.max(0, r.left + r.width / 2))
         const cy = Math.min(vh - 1, Math.max(0, r.top + r.height / 2))
         const top = document.elementFromPoint(cx, cy)
@@ -185,7 +189,45 @@ function measureInPage(): Measured[] {
           detail = (detail ? detail + '；' : '') + `中心点被 ${describe(top)} 挡住，点不到`
         }
       }
-      if (cs.clipPath && cs.clipPath !== 'none') detail = (detail ? detail + '；' : '') + `有 clip-path: ${cs.clipPath}`
+      const layerAsset = he.tagName === 'IMG' ? assetOf((he as HTMLImageElement).currentSrc || (he as HTMLImageElement).src) : null
+      const lp = layerAsset ? layers[layerAsset] : undefined
+      if (!lp && cs.clipPath && cs.clipPath !== 'none') detail = (detail ? detail + '；' : '') + `有 clip-path: ${cs.clipPath}`
+      // 图层素材：按原图在屏幕上的位置 × 图层的百分比位置，算出它该在哪，和实际比；再看有没有被外面的框裁掉
+      if (lp) {
+        const im = he as HTMLImageElement
+        const bases = Array.from(document.images).filter((x) => x !== im && assetOf(x.currentSrc || x.src) === lp.of)
+        // 同一个页面可能有好几张原图：取和图层共同祖先最近的那张
+        const depth = (x: Element) => { let n = 0; for (let p: Element | null = x; p; p = p.parentElement) n++; return n }
+        const common = (a: Element, b: Element) => { for (let p: Element | null = a; p; p = p.parentElement) if (p.contains(b)) return p; return document.documentElement }
+        const base = bases.sort((a, b) => depth(common(b, im)) - depth(common(a, im)))[0]
+        const issues: string[] = []
+        if (!base) issues.push(`页面里没有它的原图 ${lp.of}，图层要叠在原图上才对得齐`)
+        else {
+          const br = base.getBoundingClientRect()
+          const ratio = im.naturalWidth && im.naturalHeight ? im.naturalHeight / im.naturalWidth : r.height / Math.max(1, r.width)
+          const ex = { left: br.left + (br.width * lp.left) / 100, top: br.top + (br.height * lp.top) / 100, width: (br.width * lp.width) / 100 }
+          const eh = ex.width * ratio
+          const tol = Math.max(3, br.width * 0.015)
+          const off = Math.abs(r.left - ex.left) > tol || Math.abs(r.top - ex.top) > tol || Math.abs(r.width - ex.width) > tol || Math.abs(r.height - eh) > tol
+          if (off) {
+            const pct = (v: number) => r1(v)
+            issues.push(`没和原图对齐：按原图它应在屏幕 x ${pct((ex.left / vw) * 100)}–${pct(((ex.left + ex.width) / vw) * 100)}%、y ${pct((ex.top / vh) * 100)}–${pct(((ex.top + eh) / vh) * 100)}%，实际在 x ${pct((r.left / vw) * 100)}–${pct((r.right / vw) * 100)}%、y ${pct((r.top / vh) * 100)}–${pct((r.bottom / vh) * 100)}%`)
+          }
+          // 图层到「和原图共同的容器」之间，有 overflow 裁切或 clip-path 的框
+          const stop = common(base, im)
+          for (let p = im.parentElement; p && p !== stop; p = p.parentElement) {
+            const pc = getComputedStyle(p)
+            if ((pc.overflowX !== 'visible' || pc.overflowY !== 'visible') || (pc.clipPath && pc.clipPath !== 'none')) {
+              issues.push(`被外面的 <${p.tagName.toLowerCase()}${typeof p.className === 'string' && p.className.trim() ? '.' + p.className.trim().split(/\s+/).join('.') : ''}> 裁掉了一部分（${pc.clipPath && pc.clipPath !== 'none' ? 'clip-path' : 'overflow: ' + pc.overflow}）`)
+              break
+            }
+          }
+          if (cs.clipPath && cs.clipPath !== 'none') issues.push('自己有 clip-path，只露出了一块')
+        }
+        if (issues.length) {
+          detail = (detail ? detail + '；' : '') + `这是 ${lp.of} 的图层，${issues.join('；')}。图层要原样放进原图的同一个容器，用 make_layer 给的 left / top / width、高度 auto，不裁、不挪、不缩放；位置或大小不对就调 box 重新生成`
+        }
+      }
       // 图片显示比例和原图不一样（又没用 object-fit）：被别的 CSS 规则拉伸了
       if (he.tagName === 'IMG') {
         const im = he as HTMLImageElement
@@ -283,6 +325,7 @@ export async function previewPage(doc: WorldDoc, req: PreviewRequest, deps: Prev
     mode: 'play',
     chat: page.kind === 'chat' || state.present?.length ? { messages: sampleChat(doc), busy: false } : undefined,
   }
+  const layers: LayerMap = Object.fromEntries(doc.assets.filter((a) => a.layer).map((a) => [a.id, a.layer!]))
   const parts = Object.fromEntries(doc.pages.filter((x) => x.kind === 'part').map((x) => [x.id, x.html]))
   const html = buildSrcdoc(page.html, init, ORIGIN, parts)
   const which = req.viewport === 'short' ? (['short'] as const) : req.viewport === 'tall' ? (['tall'] as const) : (['short', 'tall'] as const)
@@ -323,7 +366,7 @@ export async function previewPage(doc: WorldDoc, req: PreviewRequest, deps: Prev
       // 图片解码完、页面脚本画完第一帧、开场过渡（studio-boot 600ms）结束
       await p.evaluate(() => Promise.all(Array.from(document.images).map((i) => (i.complete ? null : new Promise((r) => { i.addEventListener('load', r); i.addEventListener('error', r) })))))
       await p.waitForTimeout(900)
-      const list = await p.evaluate(measureInPage)
+      const list = await p.evaluate(measureInPage, layers)
       if (req.annotate !== false || req.grid) await p.evaluate(annotateInPage, { annotate: req.annotate !== false, grid: !!req.grid })
       const png = await p.screenshot({ type: 'png' })
       shots.push({ name: `${VIEWPORTS[v].width}×${VIEWPORTS[v].height}`, png, list, errors })

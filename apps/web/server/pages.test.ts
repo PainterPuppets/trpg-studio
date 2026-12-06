@@ -174,21 +174,21 @@ describe('Agent 提案：校验失败、草稿已变', () => {
 })
 
 describe('试题作品的版本链种子', () => {
-  it('空数据库第一次启动：导入 v1–v15 和背景图，每一版都能开局', async () => {
+  it('空数据库第一次启动：导入 v1–v20 和背景图，每一版都能开局', async () => {
     const fresh = openDb(':memory:')
     const a = createApp({ db: fresh, kpModel: kp, assistantModel: agent })
     const get = async (p: string) => (await (await a.request(`/api${p}`)).json()) as any
     const w = (await get('/works')).find((x: any) => x.title === '我的合租室友是主播')
-    expect(w.head).toBe(15)
+    expect(w.head).toBe(20)
     const info = await get(`/works/${w.id}`)
-    expect(info.versions.map((v: any) => v.version)).toEqual([15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
-    for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]) {
+    expect(info.versions.map((v: any) => v.version)).toEqual([20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
+    for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) {
       const doc = (await get(`/works/${w.id}/versions/${version}`)).doc
       const r = await a.request(`/api/works/${w.id}/saves`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version, investigators: [doc.investigators[0].id] }) })
       const save = ((await r.json()) as any).id
       const p = await get(`/play/${save}`)
       expect(p.stage.page).toBe('dm')
-      expect(p.stage.pages.length).toBe(version === 1 ? 1 : version < 5 ? 2 : version < 7 ? 4 : version < 10 ? 5 : version < 12 ? 9 : version < 15 ? 10 : 12)
+      expect(p.stage.pages.length).toBe(version === 1 ? 1 : version < 5 ? 2 : version < 7 ? 4 : version < 10 ? 5 : version < 12 ? 9 : version < 15 ? 10 : version < 16 ? 12 : 13)
       expect(p.stage.state.time).toBe('22:30')
       for (const url of Object.values(p.stage.assets) as string[]) {
         const img = await a.request(url)
@@ -243,5 +243,16 @@ describe('试题作品的版本链种子', () => {
     expect(st.stage).toMatchObject({ page: 'phone', state: { scene: 'kitchen-scene' } })
     st = await post(`/play/${sid}/goto`, { page: st.stage.state.scene })
     expect(st.stage.page).toBe('kitchen-scene')
+    // v16–v19 是作者在编辑器里改的（我的房间、做饭出现热面）；v20：三个图层按范围重新生成，只占东西本身那一小块，页面里原样按位置叠上
+    const v20 = (await get(`/works/${w.id}/versions/20`)).doc
+    for (const id of ['living-room-tv-on', 'living-room-snack', 'kitchen-noodles']) {
+      const l = v20.assets.find((x: any) => x.id === id).layer
+      expect(l.width).toBeLessThan(40)
+      const page = v20.pages.find((p: any) => p.html.includes(`asset:${id}`)).html as string
+      expect(page).toContain(`left:${l.left}%;top:${l.top}%;width:${l.width}%`)
+    }
+    const kitchen = v20.pages.find((p: any) => p.id === 'kitchen-scene').html as string
+    expect(kitchen).toContain('.bg > img.base {')
+    expect(kitchen).not.toMatch(/\.bg > img \{|class="bowl"/)
   })
 })

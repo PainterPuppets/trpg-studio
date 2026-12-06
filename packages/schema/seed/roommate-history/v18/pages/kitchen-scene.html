@@ -1,0 +1,38 @@
+<!---
+id: kitchen-scene
+type: page
+title: 厨房
+kind: scene
+place: kitchen
+description: 点灶台做饭（花约20分钟），点下方按钮回客厅；手机在右下角。
+--->
+
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #171019; color: #fff8ee; font: 15px/1.5 -apple-system, 'PingFang SC', 'Noto Sans SC', sans-serif; -webkit-tap-highlight-color: transparent; }
+  .scene { position: relative; width: 100%; height: 100%; overflow: hidden; }
+  .bg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max(100vw, calc(100vh * 768 / 1376)); height: max(calc(100vw * 1376 / 768), 100vh); }
+  .bg > img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+  .bg > img.layer { height: auto; max-width: none; }
+  .layer { position: absolute; display: block; height: auto; pointer-events: none; animation: fadein .8s ease-out; }
+  @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+  .bowl { position: absolute; left: 67.5%; top: 64.5%; width: 15.6%; height: 6.5%; overflow: hidden; pointer-events: none; z-index: 2; }
+  .bowl > img { position: absolute; width: 471.7%; left: -341.7%; top: -250%; height: auto; max-width: none; }
+  .hot { position: absolute; z-index: 3; border: 1px dashed rgba(255,248,238,.35); border-radius: 14px; background: rgba(20,14,24,.42); color: rgba(255,248,238,.9); font: 600 13px/1 -apple-system, 'PingFang SC', sans-serif; display: flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer; backdrop-filter: blur(4px); }
+  .hot:active { transform: scale(.97); }
+  .cook { left: 13%; top: 63%; width: 36%; height: 7%; }
+  .done { position: absolute; z-index: 3; left: 12%; top: 8%; width: 76%; height: 6%; border-radius: 14px; background: rgba(255,200,120,.85); color: #3a2410; font: 600 13px/1.2 -apple-system, 'PingFang SC', sans-serif; display: flex; align-items: center; justify-content: center; text-align: center; pointer-events: none; animation: pop .5s ease-out; }
+  @keyframes pop { from { transform: scale(.85); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+  .back { left: 12px; bottom: 24px; height: 28px; padding: 0 11px; border-radius: 999px; font-size: 12px; white-space: nowrap; background: rgba(20,14,24,.55); border-style: solid; border-color: rgba(255,248,238,.22); }
+</style>
+
+<div class="scene">
+  <div class="bg">
+    <img src="asset:kitchen-bg" alt="深夜的小厨房">
+    <img class="layer" src="asset:kitchen-noodles" alt="" style="left:21.9%;top:41.8%;width:73.7%" data-show-if="cooked" data-el="noodles">
+    <button class="hot cook" data-action="cook" data-el="cook" data-hide-if="cooked">🍳 开火做饭</button>
+    <div class="done" data-show-if="cooked" data-el="cook-done">🍜 面煮好了，香味飘出去了（过了约20分钟）</div>
+  </div>
+  <button class="hot back" data-goto="living-room" data-el="back-living">🚪 客厅</button>
+  <studio-part name="phone-button"></studio-part>
+</div>
