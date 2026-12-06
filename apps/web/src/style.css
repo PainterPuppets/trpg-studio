@@ -292,7 +292,7 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--t
 .side-models .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .side-link { font-size: 12px; color: var(--mute); text-decoration: none; padding: 0 6px; }
 .side-link:hover { color: var(--dim); }
-.home-main { padding: 28px 32px 48px; min-width: 0; }
+.home-main { padding: 28px 32px 48px; min-width: 0; width: 100%; max-width: 1480px; }
 .home-main .draftbox { max-width: 820px; }
 .lib-h { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; flex-wrap: wrap; }
 .lib-h .works-h { margin: 0; }
