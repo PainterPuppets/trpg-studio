@@ -16,7 +16,7 @@ const doc = () => {
     { id: 'aunt-dm', name: '房东', kind: 'chat', npc: 'aunt', members: [], place: null, start: false, description: '', minutes: 10, html: '' },
     { id: 'room', name: '客厅', kind: 'scene', npc: null, members: [], place: null, start: false, description: '', minutes: 0, html: '' },
   )
-  d.actions.push({ id: 'put', name: '放下', description: '', when: [], once: true, by: ['player'], manual: false, effects: [{ do: 'set', var: 'snack', value: true }, { do: 'event', text: '你把夜宵放在了客厅桌上', pages: ['dm'] }] })
+  d.actions.push({ id: 'put', name: '放下', description: '', when: [], once: true, by: ['player'], manual: false, params: {}, effects: [{ do: 'set', var: 'snack', value: true }, { do: 'event', text: '你把夜宵放在了客厅桌上', pages: ['dm'] }] })
   const t = (x: { id: string } & Record<string, unknown>) => Trigger.parse({ name: x.id, ...x })
   d.triggers.push(
     t({ id: 'rent', at: '23:00', effects: [{ do: 'message', page: 'aunt-dm', text: '小林啊，房租记得哦' }] }),

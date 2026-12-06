@@ -1,7 +1,7 @@
 // AI KP：每轮拿到「此刻相关」的上下文，通过白名单命令改世界，最后用文字叙述。
 // 骰子、位置、物品、关系表、变量都在引擎里；AI 请求 → 引擎执行（可能拒绝）→ AI 根据结果叙述。
 // 工具 = 平台的世界命令 + 作品规则包里的工具脚本；系统提示 = 平台的主持协议 + 规则包的规则说明。
-import { type Actor, buildKpContext, type ContextInfo, endOfTurn, execute, type GameEvent, type GameState, hasThreads, isMultiTalk, migrateState, participants, performAction, Rejected, renderLocation, runTriggers, ScriptError, takeUnseen, talkPages, toolsFor, worldOf } from '@trpg/runtime'
+import { type Actor, buildKpContext, type ContextInfo, endOfTurn, execute, type GameEvent, type GameState, hasThreads, isMultiTalk, migrateState, npcLabel, participants, performAction, Rejected, renderLocation, runTriggers, screenOf, ScriptError, takeUnseen, talkPages, threadKey, toolsFor, worldOf } from '@trpg/runtime'
 import type { WorldDoc } from '@trpg/schema'
 import { locate } from '@trpg/schema'
 import { z } from 'zod'
@@ -78,11 +78,14 @@ export const KP_PROTOCOL = `你是这场文字互动故事的主持人，用中�
 - 作品定义的动作（<本轮上下文>「现在可以执行的动作」）用 perform_action 执行，引擎负责结果，画面会跟着变：
   · 替玩家执行：只在玩家这一轮明确说他的角色做了或要做列表里的某件事时（「我把夜宵拿进来放桌上了」→ 执行「放下夜宵」）。玩家只是在想、在问、在犹豫，或者说的是别人的反应和结果，不执行；玩家没说的事不替他做。列表里没有的事照常叙述，不要硬套。
   · NPC 的动作：你扮演的 NPC 按他自己的动机、在合适的时候去做，执行之后再写他的反应。
+  · 主持人自己的动作（列表里写「主持人按剧情需要执行」的，比如给玩家看一封信、让天黑下来）：故事走到那一步时执行，不用等玩家开口。
+  · 带参数的动作（列表里写了「参数 args」）：在 args 里给，值从列出的选项里选，例如 {"who": "mom"}。
   · 执行结果里如果写了「这一轮回复里要一并体现」，就在这一轮的回复里自然地带上，不要当成另一条消息。
 - 最新一条玩家消息前面的 <本轮上下文> 是引擎此刻生成的状态（每轮重新生成），以它为准；更早的回合如果有「前情提要」，那是之前回合的摘要。
 
 页面（作品有页面时）：
-- 玩家是在某个页面上和你互动的，<本轮上下文> 的「当前页面」写了是哪个页面、页面说明，以它为准。
+- 玩家是在某个页面上和你互动的，<本轮上下文> 的「当前页面」写了是哪个页面、页面说明，以它为准。「当前画面：叙述」表示这里没有画面，照常写叙述。
+- 有的地点有自己的画面（场景页），有的没有；玩家走到哪里，看到的就是哪里。叙述界面和场景页上的对话是同一段故事，前面说过的都算数。
 - 对话页（例如私信）：你就是对话对象本人，直接用他的口吻回复，像真的聊天消息：口语、简短，可以分成几条，每条之间空一行。不写旁白，不用第二人称叙述，不写动作描写的括号，不替玩家说话。上面「叙述用第二人称、2–4 段」「到达新地点先描写」这类要求在对话页不适用。
 - 群聊、面对面（多人在场的场景页）：你同时扮演在场的几个人。每段话单独一段（段与段之间空一行），段首写「名字：」，例如「阿柚：你回来啦」。不是每个人每轮都要开口，按各自的性格和此刻的处境决定谁说、说几句；没在场的人不说话。面对面时可以穿插一两句很短的动作或环境描写，单独成段、不写名字（不用第二人称长篇叙述）。群聊里不写动作描写。
 - 「上次对话之后发生的事」是玩家在别的页面上做过的、引擎已经执行的事：对话对象知道就要自然地回应（不要说「系统显示」之类的话），不知道的不要提。
@@ -179,7 +182,7 @@ function kpTools(
   set: (s: GameState) => void,
   events: GameEvent[],
   emit: (evs: GameEvent[], s: GameState) => void = () => {},
-  /** thread：这一轮在哪个对话页上；npcOnly：主动消息，只能以这个 NPC 的身份做事 */
+  /** thread：这一轮在哪个页面上（null = 叙述界面）；npcOnly：主动消息，只能以这个 NPC 的身份做事 */
   opts: { thread?: string | null; npcOnly?: string } = {},
 ): ToolSet {
   const tools: ToolSet = {}
@@ -214,41 +217,51 @@ function kpTools(
   }
   if (doc.actions.length)
     tools.perform_action = tool({
-      description: '执行作品里定义的一个动作（只能是本轮上下文「现在可以执行的动作」里列出的）。替玩家执行时不写 as；NPC 做时 as 写 NPC 的 id。',
-      input: z.object({ action: z.string().describe('动作 id'), as: z.string().optional().describe('NPC 的 id；替玩家执行时不写'), reason: z.string().describe('为什么（一句话，玩家看不到）') }),
-      run: ({ action, as }) => {
+      description: '执行作品里定义的一个动作（只能是本轮上下文「现在可以执行的动作」里列出的）。替玩家执行、主持人自己的动作不写 as；NPC 做时 as 写 NPC 的 id。带参数的动作在 args 里给参数。',
+      input: z.object({
+        action: z.string().describe('动作 id'),
+        as: z.string().optional().describe('NPC 的 id；替玩家执行时不写'),
+        args: z.record(z.string(), z.unknown()).optional().describe('参数，例如 {"who": "mom"}；动作没有参数时不写'),
+        reason: z.string().describe('为什么（一句话，玩家看不到）'),
+      }),
+      run: ({ action, as, args }) => {
         const before = get()
         const actor: Actor = as && as !== 'player' ? { kind: 'npc', id: as } : { kind: 'host' }
         try {
           if (opts.npcOnly && actor.kind === 'host') throw new Rejected('这一轮玩家没有说话，不能替玩家做事')
           if (opts.npcOnly && actor.kind === 'npc' && actor.id !== opts.npcOnly) throw new Rejected('这一轮只能以对话对象本人的身份做事')
-          const r = performAction(doc, before, action, opts.thread ?? undefined, actor)
+          const r = performAction(doc, before, action, opts.thread ?? undefined, actor, args)
           const s = r.state
           const a = doc.actions.find((x) => x.id === action)!
           // 引擎接着检查触发器：这一轮主持人自己就在回复，发到这条对话里的主动消息并进这一轮，不再另发一条
           const fired = runTriggers(doc, s)
           const said: string[] = []
-          if (opts.thread) {
+          const here = threadKey(doc, opts.thread)
+          if (opts.thread !== undefined) {
             s.outbox = (s.outbox ?? []).filter((o) => {
-              if (o.page !== opts.thread || before.outbox?.some((x) => x.seq === o.seq)) return true
+              if (threadKey(doc, o.page) !== here || before.outbox?.some((x) => x.seq === o.seq)) return true
               said.push(o.text.trim() || o.prompt.trim())
               return false
             })
           }
           // 这一轮自己做的、自己看到的事，下一轮不再当作「上次对话之后发生的事」交代
           const mine = [...r.events, ...fired.flatMap((f) => f.events)]
-          for (const e of mine) opts.thread ? (e.seenOn ??= []).includes(opts.thread) || e.seenOn.push(opts.thread) : (e.seen = true)
+          for (const e of mine) hasThreads(doc) ? (e.seenOn ??= []).includes(here) || e.seenOn.push(here) : (e.seen = true)
           set(s)
-          const who = actor.kind === 'npc' ? (doc.npcs.find((n) => n.id === actor.id)?.name ?? actor.id) : null
-          const evs: GameEvent[] = [{ type: 'chip', text: who ? `${who}：${a.name}` : `按你说的：${a.name}`, tone: 'teal' }]
+          // 玩家看到的叫法：不认识的人（包括临场加的路人）只给称呼
+          const npc = actor.kind === 'npc' ? worldOf(doc, s).npcs.find((n) => n.id === actor.id) : undefined
+          const who = actor.kind === 'npc' ? (npc && s.players[0] ? npcLabel(s.players[0], npc, s.npcs[npc.id]) : actor.id) : null
+          const evs: GameEvent[] = [{ type: 'chip', text: who ? `${who}：${a.name}` : a.by.includes('host') && actor.kind === 'host' ? a.name : `按你说的：${a.name}`, tone: 'teal' }, ...r.game]
           if (s.ended && !before.ended) evs.push({ type: 'end', title: s.ended.title, epilogue: s.ended.epilogue })
           events.push(...evs)
           emit(evs, s)
           return [
             `已执行「${a.name}」。`,
             r.changes.length ? `变化：${r.changes.join('；')}` : '',
+            ...r.game.flatMap((g) => (g.type === 'chip' ? [g.text] : [])),
+            fired.some((f) => f.error) ? `自动触发出错（已撤回）：${fired.filter((f) => f.error).map((f) => `${f.name}：${f.error}`).join('；')}` : '',
             mine.length ? `发生的事：${mine.map((e) => e.text).join('；')}` : '',
-            fired.length ? `接着自动触发：${fired.map((f) => f.name).join('、')}` : '',
+            fired.some((f) => !f.error) ? `接着自动触发：${fired.filter((f) => !f.error).map((f) => f.name).join('、')}` : '',
             said.length ? `这一轮回复里要一并体现（不要另起一条消息）：${said.join('；')}` : '',
             s.ended ? `这一局结束了：${s.ended.title}` : '',
           ]
@@ -299,7 +312,8 @@ export async function runKpTurn(opts: {
 }): Promise<KpTurnResult> {
   const { doc } = opts
   const on = opts.on ?? {}
-  const thread = opts.page ?? opts.state.page
+  // 这一轮在哪个画面上：主动消息发在指定的对话里；否则是玩家此刻看到的（叙述界面是 null）
+  const thread = opts.page ?? (doc.pages.length ? screenOf(doc, opts.state) : undefined) ?? null
   let cur: GameState = { ...migrateState(doc, opts.state), turn: opts.state.turn + 1, ...(thread ? { page: thread } : {}) }
   const labels = new Map(toolsFor(doc).flatMap((t) => (t.label ? [[t.name, t.label] as const] : [])))
   const events: GameEvent[] = []
@@ -317,15 +331,15 @@ export async function runKpTurn(opts: {
     for (const e of evs) timeline.push({ kind: 'event', event: e })
     newSegment = true
     on.events?.(evs, s)
-  }, { thread: thread ?? null, ...(opts.proactive !== undefined ? { npcOnly: threadNpc ?? '' } : {}) })
+  }, { thread: doc.pages.length ? thread : undefined, ...(opts.proactive !== undefined ? { npcOnly: threadNpc ?? '' } : {}) })
   // 主动消息：玩家没说话，不改世界，只能以对话对象本人的身份做他能做的动作
-  const tools: ToolSet = opts.proactive !== undefined ? (all.perform_action && threadNpc && doc.actions.some((a) => a.by.includes(threadNpc)) ? { perform_action: all.perform_action } : {}) : all
+  const tools: ToolSet = opts.proactive !== undefined ? (all.perform_action && threadNpc && doc.actions.some((a) => a.by.includes(threadNpc) || a.by.includes('npc')) ? { perform_action: all.perform_action } : {}) : all
   const recent = [...opts.history.slice(-2).map((h) => `${h.input}\n${h.narration}`), opts.input].join('\n')
   // 上次对话之后在场景页上做的事：这一轮告诉主持人，之后标记为已看到（存进这一回合的状态）
   const chatPages = talkPages(doc).map((p) => p.id)
-  const unseen = hasThreads(doc) && cur.page ? takeUnseen(cur, cur.page, chatPages) : takeUnseen(cur)
+  const unseen = hasThreads(doc) ? takeUnseen(cur, threadKey(doc, thread), chatPages, (p) => threadKey(doc, p)) : takeUnseen(cur)
   const context = buildKpContext(doc, cur, recent, { input: opts.input, unseen })
-  const page = cur.page ? doc.pages.find((p) => p.id === cur.page) : undefined
+  const page = thread ? doc.pages.find((p) => p.id === thread) : undefined
   const multi = isMultiTalk(doc, page?.id)
   const chat = page?.kind === 'chat' || multi
   const who = opts.player ? cur.players.find((p) => p.id === opts.player) : undefined

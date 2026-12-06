@@ -3,7 +3,7 @@
 import { z } from 'zod'
 
 import { pageRefs, partCycle } from './pages'
-import { type Condition, type Effect, ENTITY_SCHEMA, type Entity, entityName, findEntity, Id, KINDS, type Kind, locate, Meta, WorldDoc } from './world'
+import { ACTORS, type Condition, type Effect, ENTITY_SCHEMA, type Entity, entityName, findEntity, Id, KINDS, type Kind, locate, Meta, parseRef, refParams, WorldDoc } from './world'
 
 const KindEnum = z.enum(KINDS)
 
@@ -100,9 +100,19 @@ function cascadeDelete(doc: WorldDoc, id: string): WorldDoc {
 }
 /** 删掉一个页面后：提示不再显示在它上面；发到它上面的主动消息一并删掉 */
 const dropPageRefs = (effects: Effect[], id: string): Effect[] =>
-  effects.flatMap((e): Effect[] => (e.do === 'event' && e.pages.includes(id) ? [{ ...e, pages: e.pages.filter((p) => p !== id) }] : e.do === 'message' && e.page === id ? [] : e.do === 'move' && e.npc === id ? [] : e.do === 'move' && e.to === id ? [{ ...e, to: null }] : [e]))
+  effects.flatMap((e): Effect[] => (e.do === 'event' && e.pages.includes(id) ? [{ ...e, pages: e.pages.filter((p) => p !== id) }] : e.do === 'message' && e.page === id ? [] : e.do === 'move' && e.npc === id ? [] : e.do === 'move' && e.to === id ? [{ ...e, to: null }] : (e.do === 'show' && e.page === id) || (e.do === 'go' && e.to === id) || (e.do === 'script' && e.script === id) ? [] : [e]))
 /** 效果里用到 id 没有（变量、物品、页面） */
-const effectUses = (e: Effect, id: string) => (e.do === 'move' && (e.npc === id || e.to === id)) || ('var' in e && e.var === id) || ('item' in e && e.item === id) || (e.do === 'event' && e.pages.includes(id)) || (e.do === 'message' && e.page === id)
+/** 变量写法里有没有用到这个 id（变量本身，或 npc.<id>.x 里的角色） */
+const refUses = (ref: string, id: string) => ref.split('.').includes(id)
+const effectUses = (e: Effect, id: string) =>
+  (e.do === 'move' && (e.npc === id || e.to === id)) ||
+  ('var' in e && refUses(e.var, id)) ||
+  ('item' in e && e.item === id) ||
+  (e.do === 'event' && e.pages.includes(id)) ||
+  (e.do === 'message' && e.page === id) ||
+  (e.do === 'show' && e.page === id) ||
+  (e.do === 'go' && e.to === id) ||
+  (e.do === 'script' && e.script === id)
 
 /** 条件里用到的 id 能不能解析：变量、动作（做过）、触发器（触发过） */
 const condTargets = (doc: WorldDoc) => new Set([...doc.vars.map((v) => v.id), ...doc.actions.map((a) => a.id), ...doc.triggers.map((t) => t.id)])
@@ -126,16 +136,16 @@ export function references(doc: WorldDoc, id: string): { kind: Kind; id: string;
   }
   for (const x of doc.assets) if (x.layer?.of === id) out.push({ kind: 'assets', id: x.id, name: x.name, how: '图层的原图' })
   for (const a of doc.actions) {
-    if (a.when.some((c) => c.var === id)) out.push({ kind: 'actions', id: a.id, name: a.name, how: '前置条件' })
+    if (a.when.some((c) => refUses(c.var, id))) out.push({ kind: 'actions', id: a.id, name: a.name, how: '前置条件' })
     if (a.effects.some((e) => effectUses(e, id))) out.push({ kind: 'actions', id: a.id, name: a.name, how: '效果' })
     if (a.by.includes(id)) out.push({ kind: 'actions', id: a.id, name: a.name, how: '谁能做' })
   }
   for (const t of doc.triggers) {
-    if (t.when.some((c) => c.var === id)) out.push({ kind: 'triggers', id: t.id, name: t.name, how: '条件' })
+    if (t.when.some((c) => refUses(c.var, id))) out.push({ kind: 'triggers', id: t.id, name: t.name, how: '条件' })
     if (t.effects.some((e) => effectUses(e, id))) out.push({ kind: 'triggers', id: t.id, name: t.name, how: '效果' })
   }
   for (const x of doc.lore) {
-    if (x.when.some((c) => c.var === id)) out.push({ kind: 'lore', id: x.id, name: x.title, how: '使用条件' })
+    if (x.when.some((c) => refUses(c.var, id))) out.push({ kind: 'lore', id: x.id, name: x.title, how: '使用条件' })
   }
   return out
 }
@@ -156,6 +166,7 @@ export function validate(doc: WorldDoc): Issue[] {
     if (!l.public.trim()) issues.push({ level: 'warn', ref: { kind: 'locations', id: l.id }, message: `${l.name} 还没有玩家可见描述` })
   }
   for (const n of doc.npcs) {
+    if ((ACTORS as readonly string[]).includes(n.id)) issues.push({ level: 'error', ref: { kind: 'npcs', id: n.id }, message: `角色 id 不能是「${n.id}」：动作的「谁能做」里它有别的意思` })
     if (n.location && !isLoc(n.location)) issues.push({ level: 'error', ref: { kind: 'npcs', id: n.id }, message: `${n.name} 所在地点「${n.location}」不存在` })
     if (!n.kp.trim()) issues.push({ level: 'warn', ref: { kind: 'npcs', id: n.id }, message: `${n.name} 还没有 KP 说明，AI 只能凭玩家可见描述扮演` })
   }
@@ -166,8 +177,26 @@ export function validate(doc: WorldDoc): Issue[] {
   for (const v of doc.investigators)
     for (const it of v.items) if (seen.get(it) !== 'items') issues.push({ level: 'error', ref: { kind: 'investigators', id: v.id }, message: `${v.name} 的随身物品「${it}」不存在` })
   const targets = condTargets(doc)
-  const condIssues = (conds: Condition[], ref: { kind: Kind; id: string }, what: string) => {
-    for (const c of conds) if (!targets.has(c.var)) issues.push({ level: 'error', ref, message: `${what}的条件引用了不存在的变量、动作或触发器「${c.var}」` })
+  const varOf = (scope: 'character' | 'npc' | 'game', key: string) => doc.vars.some((v) => v.id === key && v.scope === scope)
+  /** 变量写法的问题（null = 没问题）。params：这里能用的参数名；cond：条件里还能写动作、触发器 id */
+  const refIssue = (r: string, params: string[], cond: boolean): string | null => {
+    for (const p of refParams(r)) if (!params.includes(p)) return `「${r}」里的 {${p}} 不是这里的参数${params.length ? `（有：${params.join('、')}）` : '（这里没有参数）'}`
+    const x = parseRef(r)
+    if (refParams(x.key).length) return `「${r}」：变量名不能是参数`
+    if (x.scope === 'npc') {
+      if (!refParams(x.npc).length && seen.get(x.npc) !== 'npcs') return `「${r}」里的角色「${x.npc}」不存在`
+      return varOf('npc', x.key) ? null : `「${r}」：规则里没有每个 NPC 一份（scope: npc）的变量「${x.key}」`
+    }
+    if (x.scope === 'player') return varOf('character', x.key) ? null : `「${r}」：规则里没有玩家角色的变量「${x.key}」`
+    if (x.scope === 'game') return varOf('game', x.key) ? null : `「${r}」：规则里没有整局变量「${x.key}」`
+    if (cond ? targets.has(x.key) : doc.vars.some((v) => v.id === x.key && v.scope !== 'npc')) return null
+    return cond ? `引用了不存在的变量、动作或触发器「${r}」` : `要改的变量「${r}」不存在`
+  }
+  const condIssues = (conds: Condition[], ref: { kind: Kind; id: string }, what: string, params: string[] = []) => {
+    for (const c of conds) {
+      const m = refIssue(c.var, params, true)
+      if (m) issues.push({ level: 'error', ref, message: `${what}的条件${m}` })
+    }
   }
   const isPage = (id: string) => seen.get(id) === 'pages'
   for (const lo of doc.lore) {
@@ -185,7 +214,7 @@ export function validate(doc: WorldDoc): Issue[] {
     if (twin && doc.pages.indexOf(twin) < doc.pages.indexOf(p)) issues.push({ level: 'error', ref, message: `地点「${p.place}」已经有场景页「${twin.name}」了：一个地点只有一个画面` })
     const r = pageRefs(p.html)
     for (const a of r.actions) if (seen.get(a.id) !== 'actions') issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${a.line} 行引用了不存在的动作「${a.id}」` })
-    for (const g of r.pages) if (!isPage(g.id)) issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${g.line} 行跳转到不存在的页面「${g.id}」` })
+    for (const g of r.pages) if (!isPage(g.id) && !isLoc(g.id)) issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${g.line} 行跳转到不存在的页面或地点「${g.id}」` })
     for (const g of r.pages) if (isPage(g.id) && doc.pages.find((x) => x.id === g.id)?.kind === 'part') issues.push({ level: 'error', ref, message: `页面「${p.name}」第 ${g.line} 行跳转到片段「${g.id}」：片段不能单独打开，只能用 <studio-part> 引用` })
     for (const x of r.parts) {
       const t = doc.pages.find((q) => q.id === x.id)
@@ -206,9 +235,31 @@ export function validate(doc: WorldDoc): Issue[] {
   const cycle = partCycle(Object.fromEntries(doc.pages.filter((p) => p.kind === 'part').map((p) => [p.id, p.html])))
   if (cycle) issues.push({ level: 'error', ref: { kind: 'pages', id: cycle[0] }, message: `片段循环引用：${cycle.join(' → ')}` })
   if (doc.pages.filter((p) => p.start).length > 1) issues.push({ level: 'error', ref: { kind: 'meta', id: 'meta' }, message: `只能有一个开局页面（现在是 ${doc.pages.filter((p) => p.start).map((p) => p.name).join('、')}）` })
-  const effectIssues = (effects: Effect[], ref: { kind: Kind; id: string }, what: string) => {
+  const idOk = (id: string, params: string[], kind: Kind) => (refParams(id).length ? refParams(id).every((p) => params.includes(p)) : seen.get(id) === kind)
+  const effectIssues = (effects: Effect[], ref: { kind: Kind; id: string }, what: string, params: string[] = []) => {
     for (const e of effects) {
-      if ((e.do === 'set' || e.do === 'add') && !doc.vars.some((v) => v.id === e.var)) issues.push({ level: 'error', ref, message: `${what}要改的变量「${e.var}」不存在` })
+      if (e.do === 'set' || e.do === 'add') {
+        const m = refIssue(e.var, params, false)
+        if (m) issues.push({ level: 'error', ref, message: `${what}：${m}` })
+        if (e.roll !== undefined && !/^\s*-?(\d*d\d+|\d+)(\s*[+-]\s*(\d*d\d+|\d+))*\s*$/i.test(e.roll)) issues.push({ level: 'error', ref, message: `${what}：骰子「${e.roll}」看不懂（写成 1d6、2d6+1、1d4+1d4 这样）` })
+        if (e.do === 'set' && typeof e.value === 'string') for (const p of refParams(e.value)) if (!params.includes(p)) issues.push({ level: 'error', ref, message: `${what}：值里的 {${p}} 不是这里的参数` })
+      }
+      if (e.do === 'event' || e.do === 'message') {
+        const text = e.do === 'event' ? e.text : `${e.text}${e.prompt}`
+        for (const p of refParams(text)) if (!params.includes(p)) issues.push({ level: 'error', ref, message: `${what}的文字里 {${p}} 不是这里的参数` })
+      }
+      if (e.do === 'go' && !idOk(e.to, params, 'locations')) issues.push({ level: 'error', ref, message: `${what}要让玩家角色走到不存在的地点「${e.to}」` })
+      if (e.do === 'show' && e.page) {
+        const pg = doc.pages.find((p) => p.id === e.page)
+        if (!pg) issues.push({ level: 'error', ref, message: `${what}要打开不存在的页面「${e.page}」` })
+        else if (pg.kind === 'part') issues.push({ level: 'error', ref, message: `${what}要打开片段「${pg.name}」：片段不能单独打开` })
+        else if (pg.kind === 'scene' && pg.place) issues.push({ level: 'warn', ref, message: `${what}打开的「${pg.name}」是地点「${pg.place}」的画面，玩家看到的还是他所在地点的画面；要让人过去，用 go` })
+      }
+      if (e.do === 'script') {
+        const sc = doc.scripts.find((x) => x.id === e.script)
+        if (!sc) issues.push({ level: 'error', ref, message: `${what}要运行不存在的脚本「${e.script}」` })
+        else if (sc.kind !== 'tool') issues.push({ level: 'error', ref, message: `${what}只能运行 kind 为 tool 的脚本，「${sc.name}」是 ${sc.kind}` })
+      }
       if ((e.do === 'give' || e.do === 'take') && seen.get(e.item) !== 'items') issues.push({ level: 'error', ref, message: `${what}用到的物品「${e.item}」不存在` })
       if (e.do === 'event') for (const p of e.pages) if (!isPage(p)) issues.push({ level: 'error', ref, message: `${what}的提示要显示在不存在的页面「${p}」` })
       if (e.do === 'message') {
@@ -217,22 +268,25 @@ export function validate(doc: WorldDoc): Issue[] {
         else if (pg.kind !== 'chat' && !(pg.kind === 'scene' && pg.place)) issues.push({ level: 'error', ref, message: `${what}要在「${pg.name}」上发消息，但它不是对话页，也不是属于地点的场景页` })
         if (!e.text.trim() && !e.prompt.trim()) issues.push({ level: 'error', ref, message: `${what}的主动消息要写 text（原样发出）或 prompt（让主持人写）` })
       }
-      if (e.do === 'move' && seen.get(e.npc) !== 'npcs') issues.push({ level: 'error', ref, message: `${what}要移动的角色「${e.npc}」不存在` })
-      if (e.do === 'move' && e.to && !isLoc(e.to)) issues.push({ level: 'error', ref, message: `${what}要把角色移到不存在的地点「${e.to}」` })
+      if (e.do === 'move' && !idOk(e.npc, params, 'npcs')) issues.push({ level: 'error', ref, message: `${what}要移动的角色「${e.npc}」不存在` })
+      if (e.do === 'move' && e.to && !idOk(e.to, params, 'locations')) issues.push({ level: 'error', ref, message: `${what}要把角色移到不存在的地点「${e.to}」` })
       if (e.do === 'time' && !e.minutes && e.toHour === undefined) issues.push({ level: 'error', ref, message: `${what}推进时间要写 minutes 或 toHour` })
     }
   }
   for (const a of doc.actions) {
     const ref = { kind: 'actions' as const, id: a.id }
-    condIssues(a.when, ref, `动作「${a.name}」`)
-    effectIssues(a.effects, ref, `动作「${a.name}」`)
-    for (const who of a.by) if (who !== 'player' && seen.get(who) !== 'npcs') issues.push({ level: 'error', ref, message: `动作「${a.name}」的「谁能做」里有不存在的角色「${who}」（玩家写 player）` })
+    const params = Object.keys(a.params)
+    condIssues(a.when, ref, `动作「${a.name}」`, params)
+    effectIssues(a.effects, ref, `动作「${a.name}」`, params)
+    for (const [k, p] of Object.entries(a.params)) if (p.type === 'enum' && !p.values?.length) issues.push({ level: 'error', ref, message: `动作「${a.name}」的参数 ${k} 是选项，要写 values` })
+    for (const who of a.by) if (!(ACTORS as readonly string[]).includes(who) && seen.get(who) !== 'npcs') issues.push({ level: 'error', ref, message: `动作「${a.name}」的「谁能做」里有不存在的角色「${who}」（玩家写 player，任何 NPC 写 npc，主持人写 host）` })
     if (!a.by.length) issues.push({ level: 'error', ref, message: `动作「${a.name}」没有人能做：「谁能做」至少写一个（玩家写 player）` })
   }
   for (const t of doc.triggers) {
     const ref = { kind: 'triggers' as const, id: t.id }
     condIssues(t.when, ref, `触发器「${t.name}」`)
     effectIssues(t.effects, ref, `触发器「${t.name}」`)
+    if (t.every && !t.at) issues.push({ level: 'error', ref, message: `触发器「${t.name}」每天重复，要写 at（几点）` })
     if (!t.when.length && !t.at) issues.push({ level: 'warn', ref, message: `触发器「${t.name}」没有条件也没有时间，开局后第一次检查就会触发` })
     if (!t.effects.length) issues.push({ level: 'warn', ref, message: `触发器「${t.name}」还没有效果` })
   }

@@ -1,3 +1,4 @@
+import type { StageState } from './stage/srcdoc'
 import type { PlayerView } from '@trpg/runtime'
 import type { Change, Conflict, EntityDiff, Issue, Resolution, WorldDoc } from '@trpg/schema'
 
@@ -94,12 +95,13 @@ export interface PlayTurn {
 }
 /** 页面模式：存档那份作品快照里的页面、素材地址，和页面能读到的状态 */
 export interface StagePayload {
-  page: string
+  /** 玩家看到的页面；null = 平台内置的叙述界面 */
+  page: string | null
   pages: { id: string; name: string; kind: 'chat' | 'scene' | 'part'; npc: string | null; npcName: string | null; members: { id: string; name: string }[]; place: string | null; html: string; notices: { seq: number; turn: number; text: string }[] }[]
   /** 每个人在玩家眼里叫什么 */
   people: { id: string; name: string }[]
   assets: Record<string, string>
-  state: { vars: Record<string, unknown>; items: string[]; done: string[]; turn: number; threads: StageThread[]; scene?: string | null; present?: { id: string; name: string }[] }
+  state: StageState & { threads: StageThread[] }
   actions: { id: string; name: string }[]
   /** 对方正在输入的对话页 */
   typing: string | null
@@ -146,7 +148,7 @@ export interface KpPayload {
       recap?: { text: string; upto: number }
       lore?: LoreCheck[]
       events?: { seq: number; page: string | null; text: string }[]
-      page?: string
+      page?: string | null
       /** 对方主动发来的消息：哪个触发器、提示是什么、是不是固定文字 */
       proactive?: { from: string; prompt: string; fixed: boolean }
     } | null

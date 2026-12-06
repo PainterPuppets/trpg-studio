@@ -53,9 +53,12 @@ export function previewState(doc: WorldDoc, req: PreviewRequest): { state: Stage
   const page = d.pages.find((p) => p.id === req.page)
   if (page?.kind === 'scene' && page.place) s.players[0].location = page.place
   s.page = req.page
+  // 带参数的动作写成 "feed:who=mom"（多个参数用 & 连）
   for (const id of req.after ?? []) {
+    const [aid, q] = id.split(':')
+    const args = q ? Object.fromEntries(q.split('&').map((kv) => kv.split('=') as [string, string])) : undefined
     try {
-      s = performAction(d, s, id).state
+      s = performAction(d, s, aid, undefined, { kind: 'player' }, args).state
     } catch (e) {
       notes.push(`动作「${id}」没有执行：${e instanceof Rejected || e instanceof Error ? e.message : String(e)}`)
     }
@@ -88,6 +91,9 @@ export function previewState(doc: WorldDoc, req: PreviewRequest): { state: Stage
         .map((p) => ({ page: p.id, name: p.name, npc: p.npc, npcName: d.npcs.find((n) => n.id === p.npc)?.name ?? null, last: '', unread: 0, typing: false })),
       scene: sceneOf(d, s),
       present: d.npcs.filter((n) => s.npcs[n.id]?.location === here).map((n) => ({ id: n.id, name: n.name })),
+      here: { id: here, name: d.locations.find((l) => l.id === here)?.name ?? here },
+      npcs: Object.fromEntries(d.npcs.map((n) => [n.id, { name: n.name, location: s.npcs[n.id]?.location ?? null, vars: Object.fromEntries(Object.entries(s.npcs[n.id]?.vars ?? {}).filter(([k]) => d.vars.find((v) => v.id === k && v.scope === 'npc')?.visibility === 'player')) }])),
+      varNames: Object.fromEntries(d.vars.filter((v) => v.visibility === 'player' && v.display !== 'hidden').map((v) => [v.id, v.name])),
     },
   }
 }

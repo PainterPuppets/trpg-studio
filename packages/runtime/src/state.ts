@@ -93,6 +93,8 @@ export interface GameState {
   timeline?: TimelineEvent[]
   /** 已经触发过的触发器（id）。回退时随状态快照一起回去，所以会重新触发 */
   fired?: string[]
+  /** 每天重复的触发器上次是为哪一次触发的（那一次的游戏时间，绝对分钟数） */
+  firedAt?: Record<string, number>
   /** 待发出的主动消息：引擎排队，服务端逐条发出（固定文字直接发；提示交给主持模型写） */
   outbox?: Outgoing[]
   /** 每个对话页玩家看到第几回合了（未读数 = 之后这个对话里新来的消息） */

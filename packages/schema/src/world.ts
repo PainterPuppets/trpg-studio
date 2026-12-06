@@ -67,9 +67,32 @@ export const Quest = z.object({
   startActive: z.boolean().default(false),
 })
 
-/** 条件：var 是变量 id（整局变量，或玩家角色的变量），也可以是动作 id（做过 = true）。全部满足才算 */
+/**
+ * 变量的写法：
+ * - `favor`：整局变量，或玩家角色的变量（先找整局）；条件里也可以是动作 id（做过 = true）、触发器 id（触发过 = true）
+ * - `player.hp`、`game.food`：明确是玩家角色的、整局的
+ * - `npc.mom.hunger`：某个 NPC 的变量（规则里 scope 为 npc 的变量）
+ * 带参数的动作里可以写 `{参数名}`，执行时换成玩家选的值：`npc.{who}.hunger`
+ */
+const SEG = '(?:[a-z0-9][a-z0-9_-]{0,47}|\\{[a-zA-Z_]\\w*\\})'
+export const VarRef = z.string().regex(new RegExp(`^(?:(?:npc\\.${SEG}|player|game)\\.)?${SEG}$`), '变量写成 id、player.id、game.id 或 npc.角色id.变量id')
+
+/** 拆开变量的写法：auto = 只写了 id（先找整局变量，再找玩家角色的） */
+export type ParsedRef = { scope: 'auto' | 'player' | 'game'; key: string } | { scope: 'npc'; npc: string; key: string }
+export function parseRef(ref: string): ParsedRef {
+  const parts = ref.split('.')
+  if (parts[0] === 'npc' && parts.length === 3) return { scope: 'npc', npc: parts[1], key: parts[2] }
+  if ((parts[0] === 'player' || parts[0] === 'game') && parts.length === 2) return { scope: parts[0], key: parts[1] }
+  return { scope: 'auto', key: ref }
+}
+/** 写法里的 {参数名} */
+export const refParams = (text: string) => [...text.matchAll(/\{([a-zA-Z_]\w*)(?:\.name)?\}/g)].map((m) => m[1])
+/** 「谁能做」里的保留字：玩家、主持人、任何 NPC */
+export const ACTORS = ['player', 'host', 'npc'] as const
+
+/** 条件：全部满足才算 */
 export const Condition = z.object({
-  var: Id,
+  var: VarRef,
   op: z.enum(['=', '!=', '>', '>=', '<', '<=']).default('='),
   value: z.union([z.number(), z.boolean(), z.string()]).default(true),
 })
@@ -91,6 +114,16 @@ export const Lore = z.object({
   content: prose,
 })
 
+/** 参数（规则脚本的工具、带参数的动作共用） */
+export const ParamDef = z.object({
+  type: z.enum(['string', 'integer', 'number', 'boolean', 'enum', 'numbers']).default('string'),
+  description: z.string().default(''),
+  optional: z.boolean().default(false),
+  default: z.unknown().optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  values: z.array(z.string()).optional(),
+})
 // ---------- 页面、动作、素材 ----------
 
 /**
@@ -118,11 +151,17 @@ export const Page = z.object({
   html: prose,
 })
 
-/** 动作的效果：引擎按顺序执行，不经过模型 */
+/** 写 id 的地方也可以写 `{参数名}`（带参数的动作执行时换成玩家选的值） */
+const IdOrParam = z.string().regex(/^(?:[a-z0-9][a-z0-9_-]{0,47}|\{[a-zA-Z_]\w*\})$/, 'id 只能用小写字母、数字、下划线和连字符，或者写 {参数名}')
+
+/**
+ * 动作的效果：引擎按顺序执行，不经过模型。文字里的 `{参数名}` 换成参数的值，`{参数名.name}` 换成那个角色、地点、物品的名字。
+ * 简单的事用声明式效果；随机、算式、遍历所有人这类写成脚本（do: script），脚本里也能用 effect() 执行这里的任何一种
+ */
 export const Effect = z.discriminatedUnion('do', [
-  /** 改变量（整局变量，或玩家角色的变量） */
-  z.object({ do: z.literal('set'), var: Id, value: z.union([z.number(), z.boolean(), z.string()]) }),
-  z.object({ do: z.literal('add'), var: Id, value: z.number() }),
+  /** 改变量。value 写成 `{参数名}` 就是参数的值；roll 写骰子（「1d6+2」）就用掷出来的数 */
+  z.object({ do: z.literal('set'), var: VarRef, value: z.union([z.number(), z.boolean(), z.string()]).default(0), roll: z.string().optional() }),
+  z.object({ do: z.literal('add'), var: VarRef, value: z.number().default(0), roll: z.string().optional() }),
   z.object({ do: z.literal('give'), item: Id }),
   z.object({ do: z.literal('take'), item: Id }),
   /** 记进时间线：主持人下一轮会看到；pages 上显示一条系统提示（不写 = 所有对话页） */
@@ -133,7 +172,13 @@ export const Effect = z.discriminatedUnion('do', [
    */
   z.object({ do: z.literal('message'), page: Id, text: z.string().default(''), prompt: z.string().default('') }),
   /** NPC 走到某个地点（to = null：离场）。走到玩家所在的地方，就能和玩家面对面说话 */
-  z.object({ do: z.literal('move'), npc: Id, to: Id.nullable() }),
+  z.object({ do: z.literal('move'), npc: IdOrParam, to: IdOrParam.nullable() }),
+  /** 玩家角色走到某个地点（不检查出口：这是剧本安排的），进入地点的自动脚本照常运行，打开的界面收起 */
+  z.object({ do: z.literal('go'), to: IdOrParam }),
+  /** 给玩家看一个页面（叠在场景上面的界面：信、地图、来电……）；page = null 收起，回到所在地点的画面 */
+  z.object({ do: z.literal('show'), page: Id.nullable() }),
+  /** 运行一段规则脚本（scripts 里 kind 为 tool 的）：input 是传给它的参数，动作的参数会一起传进去 */
+  z.object({ do: z.literal('script'), script: Id, input: z.record(z.string(), z.unknown()).default({}) }),
   /** 推进游戏时间：minutes 分钟，或到下一个 toHour 点（例如 1 = 凌晨一点） */
   z.object({ do: z.literal('time'), minutes: z.number().int().min(1).max(60 * 24).optional(), toHour: z.number().min(0).max(23.99).optional() }),
   /** 这一局结束 */
@@ -146,12 +191,18 @@ export const Action = z.object({
   name: z.string().min(1),
   /** 给 AI 看：这个动作在故事里意味着什么 */
   description: prose,
+  /**
+   * 参数：做的时候要选的东西（给谁送饭、建哪座建筑）。页面上写 data-arg-参数名="值"，或 studio.act(id, { 参数名: 值 })；
+   * 主持人执行时在 args 里给。效果、条件里用 {参数名} 引用。once 不分参数：做过一次就算做过
+   */
+  params: z.record(z.string().regex(/^[a-zA-Z_]\w*$/), ParamDef).default({}),
   /** 前置条件：不满足时引擎拒绝 */
   when: z.array(Condition).default([]),
   /** 只能做一次 */
   once: z.boolean().default(false),
   /**
-   * 谁能做：player = 玩家角色（在画面上点，或者玩家说了要做、主持人替他执行）；NPC id = 这个 NPC（主持人扮演他时执行）。
+   * 谁能做：player = 玩家角色（在画面上点，或者玩家说了要做、主持人替他执行）；NPC id = 这个 NPC（主持人扮演他时执行）；
+   * npc = 任何 NPC（包括主持人临场加的路人）；host = 主持人自己按剧情需要执行（给玩家看一封信、让天黑下来）。
    * 不写 = 只有玩家
    */
   by: z.array(Id).default(['player']),
@@ -178,6 +229,8 @@ export const Trigger = z.object({
     .default(null),
   /** 只触发一次（默认）；关掉后条件一直满足就每次检查都触发 */
   once: z.boolean().default(true),
+  /** day = 每天到 at 这个钟点触发一次（不管 once）。一次跳过好几天时只补一次 */
+  every: z.enum(['day']).nullable().default(null),
   effects: z.array(Effect).default([]),
 })
 
@@ -268,15 +321,6 @@ export const VarDef = z.object({
 })
 
 /** 脚本：tool = KP 能调用的工具；lib = 所有脚本共用的函数；hook = 在某个时机自动运行 */
-export const ParamDef = z.object({
-  type: z.enum(['string', 'integer', 'number', 'boolean', 'enum', 'numbers']).default('string'),
-  description: z.string().default(''),
-  optional: z.boolean().default(false),
-  default: z.unknown().optional(),
-  min: z.number().optional(),
-  max: z.number().optional(),
-  values: z.array(z.string()).optional(),
-})
 export const Script = z.object({
   id: Id,
   name: z.string().min(1),
@@ -285,6 +329,8 @@ export const Script = z.object({
   description: prose,
   /** tool 的参数 */
   params: z.record(z.string(), ParamDef).default({}),
+  /** tool：主持人能不能直接调用（不写 = 能）。false = 只给动作、触发器的 do: script 用（每天的结算、掷骰搜集这类引擎的事） */
+  host: z.boolean().optional(),
   /** 工具执行时游玩界面上的提示，{参数名} 会被替换，例如「检定 · {skill}」 */
   label: z.string().default(''),
   /** hook 的时机：turn_end 每回合结束；time 时间推进后；enter 调查员进入地点后 */

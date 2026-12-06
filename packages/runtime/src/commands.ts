@@ -1,10 +1,11 @@
 // KP 能用的命令 = 平台的世界命令（移动、物品、任务、关系、时间……） + 规则包的工具脚本（检定、理智、伤害……）。
 // 每条命令先校验，不合法就拒绝并说明原因（不改状态）。骰子由引擎掷，AI 只负责「请求」和「叙述结果」。
-import type { ParamDef, Script, WorldDoc } from '@trpg/schema'
+import { Effect, type ParamDef, type Script, type WorldDoc } from '@trpg/schema'
 import { z } from 'zod'
 
 import { Dice, parseDice } from './dice'
 import { Rejected } from './errors'
+import { applyEffects } from './pages'
 import { compileError, runSandboxed, ScriptError } from './sandbox'
 import { advanceClock, clockLabel, exitKey, exitOpen, type GameState, type Place, type PlayerState, worldOf } from './state'
 import { coerce, defOf, initialVars, migrateState, ownerOf, writeVar } from './vars'
@@ -186,7 +187,8 @@ export function toolsFor(doc: WorldDoc): ToolDef[] {
   return [...engine, ...rules]
 }
 
-const ruleTools = (doc: WorldDoc) => doc.scripts.filter((x) => x.kind === 'tool' && !RESERVED_TOOLS.has(x.id))
+/** 主持人能调用的规则工具（host: false 的只给动作、触发器用） */
+const ruleTools = (doc: WorldDoc) => doc.scripts.filter((x) => x.kind === 'tool' && x.host !== false && !RESERVED_TOOLS.has(x.id))
 
 /** 规则包脚本的问题（语法错误、和引擎命令重名）。保存作品时给作者看 */
 export function scriptIssues(doc: WorldDoc): { id: string; level: 'error' | 'warn'; message: string }[] {
@@ -258,8 +260,8 @@ function runHooks(doc: WorldDoc, s: GameState, dice: Dice, events: GameEvent[], 
   }
 }
 
-/** 在沙箱里跑一个规则包脚本：直接改 s（execute 已经复制过），事件追加到 events */
-function runScript(doc: WorldDoc, s: GameState, dice: Dice, events: GameEvent[], script: Script, input: unknown, log?: string[]): unknown {
+/** 在沙箱里跑一个规则包脚本：直接改 s（execute 已经复制过），事件追加到 events。src：effect() 执行的效果记在谁名下 */
+function runScript(doc: WorldDoc, s: GameState, dice: Dice, events: GameEvent[], script: Script, input: unknown, log?: string[], src: EffectSource = { page: null, by: undefined }): unknown {
   const playerSnap = (p: PlayerState) => structuredClone({ id: p.id, investigatorId: p.investigatorId, name: p.name, location: p.location, vars: p.vars })
   return runSandboxed({
     libs: doc.scripts.filter((x) => x.kind === 'lib'),
@@ -301,6 +303,14 @@ function runScript(doc: WorldDoc, s: GameState, dice: Dice, events: GameEvent[],
             events.push(ev as GameEvent)
             return undefined
           }
+          case 'effect': {
+            const parsed = Effect.safeParse(a[0])
+            if (!parsed.success) throw new ScriptError(`effect() 的参数不是合法的效果：${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
+            s.rng = dice.state
+            const r = applyEffects(doc, s, [parsed.data], { ...src, script: script.id }, {}, dice)
+            events.push(...r.game)
+            return { changes: r.changes, events: r.events.map((e) => e.text) }
+          }
           case 'reject':
             throw new Rejected(String(a[0]))
           case 'log':
@@ -334,6 +344,29 @@ export function trialRun(script: WorldDoc, state: GameState, code: string, input
 type Runner<N extends CommandName> = (doc: WorldDoc, s: GameState, input: CommandInput<N>, dice: Dice, events: GameEvent[]) => string
 
 const nextId = (s: GameState, prefix: string) => `${prefix}${++s.seq}`
+
+/** 效果记在谁名下（动作、触发器、脚本），在哪个页面上 */
+export interface EffectSource {
+  action?: string
+  trigger?: string
+  script?: string
+  page: string | null
+  by?: string
+}
+
+/**
+ * 效果里的 do: script：在 s 上直接运行一个工具脚本（动作、触发器调用；s 已经是副本）。随机数用同一个 dice。
+ * 出错或拒绝时抛出，由调用方决定回滚
+ */
+export function runScriptEffect(doc: WorldDoc, s: GameState, dice: Dice, scriptId: string, input: Record<string, unknown>, src: EffectSource): { result: unknown; events: GameEvent[] } {
+  const sc = doc.scripts.find((x) => x.id === scriptId && x.kind === 'tool')
+  if (!sc) throw new Rejected(`没有工具脚本「${scriptId}」`)
+  const parsed = paramsSchema(sc.params).safeParse(input)
+  if (!parsed.success) throw new Rejected(`脚本「${sc.name}」的参数不合法：${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
+  const events: GameEvent[] = []
+  const result = runScript(doc, s, dice, events, sc, parsed.data, undefined, src)
+  return { result, events }
+}
 /** 一局里临场加的 NPC 和物品最多这么多（防止主持人什么都现编） */
 export const MAX_IMPROVISED = 30
 

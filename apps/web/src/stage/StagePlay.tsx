@@ -10,7 +10,7 @@ import { get, type KpPayload, type PlayMessage, type PlayPayload, post } from '.
 import { useIsMobile } from '../chat-ui'
 import { Header, navigate, NotConnected, useMode, useToast } from '../shell'
 import { PageFrame } from './PageFrame'
-import type { ChatMsg } from './srcdoc'
+import { type ChatMsg, DEFAULT_NARRATIVE_HTML, NARRATIVE_PAGE } from './srcdoc'
 
 type Stage = NonNullable<PlayPayload['stage']>
 type ActResult = PlayPayload & { ok: boolean; reason?: string }
@@ -34,7 +34,14 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
   const mode = useMode()
   const noKp = !!mode && !mode.connected.kp
   const stage = p.stage as Stage
-  const page = stage.pages.find((x) => x.id === stage.page) ?? stage.pages[0]
+  // 所在地点没有画面、也没打开什么：平台内置的叙述界面（当成一个页面放进同一套 iframe 里）
+  const narrative: Stage['pages'][number] = { id: NARRATIVE_PAGE, name: stage.state.here?.name ? `叙述 · ${stage.state.here.name}` : '叙述', kind: 'scene', npc: null, npcName: null, members: [], place: stage.state.here?.id ?? null, html: DEFAULT_NARRATIVE_HTML, notices: [] }
+  const page = stage.page ? (stage.pages.find((x) => x.id === stage.page) ?? narrative) : narrative
+  /** 页面上说的话进哪条消息线：私信、群聊各一条；叙述和属于地点的场景页共用「现场」 */
+  const keyOf = (id: string | null) => {
+    const x = id ? stage.pages.find((q) => q.id === id) : undefined
+    return !x || id === NARRATIVE_PAGE || (x.kind === 'scene' && x.place) ? '@here' : x.id
+  }
 
   const { messages, setMessages, sendMessage, status, error, clearError } = useChat<PlayMessage>({
     id: `stage-${saveId}`,
@@ -71,7 +78,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
     const fresh = p.turns.filter((t) => t.idx > seenIdx.current)
     if (!fresh.length) return
     seenIdx.current = Math.max(...fresh.map((t) => t.idx))
-    const other = [...fresh].reverse().find((t) => !t.input && t.page && t.page !== stage.page)
+    const other = [...fresh].reverse().find((t) => !t.input && t.page && keyOf(t.page) !== keyOf(stage.page))
     const th = other && stage.state.threads.find((x) => x.page === other.page)
     if (other && th) setNotice({ page: th.page, name: th.npcName ?? th.name, text: th.last })
   }, [p])
@@ -89,8 +96,8 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
 
   /** 当前对话页的消息：这一页上的回合（开场算第一页的）+ 时间线提示，按回合插在对应位置 */
   const chat = useMemo(() => {
-    // 能说话的页面：私信、群聊，和属于地点的场景页（面对面）
-    if (page.kind !== 'chat' && !(page.kind === 'scene' && page.place)) return undefined
+    // 能说话的页面：私信、群聊，属于地点的场景页（面对面），和叙述界面
+    if (page.kind !== 'chat' && !(page.kind === 'scene' && page.place) && page.id !== NARRATIVE_PAGE) return undefined
     const multi = page.kind === 'scene' || page.members.length > 0
     const single = multi ? null : page.npc ? { id: page.npc, name: page.npcName ?? page.npc } : null
     const onPage = new Map(p.turns.map((t) => [t.idx, t.page ?? (t.idx === 0 ? (stage.pages.find((x) => x.kind === 'chat')?.id ?? null) : null)]))
@@ -102,7 +109,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
     let lastIdx = -1
     messages.forEach((m, i) => {
       const idx = m.id.startsWith('turn-') ? Number(m.id.slice(5)) : m.id.startsWith('u-') ? Number(m.id.slice(2)) : null
-      const mine = idx === null || onPage.get(idx) === page.id
+      const mine = idx === null || keyOf(onPage.get(idx) ?? null) === keyOf(page.id)
       if (!mine) return
       const live = busy && i === messages.length - 1 && m.role === 'assistant'
       if (m.role === 'user') out.push({ id: m.id, role: 'user', text: textOf(m) })
@@ -117,12 +124,12 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
     return { messages: out, busy: busy || stage.typing === page.id }
   }, [messages, busy, p, page.id])
 
-  const act = async (action: string, el?: string) => {
-    const r = await post<ActResult>(`/play/${saveId}/act`, { action, element: el, page: page.id })
+  const act = async (action: string, el?: string, args?: Record<string, unknown>) => {
+    const r = await post<ActResult>(`/play/${saveId}/act`, { action, element: el, ...(page.id !== NARRATIVE_PAGE ? { page: page.id } : {}), ...(args ? { args } : {}) })
     apply(r)
     return { ok: r.ok, reason: r.reason }
   }
-  const goto = async (to: string) => {
+  const goto = async (to: string | null) => {
     try {
       apply(await post<PlayPayload>(`/play/${saveId}/goto`, { page: to }))
       setNotice(null)
@@ -181,7 +188,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
                 ))}
               </select>
               <span>
-                {ctx.model ?? ''} · 页面 {stage.pages.find((x) => x.id === ctx.page)?.name ?? ctx.page ?? '—'}
+                {ctx.model ?? ''} · 页面 {ctx.page === null ? '叙述' : (stage.pages.find((x) => x.id === ctx.page)?.name ?? ctx.page ?? '—')}
               </span>
             </div>
             {ctx.proactive && (
@@ -272,6 +279,9 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
           <pre className="mono ctxtext">{JSON.stringify(stage.state, null, 2)}</pre>
           <span className="label">跳到页面</span>
           <div className="row">
+            <button className={`btn sm${page.id === NARRATIVE_PAGE ? ' on' : ''}`} type="button" onClick={() => goto(null)} title="收起打开的界面，回到所在地点的画面（没有画面就是叙述）">
+              收起
+            </button>
             {stage.pages.filter((x) => x.kind !== 'part').map((x) => (
               <button key={x.id} className={`btn sm${x.id === page.id ? ' on' : ''}`} type="button" onClick={() => goto(x.id)}>
                 {x.name}
@@ -355,7 +365,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
   if (mobile)
     return (
       <div className="stage-m">
-        {noKp && page.kind === 'chat' && <NotConnected role="kp" />}
+        {noKp && !!chat && <NotConnected role="kp" />}
         {frame}
         {overlay}
         <button className="stage-fab" type="button" onClick={() => setSheet(true)} aria-label="创作者视角">
@@ -400,13 +410,13 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
       />
       <div className="stage">
         <div className="stage-screen-wrap">
-          {noKp && page.kind === 'chat' && <NotConnected role="kp" />}
+          {noKp && !!chat && <NotConnected role="kp" />}
           <div className="stage-screen">
             {frame}
             {overlay}
           </div>
           <span className="mute" style={{ fontSize: 12 }}>
-            竖屏 390 宽 · 当前页面：{page.name}（{page.kind === 'chat' ? '对话页' : '场景页'}）
+            竖屏 390 宽 · 当前页面：{page.name}（{page.id === NARRATIVE_PAGE ? '叙述界面：这个地点没有画面' : page.kind === 'chat' ? '对话页' : '场景页'}）
           </span>
         </div>
         <aside className="stage-side">{creator}</aside>

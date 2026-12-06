@@ -19,10 +19,20 @@ const previewState = (doc: WorldDoc): StageState => ({
   items: [],
   done: [],
   turn: 0,
+  day: doc.meta.startDay,
+  time: `${String(Math.floor(doc.meta.startHour)).padStart(2, '0')}:${String(Math.round((doc.meta.startHour % 1) * 60)).padStart(2, '0')}`,
+  here: { id: doc.meta.startLocation, name: doc.locations.find((l) => l.id === doc.meta.startLocation)?.name ?? doc.meta.startLocation },
+  present: doc.npcs.filter((n) => n.location === doc.meta.startLocation).map((n) => ({ id: n.id, name: n.name })),
+  npcs: Object.fromEntries(doc.npcs.map((n) => [n.id, { name: n.name, location: n.location, vars: Object.fromEntries(doc.vars.filter((v) => v.scope === 'npc' && v.visibility === 'player').map((v) => [v.id, v.initial ?? 0])) }])),
+  varNames: Object.fromEntries(doc.vars.filter((v) => v.visibility === 'player' && v.display !== 'hidden').map((v) => [v.id, v.name])),
 })
 
-/** 条件：变量或动作 id + 比较 + 值。动作 id 的值是「做过没有」 */
-export function CondField({ doc, label, hint, value, onChange, readOnly }: { doc: WorldDoc; label: string; hint: string; value: Cond[]; onChange: (v: Cond[]) => void; readOnly?: boolean }) {
+/** 条件：变量或动作 id + 比较 + 值。动作 id 的值是「做过没有」。params：带参数的动作的参数名（可以写 npc.{who}.hunger） */
+export function CondField({ doc, label, hint, value, onChange, readOnly, params = [] }: { doc: WorldDoc; label: string; hint: string; value: Cond[]; onChange: (v: Cond[]) => void; readOnly?: boolean; params?: string[] }) {
+  const charVars = doc.vars.filter((v) => v.scope === 'character')
+  const npcVars = doc.vars.filter((v) => v.scope === 'npc')
+  const npcOpts = [...params.map((p) => ({ id: `{${p}}`, name: `参数 ${p} 选的人` })), ...doc.npcs].flatMap((n) => npcVars.map((v) => ({ id: `npc.${n.id}.${v.id}`, name: `${n.name}的${v.name}` })))
+  const known = new Set([...doc.vars.filter((v) => v.scope === 'game').map((v) => v.id), ...charVars.flatMap((v) => [v.id, `player.${v.id}`]), ...npcOpts.map((o) => o.id), ...doc.actions.map((a) => a.id), ...doc.triggers.map((t) => t.id)])
   const parse = (s: string): unknown => (s === 'true' ? true : s === 'false' ? false : s.trim() !== '' && !Number.isNaN(Number(s)) ? Number(s) : s)
   const put = (i: number, c: Partial<Cond>) => onChange(value.map((x, j) => (j === i ? { ...x, ...c } : x)))
   return (
@@ -31,7 +41,7 @@ export function CondField({ doc, label, hint, value, onChange, readOnly }: { doc
       {value.map((c, i) => (
         <div className="row" key={i} style={{ gap: 6 }}>
           <select value={c.var} onChange={(e) => put(i, { var: e.target.value })} disabled={readOnly} aria-label="条件变量" style={{ flex: 2 }}>
-            {!doc.vars.some((v) => v.id === c.var) && !doc.actions.some((a) => a.id === c.var) && !doc.triggers.some((t) => t.id === c.var) && <option value={c.var}>{c.var}（不存在）</option>}
+            {!known.has(c.var) && <option value={c.var}>{c.var}（不存在）</option>}
             <optgroup label="变量">
               {doc.vars.filter((v) => v.scope === 'game').map((v) => (
                 <option key={v.id} value={v.id}>
@@ -39,6 +49,24 @@ export function CondField({ doc, label, hint, value, onChange, readOnly }: { doc
                 </option>
               ))}
             </optgroup>
+            {charVars.length > 0 && (
+              <optgroup label="玩家角色的变量">
+                {charVars.map((v) => (
+                  <option key={v.id} value={`player.${v.id}`}>
+                    {v.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {npcOpts.length > 0 && (
+              <optgroup label="每个角色的变量">
+                {npcOpts.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
             <optgroup label="做过的动作">
               {doc.actions.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -254,7 +282,8 @@ export function PageFields({ doc, d, set, readOnly, onAsk }: { doc: WorldDoc; d:
 }
 
 const EFFECT_HINT =
-  '每一项是一个效果：{"do":"set","var":"变量","value":true}、{"do":"add","var":"favor","value":5}、{"do":"give","item":"物品"}、{"do":"take","item":"物品"}、{"do":"event","text":"你把夜宵放在了客厅桌上","pages":["dm"]}、{"do":"message","page":"dm","prompt":"阿柚下播了，想约玩家吃夜宵但不好意思直说"}（对方主动发消息；写 text 就原样发）、{"do":"time","minutes":30}、{"do":"end","title":"结局名","epilogue":"尾声"}。event 的文字会出现在 pages 指定的页面上（比如私信里的一行提示），并在下一轮对话时告诉 AI。'
+  '每一项是一个效果：{"do":"set","var":"变量","value":true}、{"do":"add","var":"favor","value":5}、{"do":"give","item":"物品"}、{"do":"take","item":"物品"}、{"do":"event","text":"你把夜宵放在了客厅桌上","pages":["dm"]}、{"do":"message","page":"dm","prompt":"阿柚下播了，想约玩家吃夜宵但不好意思直说"}（对方主动发消息；写 text 就原样发）、{"do":"move","npc":"ayou","to":"flat"}（角色走到某个地点）、{"do":"go","to":"wilds"}（玩家角色走过去）、{"do":"show","page":"letter"}（给玩家看一个页面，"page":null 收起）、{"do":"script","script":"脚本 id"}（随机、算式、遍历所有人写成脚本）、{"do":"time","minutes":30}、{"do":"end","title":"结局名","epilogue":"尾声"}。变量可以写 player.hp、npc.mom.hunger，带参数时 npc.{who}.hunger；set / add 加 "roll":"1d6" 就用掷出来的数；文字里 {who} 换成参数的值，{who.name} 换成名字。event 的文字会出现在 pages 指定的页面上（比如私信里的一行提示），并在下一轮对话时告诉 AI。'
+const PARAM_HINT = '做的时候要选的东西，例如 {"who":{"type":"enum","values":["mom","kid"],"description":"给谁"}}。页面上写 data-arg-who="mom"，或 studio.act(id, { who: "mom" })；效果和条件里写 {who}。不需要就留 {}。'
 
 export function ActionFields({ doc, d, set, readOnly, json }: { doc: WorldDoc; d: Rec; set: (k: string, v: unknown) => void; readOnly?: boolean; json: (label: string, value: unknown, onChange: (v: unknown) => void, rows: number, hint: string) => React.ReactNode }) {
   const usedBy = doc.pages.filter((p) => pageRefs(p.html).actions.some((r) => r.id === d.id))
@@ -275,7 +304,7 @@ export function ActionFields({ doc, d, set, readOnly, json }: { doc: WorldDoc; d
       <div className="field">
         <span className="label">谁能做</span>
         <div className="row" style={{ gap: 12 }}>
-          {[{ id: 'player', name: '玩家' }, ...doc.npcs].map((n) => {
+          {[{ id: 'player', name: '玩家' }, { id: 'host', name: '主持人自己' }, { id: 'npc', name: '任何角色' }, ...doc.npcs].map((n) => {
             const by: string[] = d.by ?? ['player']
             return (
               <label key={n.id} className="row" style={{ gap: 6 }}>
@@ -285,7 +314,7 @@ export function ActionFields({ doc, d, set, readOnly, json }: { doc: WorldDoc; d
             )
           })}
         </div>
-        <span className="hint">玩家：在画面上点，或者玩家在对话里说了要做、主持人替他执行。角色：主持人扮演他时，他自己去做。</span>
+        <span className="hint">玩家：在画面上点，或者玩家在对话里说了要做、主持人替他执行。主持人自己：按剧情需要执行，不用等玩家开口（给玩家看一封信）。任何角色：包括主持人临场加的路人。具体的角色：主持人扮演他时，他自己去做。</span>
       </div>
       {(d.by ?? ['player']).includes('player') && (
         <label className="row" style={{ gap: 8 }}>
@@ -293,7 +322,8 @@ export function ActionFields({ doc, d, set, readOnly, json }: { doc: WorldDoc; d
           只能玩家亲手点（主持人不能替玩家执行，比如结局选择、花钱）
         </label>
       )}
-      <CondField doc={doc} label="什么时候能做（全部满足）" hint="不满足时页面上点了会提示「现在做不了」，状态不变。" value={d.when ?? []} onChange={(v) => set('when', v)} readOnly={readOnly} />
+      {json('参数（JSON，可以不写）', d.params ?? {}, (v) => set('params', v ?? {}), 3, PARAM_HINT)}
+      <CondField doc={doc} label="什么时候能做（全部满足）" hint="不满足时页面上点了会提示「现在做不了」，状态不变。" value={d.when ?? []} onChange={(v) => set('when', v)} readOnly={readOnly} params={Object.keys(d.params ?? {})} />
       {json('效果（JSON 数组，由引擎执行，不经过 AI）', d.effects, (v) => set('effects', v ?? []), 8, EFFECT_HINT)}
       <div className="field">
         <span className="label">哪些页面触发它</span>
@@ -322,9 +352,15 @@ export function TriggerFields({ doc, d, set, readOnly, json }: { doc: WorldDoc; 
           <input type="time" value={d.at ?? ''} onChange={(e) => set('at', e.target.value || null)} readOnly={readOnly} aria-label="到点时间" />
         </label>
         <label className="row" style={{ gap: 8 }}>
-          <input type="checkbox" style={{ width: 'auto' }} checked={d.once !== false} onChange={(e) => set('once', e.target.checked)} disabled={readOnly} />
-          只触发一次
+          <input type="checkbox" style={{ width: 'auto' }} checked={d.every === 'day'} onChange={(e) => set('every', e.target.checked ? 'day' : null)} disabled={readOnly || !d.at} />
+          每天到点都触发
         </label>
+        {d.every !== 'day' && (
+          <label className="row" style={{ gap: 8 }}>
+            <input type="checkbox" style={{ width: 'auto' }} checked={d.once !== false} onChange={(e) => set('once', e.target.checked)} disabled={readOnly} />
+            只触发一次
+          </label>
+        )}
       </div>
       <span className="hint" style={{ marginTop: -6 }}>
         开局是 {String(Math.floor(doc.meta.startHour)).padStart(2, '0')}:{String(Math.round((doc.meta.startHour % 1) * 60)).padStart(2, '0')}，填的钟点按开局之后第一次到算（填 01:00 就是当晚的凌晨一点）。不填 = 不看时间。游戏时间靠对话页的「每条消息过去几分钟」、动作的 time 效果和主持人推进。

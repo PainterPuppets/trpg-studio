@@ -98,33 +98,39 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
 页面、动作、素材（玩家看到的界面；作品没有页面时，试玩是默认的叙述界面）：
 - pages：{ id, name, kind: "chat" | "scene" | "part", npc: 对话对象的 NPC id（私信必填）, members: 群聊成员的 NPC id 列表（写了就是群聊，不写 npc）, place: 这个场景页是哪个地点的画面（scene 用）, start: 开局页面, description: 给主持人和你看的页面说明, minutes: 对话页上玩家每发一条消息游戏时间过去几分钟（0 = 不走）, html: 页面的完整 HTML }。
   · 场景页是某个地点的画面：写 place（地点 id），一个地点最多一个场景页。玩家人在哪个地点，看到的就是那个地点的场景页；data-goto 到另一个地点的场景页 = 走过去（要有出口，和主持人移动玩家一样），主持人在对话里把人移到别的地点，画面也跟着换。所以要加一个新的可去的地方：新建地点（写房间本身：样子、气味、仅主持人的秘密，加上双向出口）+ 属于它的场景页（description 只写这个画面上能做什么，不要再描写一遍房间）。不要用变量记「玩家在哪个场景」。
-  · 手机、私信、背包这类拿在手里的东西不属于地点（不写 place）：打开时人不动；收起时 studio.goto(studio.state.scene) 回到人所在地点的场景。
+  · 手机、私信、背包、一封信、地图这类不属于地点的界面（不写 place）：打开时人不动；收起时 studio.close()（或 studio.goto(null)）回到人所在地点的画面。
+  · 地点可以没有画面：玩家走到没有场景页的地点（data-goto="地点id"、主持人移动、go 效果），看到的是平台内置的叙述界面（主持人的叙述 + 输入框）。所以「主界面是叙述、偶尔一个画面」「基地有画面、外出是叙述」都不用另做。叙述界面和属于地点的场景页上说的话是同一条「现场」消息线，主持人都记得。
+  · 什么时候给玩家看什么界面由作品决定：动作、触发器、脚本里用 { do: "show", page } 打开一个界面（来电、信、每天早上的结算画面），{ do: "show", page: null } 收起；主持人按剧情需要给玩家看的，写成 by: ["host"] 的动作。
   · 群聊（chat + members）：群里的人都看得到群里说的话，主持人一轮里可以让几个人各说几句。面对面：属于地点的场景页也能说话，说话的是此刻和玩家在同一个地点的 NPC（studio.state.present），要在场景上放输入框和对话框就用 studio.chat。多人说话时每条消息带 from（{ id, name }，谁说的），role 为 'narration' 的是动作和环境描写。
   · 每个对话页是一条独立的消息线（一个联系人）：主持人只回放这个对话里的回合，别的联系人不知道你们聊了什么（除非通过事件或变量）。
   · 页面在手机上的沙箱 iframe 里运行（宽 375 左右，要做竖屏适配），不能联网、不能读外面，只能通过注入的全局对象 studio：
-    studio.state（{ vars, items, done, turn, day, time, scene, present }：玩家看得到的变量、背包、做过的动作、游戏时间（time 形如 "23:05"）、人所在地点的场景页 id、和玩家在同一个地点的人 [{ id, name }]）、studio.on('state', fn)、studio.act(动作id) → Promise<{ ok, reason? }>、studio.goto(页面id)、studio.asset(素材id) → 地址、studio.page（当前页面 id）。
+    studio.state（{ vars, items, done, turn, day, time, scene, present, here, npcs }：玩家看得到的变量、背包、做过的动作、游戏时间（time 形如 "23:05"）、人所在地点的场景页 id、和玩家在同一个地点的人 [{ id, name }]、所在地点 { id, name }、每个 NPC { name, location, vars }（vars 只有玩家看得到的 NPC 变量，例如 studio.state.npcs.mom.vars.hunger））、studio.on('state', fn)、studio.act(动作id, 参数?) → Promise<{ ok, reason? }>（带参数：studio.act('feed', { who: 'mom' })）、studio.goto(页面id 或 地点id)、studio.close()、studio.asset(素材id) → 地址、studio.page（当前页面 id）。
     对话页（和属于地点的场景页）另外有 studio.chat：messages（[{ id, role: 'user' | 'npc' | 'notice' | 'narration', text, from, streaming, fresh }]）、send(text)、on('message', fn)、on('stream', fn)、busy、npc（私信的对象 { id, name }）、group（是不是群聊）、members（群成员）、title（页面名）。页面一打开 messages 里就是已有的历史（fresh 为 false，直接画出来，不要重播）；fresh 为 true 的是页面打开之后才到的，想做逐条出现、入场动画就只对它们做，按 id 记住哪些已经出现过（每次 change 拿到的是整个列表）。streaming 为 true 的那条还在写，文字会继续变长。
     studio.state.threads：每个对话页一条 { page, name, npcName, last: 最后一条消息, unread: 未读数, typing: 对方正在输入 }，做联系人列表（消息列表页）时用它，点一项 studio.goto(page)。别的联系人发来消息时，平台会自己弹一条通知。
   · 页面片段（kind: "part"）：多个页面共用的部分（手机外框、聊天逻辑、每个场景都有的按钮）写成片段，别的页面用 <studio-part name="片段id">本页内容</studio-part> 引用；片段里 <studio-slot></studio-slot> 的位置放「本页内容」，片段里也能再引用片段。拼页面时展开，改片段所有引用它的页面一起变。片段不能单独打开、不能当开局页、不能 data-goto 过去。同样的 HTML 出现在两个以上页面时，抽成片段。
-  · 按状态显示 / 隐藏：data-show-if="条件" / data-hide-if="条件"，条件是动作 id（做过了）或玩家看得到的变量名（为真），前面加 ! 取反。平台在状态变化时自动切换，不用写脚本。只给主持人看的变量（visibility: kp）页面读不到。
+  · 按状态显示 / 隐藏：data-show-if="条件" / data-hide-if="条件"，条件是动作 id（做过了）或玩家看得到的变量名（为真），前面加 ! 取反；也可以比较：food<2、npc.mom.hunger>=60。平台在状态变化时自动切换，不用写脚本。只给主持人看的变量（visibility: kp）页面读不到。
   · 场景里的东西随状态出现、变化（放下的夜宵、打开的电视、亮起的灯）：用 make_layer 从场景图生成图层（透明背景，带它在原图上的位置），放在原图的同一个容器里，配 data-show-if。不要用 CSS 色块或 emoji 冒充画面里的东西。
-  · 可点的元素用属性标注，平台自动接好点击：data-action="动作id"（执行动作）、data-goto="页面id"（换页面）；每个可点或可能被单独修改的元素都要有唯一的 data-el="元素id"，作者在编辑器里点它就能把它交给你改。
+  · 可点的元素用属性标注，平台自动接好点击：data-action="动作id"（执行动作，带参数的动作加 data-arg-参数名="值"，例如 data-arg-who="mom"）、data-goto="页面id 或 地点id"（换页面、走过去）；每个可点或可能被单独修改的元素都要有唯一的 data-el="元素id"，作者在编辑器里点它就能把它交给你改。
   · 图片写 src="asset:素材id"，CSS 里写 url(asset:素材id)，平台会换成真实地址。场景页的背景图上放热区：用一个 position:relative 的容器包住图片，热区 position:absolute，left/top/width/height 用百分比，这样换屏幕尺寸也对得上。
   · 可以写 <script type="module">，平台在 import map 里提供 preact 和 htm（import { h, render } from 'preact'; import htm from 'htm'），不需要编译。也可以只写 HTML + CSS，靠 data-action / data-goto 交互。
   · 写完整的 <style>，页面要有自己的视觉风格（私信是聊天软件，场景页是一张图加热区）。状态变化（studio.on('state')）要在页面上看得出来，例如动作做过以后元素变样子、出现新东西。
   · 对话页平台有一个默认的聊天外壳：新建对话页时 html 可以先留空（用默认外壳），要改样子再写完整 HTML，用 studio.chat 渲染消息、发送。
-- actions：{ id, name, description: 这个动作在故事里意味着什么, once: 只能做一次, by: 谁能做（["player"] 默认；也可以写 NPC id）, manual: 只能玩家亲手点, when: [条件], effects: [效果] }。动作由引擎执行，不经过模型，结果确定。
+- actions：{ id, name, description: 这个动作在故事里意味着什么, params: 参数, once: 只能做一次, by: 谁能做（["player"] 默认；NPC id；"npc" = 任何 NPC，包括主持人临场加的路人；"host" = 主持人按剧情需要自己执行）, manual: 只能玩家亲手点, when: [条件], effects: [效果] }。动作由引擎执行，不经过模型，结果确定。
+  · params：做的时候要选的东西（给谁送饭、建哪座建筑），写法和规则脚本的参数一样：{ who: { type: "enum", values: ["mom", "kid"], description: "给谁" } }。效果、条件里用 {who}（npc.{who}.hunger），文字里 {who.name} 换成名字。同一件事对不同对象，写一个带参数的动作，不要每个对象写一个。once 不分参数。
   · 玩家的动作有两种做法：玩家在画面上点；或者玩家在对话里说他做了，主持人替他执行（比如私信里说「夜宵放好了」）。动作只在引用它的场景页所在的地点做得了。结局选择、花钱这类关键决定写 manual: true，只能玩家亲手点。
   · by 里写 NPC id 的动作是这个 NPC 自己能做的事（离开房间、打电话、抢东西），主持人扮演他时决定什么时候做。不要用 set_var 让主持人改那些本该由动作改的变量。
-  · 效果：{ do: "set", var, value } | { do: "add", var, value: 数字 } | { do: "give", item } | { do: "take", item } | { do: "event", text: 写进时间线的一句话, pages: [在哪些页面显示提示，空 = 所有对话页] } | { do: "move", npc, to: 地点 id 或 null（离场） }（NPC 走到某个地点：走到玩家所在的地方就能面对面说话）。
+  · 效果：{ do: "set", var, value } | { do: "add", var, value: 数字 } | { do: "give", item } | { do: "take", item } | { do: "event", text: 写进时间线的一句话, pages: [在哪些页面显示提示，空 = 所有对话页] } | { do: "move", npc, to: 地点 id 或 null（离场） }（NPC 走到某个地点：走到玩家所在的地方就能面对面说话） | { do: "go", to: 地点 id }（玩家角色走过去，不查出口） | { do: "show", page: 页面 id 或 null } | { do: "script", script: 规则脚本 id, input: {} }。
+  · var 的写法：变量 id（整局变量或玩家角色的）、player.hp、game.food、npc.mom.hunger（scope 为 npc 的变量，每个 NPC 一份）。set / add 加 roll: "1d6+1" 就用掷出来的数（引擎的种子随机）。
+  · 随机、算式、遍历所有人（每天按人数扣口粮、突破成功率）写成规则脚本（scripts，kind: "tool"），用 { do: "script" } 运行；脚本里除了 get / set / die / roll，还能用 effect({ do: ... }) 执行上面任何一种效果。只给动作、触发器用、主持人不该直接调用的脚本写 host: false。
   · event 的 text 主持人下一轮对话时会看到（「上次对话之后发生的事」），对话页上也会显示成一条提示，所以写成玩家视角的一句话，例如「你把夜宵放在了客厅桌上」。
   · 要记住的状态用整局变量（vars，scope: "game"，type: "boolean" 或 "number"，context: true 让主持人每轮都看到）。
-- triggers：{ id, name, description, when: [条件], at: "01:00"（游戏时间到这个钟点，从开局起第一次到；不看时间就不写）, once: 只触发一次（默认 true）, effects: [效果] }。
+- triggers：{ id, name, description, when: [条件], at: "01:00"（游戏时间到这个钟点，从开局起第一次到；不看时间就不写）, every: "day"（每天到 at 都触发一次：每天早上结算、每日请安）, once: 只触发一次（默认 true）, effects: [效果] }。
+  · 同一时刻可能有几个触发器同时满足（比如结算后既到了第三天又有人饿倒），检查顺序不保证：条件写完整，互斥的结局在条件里互相排除，不要靠先后。
   · 不需要玩家点：引擎在玩家点了动作、换了页面、每一回合之后检查，条件满足（并且到点）就执行效果。剧情节点、NPC 主动找玩家、结局都用它。
   · 效果和动作一样，另外常用：{ do: "message", page: 对话页id, prompt: 给主持人的提示 }（这个对话页的对象主动给玩家发消息，主持人按当时的上下文写；写 text 就原样发出，不调用模型）、{ do: "time", minutes } 或 { do: "time", toHour }、{ do: "end", title, epilogue }（这一局结束，显示结局）。动作也能用这几种。
   · 游戏时间要能走到 at：给对话页设 minutes，或者给动作加 time 效果（比如「回房间等她下播」直接 toHour）。
   · prompt 写给主持人看：此刻发生了什么、对方想说什么、语气，不要写成台词。
-- 条件（动作、触发器、世界书的 when）：{ var: 变量id、动作id（做过 = true）或触发器id（触发过 = true）, op: "=" | "!=" | ">" | ">=" | "<" | "<=", value }，全部满足才算。
+- 条件（动作、触发器、世界书的 when）：{ var: 变量（写法同上，也可以是 npc.mom.hunger）、动作id（做过 = true）或触发器id（触发过 = true）, op: "=" | "!=" | ">" | ">=" | "<" | "<=", value }，全部满足才算。
 - assets：图片素材，{ id, name, file, mime, hash, width, height, prompt, alt, layer? }。layer = { of: 原图 id, left, top, width }（百分比）表示它是叠在原图上的图层，由 make_layer 生成。只用 generate_image / make_layer 新建（它会生成图片并提出一份新增素材的提案），不要手写 hash。alt 写清画面里有什么、东西大概在哪（百分比位置），看不到图的时候靠它摆热区。
 - 画面要自己看过才算改好（有 preview_page 时）：
   · 量位置，不要目测：view_asset 默认叠百分比网格，读刻度写 left / top / width；细节看不清就用 crop 放大一块。
@@ -411,7 +417,7 @@ export function assistantTools(
               '在无头浏览器里按手机尺寸渲染一个页面，截图给你看（用的是你此刻看到的剧本，包括草稿里还没保存的改动）。改了场景页、图层、热区、按钮以后用它检查：东西在不在画面里、热区是不是盖在对的物件上、按状态出现的图层有没有出现、有没有挡住画面。after 先执行几个动作（引擎照常算效果），vars 再直接改变量，就能看「做过某件事之后」的画面。返回截图和每个 data-el 元素的位置（屏幕百分比）、是否可见、是否被遮住、是否超出屏幕，以及页面报错。',
             input: z.object({
               page: z.string().describe('页面 id'),
-              after: z.array(z.string()).optional().describe('先按顺序执行的动作 id，例如 ["cook"]'),
+              after: z.array(z.string()).optional().describe('先按顺序执行的动作 id，例如 ["cook"]；带参数的写成 "feed:who=mom"'),
               vars: z.record(z.string(), z.unknown()).optional().describe('再直接设置的变量，例如 { "cooked": true }'),
               time: z.string().optional().describe('游戏时间，例如 "23:40"'),
               viewport: z.enum(['short', 'tall', 'both']).default('both').describe('short = 375×667，tall = 375×812（全面屏），both = 并排两张'),

@@ -3,7 +3,7 @@
 import type { WorldDoc } from '@trpg/schema'
 
 import { placeLabel } from './commands'
-import { checkLore, hostActions, type LoreCheck, participants, screenOf } from './pages'
+import { checkLore, hostActions, type LoreCheck, paramLine, participants, screenOf } from './pages'
 import { clockLabel, exitOpen, type GameState, isImprovised, isNight, knowsNpc, type TimelineEvent, type Vars, worldOf } from './state'
 import { formatVar, isEmptyVar } from './vars'
 
@@ -27,8 +27,8 @@ export interface ContextInfo {
   lore?: LoreCheck[]
   /** 这一轮带上的、上次对话之后发生的场景事件 */
   events?: TimelineEvent[]
-  /** 当前页面 */
-  page?: string
+  /** 玩家现在看到的页面；null = 叙述界面（作品有页面、但所在地点没有画面，也没打开什么）。作品没有页面时不写 */
+  page?: string | null
 }
 
 /**
@@ -95,8 +95,12 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
         inj.relations += rel.length
         if (rel.length) out.push(`【关系表】${rel.map((r) => `${r.id}：${r.note}`).join('；')}`)
       }
-    const others = doc.pages.filter((p) => p.id !== page.id)
-    if (others.length) out.push(`其他页面：${others.map((p) => `${p.id}=${p.name}`).join('、')}`)
+  } else if (doc.pages.length) {
+    out.push('\n# 当前画面：叙述（这个地点没有画面，玩家看到的就是你的叙述和输入框）')
+  }
+  if (doc.pages.length) {
+    const others = doc.pages.filter((p) => p.id !== page?.id && p.kind !== 'part')
+    if (others.length) out.push(`其他页面：${others.map((p) => `${p.id}=${p.name}${p.kind === 'scene' && p.place ? `（${doc.locations.find((l) => l.id === p.place)?.name ?? p.place}的画面）` : ''}`).join('、')}`)
   }
   const unseen = opts.unseen ?? []
   if (unseen.length) {
@@ -109,8 +113,9 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
   if (can.length) {
     out.push('\n# 现在可以执行的动作（perform_action；由引擎执行，结果确定）')
     for (const { action: a, actor } of can) {
-      const who = actor.kind === 'npc' ? `由 ${doc.npcs.find((n) => n.id === actor.id)?.name ?? actor.id} 做（as=${actor.id}）` : '替玩家执行：玩家这一轮明确说他的角色做了 / 要做这件事时'
-      out.push(`- ${a.id}=${a.name}｜${who}${a.description.trim() ? `｜${a.description.trim()}` : ''}`)
+      const who = actor.kind === 'npc' ? `由 ${doc.npcs.find((n) => n.id === actor.id)?.name ?? actor.id} 做（as=${actor.id}）` : a.by.includes('host') ? '主持人按剧情需要执行（不用等玩家开口）' : '替玩家执行：玩家这一轮明确说他的角色做了 / 要做这件事时'
+      const params = Object.keys(a.params).length ? `｜参数 args：${paramLine(a)}` : ''
+      out.push(`- ${a.id}=${a.name}｜${who}${params}${a.description.trim() ? `｜${a.description.trim()}` : ''}`)
     }
   }
 
@@ -141,7 +146,7 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
     '\n# 不在场的 NPC',
     offstage.map((n) => `${n.id}=${n.name}${s.npcs[n.id]?.location ? `（在 ${doc.locations.find((l) => l.id === s.npcs[n.id].location)?.name}）` : '（未登场）'}`).join('、'),
   )
-  return { text: out.join('\n'), injected: inj, lore: checks, events: unseen, ...(shown ? { page: shown } : {}) }
+  return { text: out.join('\n'), injected: inj, lore: checks, events: unseen, ...(doc.pages.length ? { page: shown } : {}) }
 }
 
 /** 一个地点的完整场景：地点文字、在场 NPC（含与在场玩家角色的关系）、这里的物品 */

@@ -1,7 +1,7 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
 import { cropEditPrompt, editPrompt, envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
 import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
-import { advanceClock, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, npcLabel, talkPages, worldOf, migrateState, noticesFor, performAction, playerView, Rejected, runTriggers, sceneOf, screenOf, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
+import { advanceClock, canTalkOn, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, npcLabel, talkPages, threadKey, worldOf, migrateState, noticesFor, performAction, playerView, Rejected, runTriggers, sceneOf, screenOf, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, KIND_LABEL, staleFor, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
 import { NO_RULESET, roommateHistory, RULESETS, STARTERS } from '@trpg/schema/seed'
 import { readFileSync } from 'node:fs'
@@ -312,6 +312,7 @@ export function createApp(opts: AppOptions) {
       h.versions.slice(1).forEach((v, i) => db.importVersion(id, i + 1, v.files, v.message))
     } else db.createWork(STARTERS.roommate.doc(), '初始版：私信、阿柚、开场、世界书', STARTERS.roommate.files())
   }
+  // 生存小样：同样没有就建一份
 
   // ---------- 导入导出：文件夹（JSON：路径 → 文本）或 zip ----------
   const readUpload = async (c: { req: { header(n: string): string | undefined; arrayBuffer(): Promise<ArrayBuffer>; json(): Promise<unknown> } }) => {
@@ -832,7 +833,7 @@ export function createApp(opts: AppOptions) {
       const fired = runTriggers(doc, s)
       if (fired.length) {
         db.setState(saveId, s)
-        for (const f of fired) db.logAction(saveId, { afterTurn: s.turn, page: screenOf(sv.doc, s), element: null, action: f.id, ok: true, detail: { trigger: true, name: f.name, reason: f.reason, changes: f.changes, events: f.events.map((e) => e.text) } })
+        for (const f of fired) db.logAction(saveId, { afterTurn: s.turn, page: screenOf(sv.doc, s), element: null, action: f.id, ok: !f.error, detail: { trigger: true, name: f.name, reason: f.error ?? f.reason, changes: f.changes, events: f.events.map((e) => e.text) } })
       }
       const item = s.outbox?.[0]
       if (!item) {
@@ -857,7 +858,7 @@ export function createApp(opts: AppOptions) {
         typing.set(saveId, item.page)
         const history = db
           .turns(saveId)
-          .filter((t) => turnPage(doc, t) === item.page)
+          .filter((t) => threadKey(doc, turnPage(doc, t)) === threadKey(doc, item.page))
           .map((t): TurnRecord => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(doc, t) }))
         const r = await runKpTurn({ doc, state: s, player: null, input: '', history, model: kp.model, page: item.page, proactive: item.prompt, signal: ac.signal }).catch((e: unknown) => {
           if (ac.signal.aborted) throw e
@@ -874,7 +875,7 @@ export function createApp(opts: AppOptions) {
       for (const x of acted) {
         try {
           const done = performAction(doc, fresh, x.action, item.page, { kind: 'npc', id: x.as })
-          for (const e of done.events) (e.seenOn ??= []).push(item.page)
+          for (const e of done.events) (e.seenOn ??= []).push(threadKey(doc, item.page))
           fresh = done.state
           db.logAction(saveId, { afterTurn: fresh.turn, page: item.page, element: null, action: x.action, ok: true, detail: { by: x.as, changes: done.changes, events: done.events.map((e) => e.text) } })
         } catch (e) {
@@ -883,7 +884,8 @@ export function createApp(opts: AppOptions) {
       }
       fresh.turn += 1
       fresh.outbox = (fresh.outbox ?? []).filter((o) => o.seq !== item.seq)
-      for (const e of fresh.timeline ?? []) if (told.includes(e.seq)) hasThreads(doc) ? (e.seenOn ??= []).includes(item.page) || e.seenOn.push(item.page) : (e.seen = true)
+      const key = threadKey(doc, item.page)
+      for (const e of fresh.timeline ?? []) if (told.includes(e.seq)) hasThreads(doc) ? (e.seenOn ??= []).includes(key) || e.seenOn.push(key) : (e.seen = true)
       if (screenOf(doc, fresh) === item.page) fresh.read = { ...fresh.read, [item.page]: fresh.turn }
       db.appendTurn(saveId, { player: null, input: '', narration, events: [], calls: [], context: { ...context, page: item.page, proactive: { from: item.from, prompt: item.prompt, fixed: !!item.text.trim() } }, parts: [{ type: 'text', text: narration }] }, fresh)
       typing.delete(saveId)
@@ -946,7 +948,8 @@ export function createApp(opts: AppOptions) {
     const p1 = s.players[0]
     const charVars = Object.fromEntries(Object.entries(p1?.vars ?? {}).filter(([k]) => doc.vars.find((v) => v.id === k)?.visibility === 'player'))
     return {
-      page: shown ?? doc.pages[0].id,
+      /** 玩家看到的页面；null = 叙述界面（所在地点没有画面，也没打开什么） */
+      page: shown,
       pages: doc.pages.map((p) => ({
         id: p.id,
         name: p.name,
@@ -974,6 +977,14 @@ export function createApp(opts: AppOptions) {
         scene: sceneOf(doc, s),
         /** 和玩家在同一个地点的人：面对面能说话的 */
         present: world.npcs.filter((n) => s.npcs[n.id]?.location === s.players[0]?.location).map((n) => ({ id: n.id, name: label(n.id) })),
+        /** 玩家角色所在的地点 */
+        here: p1 ? { id: p1.location, name: doc.locations.find((l) => l.id === p1.location)?.name ?? p1.location } : null,
+        /** 每个 NPC 在玩家眼里叫什么、在哪、玩家看得到的变量（studio.state.npcs.mom.vars.hunger） */
+        npcs: Object.fromEntries(
+          world.npcs.map((n) => [n.id, { name: label(n.id), location: s.npcs[n.id]?.location ?? null, vars: Object.fromEntries(Object.entries(s.npcs[n.id]?.vars ?? {}).filter(([k]) => doc.vars.find((v) => v.id === k && v.scope === 'npc')?.visibility === 'player')) }]),
+        ),
+        /** 变量的显示名（叙述界面顶上的数值用） */
+        varNames: Object.fromEntries(doc.vars.filter((v) => v.visibility === 'player' && v.display !== 'hidden').map((v) => [v.id, v.name])),
       },
       actions: doc.actions.map((a) => ({ id: a.id, name: a.name })),
       /** 对方正在输入的对话页 */
@@ -1029,9 +1040,11 @@ export function createApp(opts: AppOptions) {
     const model = kp.model
     const rec = (t: (typeof history)[number]): TurnRecord => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(sv.doc, t) })
     // 多个对话页：主持人只回放这个对话里的回合（房东不知道你和阿柚聊了什么）；前情提要是整局的，这时不用
-    const thread = sv.doc.pages.length && hasThreads(sv.doc) ? screenOf(sv.doc, base) : null
-    if (thread && !talkPages(sv.doc).some((p) => p.id === thread)) throw new Conflict('这个页面上不能说话')
-    if (thread) history = history.filter((t) => turnPage(sv.doc, t) === thread)
+    // 叙述界面和属于地点的场景页共用「现场」一条线（见 threadKey）
+    const screen = sv.doc.pages.length ? screenOf(sv.doc, base) : null
+    const thread = sv.doc.pages.length && hasThreads(sv.doc) ? threadKey(sv.doc, screen) : null
+    if (thread && !canTalkOn(sv.doc, screen)) throw new Conflict('这个页面上不能说话')
+    if (thread) history = history.filter((t) => threadKey(sv.doc, turnPage(sv.doc, t)) === thread)
     // 前情提要：回退到它总结的回合之前，它就作废了
     let recap = thread ? null : db.recap(saveId)
     const lastIdx = history.at(-1)?.idx ?? -1
@@ -1076,7 +1089,9 @@ export function createApp(opts: AppOptions) {
     const pg = pgId ? sv.doc.pages.find((p) => p.id === pgId) : undefined
     if (pg?.kind === 'chat' && pg.minutes) advanceClock(r.state, { minutes: pg.minutes })
     if (pg && talkPages(sv.doc).includes(pg)) r.state.read = { ...r.state.read, [pg.id]: r.state.turn }
-    if (sv.doc.pages.length) r.state.page = (db.save(saveId).state as GameState).page ?? r.state.page
+    // 回合进行时玩家换了页面：以玩家的为准；没换就保留这一轮里打开、收起的（主持人执行了 show）
+    const now = (db.save(saveId).state as GameState).page
+    if (sv.doc.pages.length && now !== base.page) r.state.page = now
     const t = { player, input, narration: r.narration, events: r.events, calls: r.calls, context: { ...r.context, model: kp.ref, recap: recap ?? undefined }, parts: timelineParts(sv.doc, r.timeline, r.state) }
     // 主持人执行的动作也记进动作记录（创作者视角）：谁做的、在哪
     for (const x of r.calls) {
@@ -1203,26 +1218,27 @@ export function createApp(opts: AppOptions) {
   /** 场景动作：引擎执行，不经过模型。拒绝时返回 ok=false 和原因（状态不变），页面自己决定怎么提示 */
   api.post('/play/:sid/act', async (c) => {
     const saveId = c.req.param('sid')
-    const body = z.object({ action: z.string().min(1).max(64), element: z.string().max(64).optional(), page: z.string().max(64).optional() }).parse(await c.req.json())
+    const body = z.object({ action: z.string().min(1).max(64), element: z.string().max(64).optional(), page: z.string().max(64).optional(), args: z.record(z.string(), z.unknown()).optional() }).parse(await c.req.json())
     if (running.has(saveId)) throw new Conflict('主持人正在回复，稍后再操作')
     const sv = db.save(saveId)
     const state = sv.state as GameState
     const page = body.page ?? screenOf(sv.doc, state)
     try {
-      const r = performAction(sv.doc, state, body.action, page ?? undefined)
+      const r = performAction(sv.doc, state, body.action, page ?? undefined, { kind: 'player' }, body.args)
       db.setState(saveId, r.state)
-      db.logAction(saveId, { afterTurn: state.turn, page, element: body.element ?? null, action: body.action, ok: true, detail: { changes: r.changes, events: r.events.map((e) => e.text) } })
+      db.logAction(saveId, { afterTurn: state.turn, page, element: body.element ?? null, action: body.action, ok: true, detail: { ...(body.args ? { args: body.args } : {}), changes: r.changes, events: r.events.map((e) => e.text) } })
       void pump(saveId)
       return c.json({ ok: true, events: r.events.map((e) => e.text), ...playPayload(saveId) })
     } catch (e) {
       if (!(e instanceof Rejected)) throw e
-      db.logAction(saveId, { afterTurn: state.turn, page, element: body.element ?? null, action: body.action, ok: false, detail: { reason: e.message } })
+      db.logAction(saveId, { afterTurn: state.turn, page, element: body.element ?? null, action: body.action, ok: false, detail: { ...(body.args ? { args: body.args } : {}), reason: e.message } })
       return c.json({ ok: false, reason: e.message, ...playPayload(saveId) })
     }
   })
   api.post('/play/:sid/goto', async (c) => {
     const saveId = c.req.param('sid')
-    const body = z.object({ page: z.string().min(1).max(64) }).parse(await c.req.json())
+    // page：页面 id、地点 id（走过去），或 null（收起界面）
+    const body = z.object({ page: z.string().min(1).max(64).nullable() }).parse(await c.req.json())
     const sv = db.save(saveId)
     try {
       const s = gotoPage(sv.doc, sv.state as GameState, body.page)

@@ -26,6 +26,10 @@ import { z } from 'zod'
 import { validate } from './changes'
 import { type Action, type Asset, type Trigger, ENTITY_SCHEMA, type Entity, type Kind, KINDS, Meta, type Page, type Script, VarDef, WorldDoc } from './world'
 
+/** 参数声明写进文件时去掉默认值（空说明、optional: false） */
+const compactParams = (params: Script['params']) =>
+  Object.fromEntries(Object.entries(params).map(([k, p]) => [k, Object.fromEntries(Object.entries(p).filter(([f, v]) => v !== undefined && !(f === 'description' && v === '') && !(f === 'optional' && v === false)))]))
+
 /** 路径（相对模组根目录，用 /）→ 文本 */
 export type FileTree = Record<string, string>
 
@@ -272,8 +276,8 @@ export function parseModule(files: FileTree): ParseResult {
     } else if (kind === 'quests') rec = { id, name: title, public: sec.public ?? '', kp: sec.kp ?? '', steps: listItems(sec.steps ?? ''), startActive: fm.start_active ?? false }
     else if (kind === 'lore') rec = { id, title, keys: fm.keys ?? [], always: fm.always ?? false, visibility: fm.visibility ?? 'kp', when: fm.when ?? [], scan: fm.scan, content: body.trim() }
     else if (kind === 'pages') rec = { id, name: title, kind: fm.kind, npc: str(fm.npc) ?? null, members: fm.members ?? [], place: str(fm.place) ?? null, start: fm.start === true, description: str(fm.description)?.trim() ?? '', minutes: fm.minutes ?? 0, html: body.replace(/\s+$/, '') }
-    else if (kind === 'actions') rec = { id, name: title, once: fm.once === true, by: fm.by ?? ['player'], manual: fm.manual === true, when: fm.when ?? [], effects: fm.effects ?? [], description: body.trim() }
-    else if (kind === 'triggers') rec = { id, name: title, once: fm.once !== false, when: fm.when ?? [], at: fm.at === undefined || fm.at === null ? null : String(fm.at), effects: fm.effects ?? [], description: body.trim() }
+    else if (kind === 'actions') rec = { id, name: title, once: fm.once === true, by: fm.by ?? ['player'], manual: fm.manual === true, params: fm.params ?? {}, when: fm.when ?? [], effects: fm.effects ?? [], description: body.trim() }
+    else if (kind === 'triggers') rec = { id, name: title, once: fm.once !== false, every: fm.every ?? null, when: fm.when ?? [], at: fm.at === undefined || fm.at === null ? null : String(fm.at), effects: fm.effects ?? [], description: body.trim() }
     else if (kind === 'assets') rec = { id, name: title, file: str(fm.file), mime: fm.mime, hash: str(fm.hash), width: fm.width, height: fm.height, ...(fm.layer ? { layer: fm.layer } : {}), prompt: sec.prompt ?? '', alt: sec.alt ?? '' }
     else if (kind === 'vars')
       rec = {
@@ -295,7 +299,7 @@ export function parseModule(files: FileTree): ParseResult {
         description: body.trim(),
       }
     else if (kind === 'scripts')
-      rec = { id, name: title, kind: type === 'script' ? fm.kind : type, description: str(fm.description)?.trim() ?? '', params: fm.params ?? {}, label: fm.label, on: fm.on, code: body.replace(/\s+$/, '') }
+      rec = { id, name: title, kind: type === 'script' ? fm.kind : type, description: str(fm.description)?.trim() ?? '', params: fm.params ?? {}, ...(fm.host === false ? { host: false } : {}), label: fm.label, on: fm.on, code: body.replace(/\s+$/, '') }
     else {
       const RESERVED = new Set(['id', 'type', 'title', 'occupation', 'age', 'items'])
       rec = {
@@ -426,11 +430,11 @@ export function renderEntity(kind: Kind, e: Entity): string {
   }
   if (kind === 'actions') {
     const a = e as Action
-    return file({ id: a.id, type, title: a.name, ...(a.once ? { once: true } : {}), ...(a.by.length === 1 && a.by[0] === 'player' ? {} : { by: a.by }), ...(a.manual ? { manual: true } : {}), ...(a.when.length ? { when: a.when } : {}), ...(a.effects.length ? { effects: a.effects } : {}) }, a.description)
+    return file({ id: a.id, type, title: a.name, ...(a.once ? { once: true } : {}), ...(a.by.length === 1 && a.by[0] === 'player' ? {} : { by: a.by }), ...(a.manual ? { manual: true } : {}), ...(Object.keys(a.params).length ? { params: compactParams(a.params) } : {}), ...(a.when.length ? { when: a.when } : {}), ...(a.effects.length ? { effects: a.effects } : {}) }, a.description)
   }
   if (kind === 'triggers') {
     const t = e as Trigger
-    return file({ id: t.id, type, title: t.name, ...(t.once ? {} : { once: false }), ...(t.at ? { at: t.at } : {}), ...(t.when.length ? { when: t.when } : {}), ...(t.effects.length ? { effects: t.effects } : {}) }, t.description)
+    return file({ id: t.id, type, title: t.name, ...(t.once ? {} : { once: false }), ...(t.at ? { at: t.at } : {}), ...(t.every ? { every: t.every } : {}), ...(t.when.length ? { when: t.when } : {}), ...(t.effects.length ? { effects: t.effects } : {}) }, t.description)
   }
   if (kind === 'assets') {
     const a = e as Asset
@@ -474,8 +478,9 @@ export function renderEntity(kind: Kind, e: Entity): string {
         title: x.name,
         ...(x.on ? { on: x.on } : {}),
         ...(x.label ? { label: x.label } : {}),
+        ...(x.kind === 'tool' && x.host === false ? { host: false } : {}),
         ...(x.description ? { description: x.description } : {}),
-        ...(Object.keys(x.params).length ? { params: Object.fromEntries(Object.entries(x.params).map(([k, p]) => [k, Object.fromEntries(Object.entries(p).filter(([f, v]) => v !== undefined && !(f === 'description' && v === '') && !(f === 'optional' && v === false)))])) } : {}),
+        ...(Object.keys(x.params).length ? { params: compactParams(x.params) } : {}),
       },
       x.code,
     )

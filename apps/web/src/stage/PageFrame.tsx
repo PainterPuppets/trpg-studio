@@ -5,8 +5,9 @@ import { useEffect, useMemo, useRef } from 'react'
 import { buildSrcdoc, type ChatMsg, type FrameInit, type StageState } from './srcdoc'
 
 export interface FrameHandlers {
-  act?(action: string, el?: string): Promise<{ ok: boolean; reason?: string }>
-  goto?(page: string): void
+  act?(action: string, el?: string, args?: Record<string, unknown>): Promise<{ ok: boolean; reason?: string }>
+  /** 页面 id、地点 id，或 null（收起界面） */
+  goto?(page: string | null): void
   send?(text: string): void
   /** part：这个元素来自哪个页面片段（没有 = 页面自己的） */
   select?(sel: { el: string | null; part: string | null; tag: string | null; text: string }): void
@@ -55,14 +56,14 @@ export function PageFrame(props: {
     ready.current = false
     const f = async (e: MessageEvent) => {
       if (e.source !== ref.current?.contentWindow || !e.data?.__studio) return
-      const m = e.data as { type: string; id?: number; action?: string; el?: string | null; part?: string | null; page?: string; text?: string; tag?: string | null; message?: string }
+      const m = e.data as { type: string; id?: number; action?: string; el?: string | null; args?: Record<string, unknown>; part?: string | null; page?: string | null; text?: string; tag?: string | null; message?: string }
       if (m.type === 'ready') {
         ready.current = true
         pushAll()
       } else if (m.type === 'act' && m.action) {
-        const r = on.current.act ? await on.current.act(m.action, m.el ?? undefined).catch((err: unknown) => ({ ok: false, reason: err instanceof Error ? err.message : String(err) })) : { ok: false, reason: '这里不能执行动作' }
+        const r = on.current.act ? await on.current.act(m.action, m.el ?? undefined, m.args).catch((err: unknown) => ({ ok: false, reason: err instanceof Error ? err.message : String(err) })) : { ok: false, reason: '这里不能执行动作' }
         send({ type: 'result', id: m.id, ...r })
-      } else if (m.type === 'goto' && m.page) on.current.goto?.(m.page)
+      } else if (m.type === 'goto' && (m.page === null || typeof m.page === 'string')) on.current.goto?.(m.page)
       else if (m.type === 'send' && m.text) on.current.send?.(m.text)
       else if (m.type === 'select') on.current.select?.({ el: m.el ?? null, part: m.part ?? null, tag: m.tag ?? null, text: m.text ?? '' })
       else if (m.type === 'error' && m.message) on.current.error?.(m.message)

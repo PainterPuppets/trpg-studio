@@ -12,6 +12,7 @@
 //   get(owner, key)        读变量；owner 是调查员 id、NPC id 或 'game'
 //   set(owner, key, value) 写变量，返回截断后的值
 //   emit(event)            记一条事件（检定卡等），event.type 必填
+//   effect(e)              执行一个效果（和动作、触发器的效果一样：{ do: 'event', text }、{ do: 'show', page }、{ do: 'move', npc, to }……）
 //   reject(message)        拒绝这次调用：什么都不改，原因交给 KP
 //   console.log(...)       调试输出（试运行时能看到）
 // Math.random 也换成了引擎的随机数。
@@ -37,6 +38,7 @@ function npc(id) { return __c('npc', id) }
 function get(owner, key) { return __c('get', owner, key) }
 function set(owner, key, value) { return __c('set', owner, key, value) }
 function emit(event) { __c('emit', event) }
+function effect(e) { return __c('effect', e) }
 function reject(message) { __c('reject', String(message)); throw new Error(String(message)) }
 Math.random = () => __c('random');
 const console = { log: (...a) => __c('log', a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')) };

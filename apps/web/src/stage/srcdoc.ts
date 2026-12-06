@@ -18,6 +18,12 @@ export interface StageState {
   scene?: string | null
   /** 此刻和玩家在同一个地点的人（面对面能说话的） */
   present?: { id: string; name: string }[]
+  /** 玩家角色所在的地点 */
+  here?: { id: string; name: string } | null
+  /** 每个 NPC：玩家眼里的叫法、在哪、玩家看得到的变量（规则里 scope 为 npc、visibility 为 player 的） */
+  npcs?: Record<string, { name: string; location: string | null; vars: Record<string, unknown> }>
+  /** 变量 id → 显示名 */
+  varNames?: Record<string, string>
 }
 export interface ChatMsg {
   id: string
@@ -96,6 +102,60 @@ export const DEFAULT_CHAT_HTML = `<style>
   document.getElementById('f').addEventListener('submit', (e) => { e.preventDefault(); const v = t.value.trim(); if (!v || studio.chat.busy) return; t.value = ''; studio.chat.send(v) })
 </script>`
 
+/** 叙述界面的页面 id：所在地点没有画面、也没打开什么时显示它 */
+export const NARRATIVE_PAGE = '@narrative'
+
+/** 平台内置的叙述界面：主持人的叙述 + 输入框，顶上是地点、时间和玩家看得到的数值 */
+export const DEFAULT_NARRATIVE_HTML = `<style>
+  :root { --bg:#16181b; --ink:#e9e4da; --sub:#9a948a; --line:#2b2e33; --me:#c9a45c; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink); font:15px/1.75 "Songti SC", "Noto Serif SC", serif; }
+  .app { display:flex; flex-direction:column; height:100%; }
+  header { padding:14px 18px 10px; border-bottom:1px solid var(--line); font:13px/1.5 -apple-system, "PingFang SC", sans-serif; color:var(--sub); }
+  header b { color:var(--ink); font-size:16px; margin-right:8px; }
+  .vars { margin-top:4px; display:flex; flex-wrap:wrap; gap:4px 12px; }
+  .log { flex:1; overflow:auto; padding:16px 18px; }
+  .log p { margin:0 0 14px; white-space:pre-wrap; }
+  .log .user { color:var(--me); font-family:-apple-system, "PingFang SC", sans-serif; font-size:14px; border-left:2px solid var(--me); padding-left:10px; }
+  .log .who { color:var(--me); font-weight:600; margin-right:4px; }
+  .log .notice { color:var(--sub); font-size:13px; text-align:center; }
+  .typing { color:var(--sub); font-size:13px; padding:0 18px 8px; }
+  form { display:flex; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); }
+  input { flex:1; border:1px solid var(--line); border-radius:10px; padding:10px 12px; font:15px -apple-system, "PingFang SC", sans-serif; background:#1e2125; color:var(--ink); }
+  button { border:0; border-radius:10px; padding:0 16px; background:var(--me); color:#1a1a1a; font:600 15px -apple-system, "PingFang SC", sans-serif; }
+  button:disabled { opacity:.45; }
+</style>
+<div class="app">
+  <header><b id="place"></b><span id="time"></span><div class="vars" id="vars"></div></header>
+  <div class="log" id="log"></div>
+  <div class="typing" id="typing" hidden>……</div>
+  <form id="f"><input id="t" placeholder="你要做什么？" autocomplete="off"><button id="send" data-el="send">行动</button></form>
+</div>
+<script>
+  const log = document.getElementById('log'), t = document.getElementById('t'), send = document.getElementById('send')
+  function head() {
+    const s = studio.state
+    document.getElementById('place').textContent = s.here ? s.here.name : ''
+    document.getElementById('time').textContent = s.day ? '第' + s.day + '天 ' + (s.time || '') : ''
+    const v = document.getElementById('vars'); v.innerHTML = ''
+    for (const [k, x] of Object.entries(s.vars || {})) { if (typeof x === 'object' || !(s.varNames && k in s.varNames)) continue; const d = document.createElement('span'); d.textContent = (s.varNames && s.varNames[k] || k) + ' ' + (x === true ? '✓' : x === false ? '—' : x); v.appendChild(d) }
+  }
+  function draw() {
+    log.innerHTML = ''
+    for (const m of studio.chat.messages) {
+      const d = document.createElement('p'); d.className = m.role
+      if (m.role === 'npc' && m.from) { const w = document.createElement('span'); w.className = 'who'; w.textContent = m.from.name + '：'; d.appendChild(w) }
+      d.appendChild(document.createTextNode(m.text)); log.appendChild(d)
+    }
+    document.getElementById('typing').hidden = !(studio.chat.busy && !studio.chat.messages.some((m) => m.streaming))
+    send.disabled = studio.chat.busy
+    log.scrollTop = log.scrollHeight
+  }
+  studio.on('state', head); head()
+  studio.chat.on('change', draw); draw()
+  document.getElementById('f').addEventListener('submit', (e) => { e.preventDefault(); const v = t.value.trim(); if (!v || studio.chat.busy) return; t.value = ''; studio.chat.send(v) })
+</script>`
+
 /** 注入页面的 studio 对象（字符串形式，在 iframe 里运行） */
 const SDK = String.raw`(() => {
   const INIT = window.__STUDIO_INIT__
@@ -106,13 +166,18 @@ const SDK = String.raw`(() => {
   const studio = {
     page: INIT.page, kind: INIT.kind, mode: INIT.mode, state: INIT.state, assets: INIT.assets,
     on(ev, fn) { (L[ev] = L[ev] || []).push(fn); return () => { L[ev] = L[ev].filter((f) => f !== fn) } },
-    act(action, el) {
+    // studio.act('feed', { who: 'mom' })：带参数的动作；第二个参数是字符串时是元素 id（旧写法）
+    act(action, a2, a3) {
+      const args = a2 && typeof a2 === 'object' ? a2 : undefined
+      const el = typeof a2 === 'string' ? a2 : typeof a3 === 'string' ? a3 : undefined
       return new Promise((res) => {
         if (INIT.mode === 'edit') return res({ ok: false, reason: '编辑预览里不执行动作' })
-        const id = ++seq; waits.set(id, res); post({ type: 'act', id, action: String(action), el: el ? String(el) : undefined })
+        const id = ++seq; waits.set(id, res); post({ type: 'act', id, action: String(action), el, args })
       })
     },
-    goto(page) { if (INIT.mode !== 'edit') post({ type: 'goto', page: String(page) }) },
+    // 页面 id（打开）、地点 id（走过去）；null 或不写 = 收起，回到所在地点的画面
+    goto(page) { if (INIT.mode !== 'edit') post({ type: 'goto', page: page == null ? null : String(page) }) },
+    close() { studio.goto(null) },
     asset(id) { return INIT.assets[id] || '' },
     chat: {
       npc: INIT.npc, title: INIT.title || '', group: !!(INIT.members && INIT.members.length), members: INIT.members || [],
@@ -141,12 +206,33 @@ const SDK = String.raw`(() => {
   // 标了 data-action / data-goto 的元素：平台统一接管点击。编辑预览里点 data-el 是选中
   const truthy = (v) => v !== undefined && v !== false && v !== 0 && v !== '' && v !== null
   function refresh() {
-    for (const el of document.querySelectorAll('[data-action]')) el.classList.toggle('studio-done', studio.state.done.includes(el.dataset.action))
+    for (const el of document.querySelectorAll('[data-action]')) el.classList.toggle('studio-done', studio.state.done.includes(el.dataset.action) && !argsOf(el))
     for (const el of document.querySelectorAll('[data-show-if]')) el.hidden = !truthy(cond(el.dataset.showIf))
     for (const el of document.querySelectorAll('[data-hide-if]')) el.hidden = truthy(cond(el.dataset.hideIf))
   }
-  // data-show-if="snack_delivered" / "!snack_delivered" / 动作 id：按状态显示
-  function cond(expr) { const neg = expr.startsWith('!'); const k = neg ? expr.slice(1) : expr; const v = studio.state.done.includes(k) || studio.state.vars[k]; return neg ? !truthy(v) : v }
+  // data-show-if="snack_delivered" / "!snack_delivered" / 动作 id / "food<3" / "npc.mom.hunger>=60"：按状态显示
+  function val(k) {
+    const s = studio.state
+    const p = k.split('.')
+    if (p[0] === 'npc' && p.length === 3) { const n = (s.npcs || {})[p[1]]; return n ? n.vars[p[2]] : undefined }
+    const key = p.length === 2 && (p[0] === 'player' || p[0] === 'game') ? p[1] : k
+    return s.done.includes(key) || s.vars[key]
+  }
+  function cond(expr) {
+    const m = expr.trim().match(/^(!?)([\w.{}-]+)\s*(<=|>=|!=|=|<|>)?\s*(.*)$/)
+    if (!m) return false
+    const v = val(m[2])
+    if (!m[3]) return m[1] ? !truthy(v) : v
+    const r = m[4] === 'true' ? true : m[4] === 'false' ? false : m[4] !== '' && !isNaN(Number(m[4])) ? Number(m[4]) : m[4]
+    const ok = m[3] === '=' ? v === r : m[3] === '!=' ? v !== r : typeof v === 'number' && typeof r === 'number' && (m[3] === '<' ? v < r : m[3] === '<=' ? v <= r : m[3] === '>' ? v > r : v >= r)
+    return m[1] ? !ok : ok
+  }
+  // data-arg-who="mom" → { who: 'mom' }
+  function argsOf(el) {
+    const out = {}
+    for (const [k, v] of Object.entries(el.dataset)) if (k.startsWith('arg') && k.length > 3) out[k[3].toLowerCase() + k.slice(4)] = v
+    return Object.keys(out).length ? out : undefined
+  }
   let marked = null
   function mark(id) {
     if (marked) marked.classList.remove('studio-selected')
@@ -168,11 +254,12 @@ const SDK = String.raw`(() => {
       e.preventDefault()
       if (a.dataset.busy) return
       a.dataset.busy = '1'
-      const r = await studio.act(a.dataset.action, a.dataset.el)
+      const args = argsOf(a)
+      const r = await (args ? studio.act(a.dataset.action, args, a.dataset.el) : studio.act(a.dataset.action, a.dataset.el))
       delete a.dataset.busy
       a.dispatchEvent(new CustomEvent('studio:result', { detail: r, bubbles: true }))
       if (!r.ok) toast(r.reason)
-    } else if (g) { e.preventDefault(); studio.goto(g.dataset.goto) }
+    } else if (g) { e.preventDefault(); studio.goto(g.dataset.goto || null) }
   }, true)
   function toast(text) {
     const d = document.createElement('div'); d.className = 'studio-toast'; d.textContent = text; document.body.appendChild(d)
