@@ -101,7 +101,9 @@ export async function composeLayer(base: Uint8Array, layer: Uint8Array, pos: { l
   const merged = await sharp(base).removeAlpha().composite([{ input: scaled, left, top }]).png().toBuffer()
   const box: Box = { left: r1((left / W) * 100), top: r1((top / H) * 100), width: r1((cw / W) * 100), height: r1((ch / H) * 100) }
   const outline = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><rect x="${left + 1}" y="${top + 1}" width="${cw - 2}" height="${ch - 2}" fill="none" stroke="#ff2a5a" stroke-width="3" stroke-dasharray="10 6"/></svg>`)
-  const full = new Uint8Array(await sharp(merged).composite([{ input: outline }]).resize({ width: Math.min(W, 768) }).png().toBuffer())
+  // sharp 先缩放再叠加（不管调用顺序），所以描框和缩小分两步：原图比 768 宽时一步做会报「叠加的图比底图大」
+  const outlined = await sharp(merged).composite([{ input: outline }]).png().toBuffer()
+  const full = new Uint8Array(await sharp(outlined).resize({ width: Math.min(W, 768) }).png().toBuffer())
   // 放大图：图层范围四周各多留 15%，看得到和周围接不接得上
   const padX = box.width * 0.15
   const padY = box.height * 0.15

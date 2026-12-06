@@ -15,6 +15,7 @@ import { z } from 'zod'
 
 import { type AttachmentInfo, Conflict, type Db, driftLabel, ImportError, NotFound, type SaveMode, threadTitle } from './db'
 import { attachmentSource, inlineAttachments } from './attach'
+import { cutout, CUTOUT_PROMPT } from './cutout'
 import { extractLayer, type PctBox, planCrop, stitchLayer } from './layer'
 import { composeLayer, viewImage } from './imgview'
 import { joinShots, previewPage, type PreviewDeps, renderPage, shotReport } from './preview'
@@ -113,10 +114,16 @@ export function createApp(opts: AppOptions) {
     const m = imageModel()
     if (!m) return undefined
     return {
-      generate: async (prompt, aspect, signal) => {
-        const img = await m.generate(prompt, { aspect, signal }).catch((e: unknown) => {
+      generate: async (prompt, aspect, signal, o) => {
+        const img = await m.generate(o?.cutout ? `${prompt}\n${CUTOUT_PROMPT}` : prompt, { aspect, signal }).catch((e: unknown) => {
           throw new Error(`生图失败（${m.name}）：${e instanceof Error ? e.message.slice(0, 300) : String(e)}`)
         })
+        if (o?.cutout) {
+          // 抠成透明底：背景几乎没抠掉说明模型没画纯色背景，照实告诉 Agent
+          const c = await cutout(img.data)
+          if (c.removed < 5) throw new Error(`抠图失败：背景不是纯色（只抠掉了 ${c.removed}%），换个说法重新生成`)
+          return { hash: db.putBlob(c.png, 'image/png'), mime: 'image/png', width: c.width, height: c.height }
+        }
         return { hash: db.putBlob(img.data, img.mime), mime: img.mime, ...(imageSize(img.data) ?? {}) }
       },
       read: (hash) => {

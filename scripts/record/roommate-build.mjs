@@ -347,6 +347,7 @@ async function play4() {
   await g.say('收到！我这就去门口拿')
   await g.click(/收起/)
   await g.click(/放下夜宵/)
+  await p.shot('客厅-一个人')
   await p.cap('回卧室')
   await g.click(/卧室|回房/)
   await p.shot('卧室')

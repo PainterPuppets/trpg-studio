@@ -27,7 +27,8 @@ export interface RejectedProposal {
 
 /** 生图：服务端用设置里的图像模型生成，存成 blob，返回 hash；看图：按 hash 取回给模型看 */
 export interface ImageTools {
-  generate(prompt: string, aspect: Aspect, signal?: AbortSignal): Promise<{ hash: string; mime: string; width?: number; height?: number }>
+  /** cutout：在纯绿底上画再抠成透明底（立绘、单独的物件） */
+  generate(prompt: string, aspect: Aspect, signal?: AbortSignal, o?: { cutout?: boolean }): Promise<{ hash: string; mime: string; width?: number; height?: number }>
   read(hash: string): Media | null
   /** 看图的辅助：叠百分比网格（刻度是原图上的百分比）、裁出一块放大。note 说明看到的是哪一块 */
   view?(hash: string, opts: { grid?: boolean; crop?: Box }): Promise<(Media & { note: string }) | null>
@@ -135,7 +136,7 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
   · 页面片段（kind: "part"）：多个页面共用的部分（手机外框、聊天逻辑、每个场景都有的按钮）写成片段，别的页面用 <studio-part name="片段id">本页内容</studio-part> 引用；片段里 <studio-slot></studio-slot> 的位置放「本页内容」，片段里也能再引用片段。拼页面时展开，改片段所有引用它的页面一起变。片段不能单独打开、不能当开局页、不能 data-goto 过去。同样的 HTML 出现在两个以上页面时，抽成片段。
   · 按状态显示 / 隐藏：data-show-if="条件" / data-hide-if="条件"，条件是动作 id（做过了）或玩家看得到的变量名（为真），前面加 ! 取反；也可以比较：food<2、npc.mom.hunger>=60。平台在状态变化时自动切换，不用写脚本。只给主持人看的变量（visibility: gm）页面读不到。
   · 场景里的东西随状态出现、变化（放下的信、打开的门、亮起的灯）：用 make_layer 从场景图生成图层（透明背景，带它在原图上的位置），放在原图的同一个容器里，配 data-show-if。不要用 CSS 色块或 emoji 冒充画面里的东西。
-  · 角色立绘不要画进场景图，也不要用 make_layer 在场景图上加人：用 generate_image 单独生成一张立绘（竖构图、半身或全身、纯色背景、不带场景），在页面上单独显示（比如对话框旁边，像视觉小说）。表情差分（平常 / 笑 / 害羞……）用 make_layer 在这张立绘上框住脸部生成，每个表情一个图层，叠在立绘上按变量显示，这样几个表情是同一个人、同一身衣服。
+  · 角色立绘不要画进场景图，也不要用 make_layer 在场景图上加人：用 generate_image 单独生成一张立绘（竖构图、半身或全身、cutout: true 得到透明底、不带场景），在页面上单独显示（比如对话框旁边，像视觉小说）。表情差分（平常 / 笑 / 害羞……）用 make_layer 在这张立绘上框住脸部生成，每个表情一个图层，叠在立绘上按变量显示，这样几个表情是同一个人、同一身衣服。
   · 可点的元素用属性标注，平台自动接好点击：data-action="动作id"（执行动作，带参数的动作加 data-arg-参数名="值"，例如 data-arg-who="mom"）、data-goto="页面id 或 地点id"（换页面、走过去）；每个可点或可能被单独修改的元素都要有唯一的 data-el="元素id"，作者在编辑器里点它就能把它交给你改。
   · 图片写 src="asset:素材id"，CSS 里写 url(asset:素材id)，平台会换成真实地址。场景页的背景图上放按钮：用一个 position:relative 的容器包住图片，按钮 position:absolute，left/top/width/height 用百分比，这样换屏幕尺寸也对得上。
     场景页的骨架：<div class="bg"><img class="base" src="asset:背景"> 图层… 按钮…</div>。铺满容器的样式只写给底图（.bg > img.base { width: 100%; height: 100% }），图层写 .layer { position: absolute; height: auto }，不要写 .bg > img 这种会套到所有图片上的规则。
@@ -512,16 +513,17 @@ export function assistantTools(
     ...(opts.images
       ? {
           generate_image: tool({
-            description: `用图像模型生成一张图，作为一份「新增素材」提案（和 propose_changes 一样等作者审阅）。prompt 写清画面、风格、构图和要放按钮的物件的位置；aspect：场景页背景在手机上用 9:16。生成要几十秒，一次只生成需要的。`,
+            description: `用图像模型生成一张图，作为一份「新增素材」提案（和 propose_changes 一样等作者审阅）。prompt 写清画面、风格、构图和要放按钮的物件的位置；aspect：场景页背景在手机上用 9:16。角色立绘、单独摆在页面上的物件用 cutout: true，得到透明底的 PNG（不用自己写背景色，也不要在页面上用遮罩、光晕去盖背景）。生成要几十秒，一次只生成需要的。`,
             input: z.object({
               id: z.string().describe('素材 id，小写英文和连字符，例如 living-room-bg'),
               name: z.string().describe('素材名字，例如「书房背景」'),
               prompt: z.string().min(10),
               aspect: z.enum(ASPECTS).default('9:16'),
               alt: z.string().describe('画面里有什么、关键物件大概在哪（百分比位置），生成后看图再改准确也行'),
+              cutout: z.boolean().default(false).describe('透明底：立绘、单独的物件用 true；场景背景不用'),
             }),
-            run: async ({ id, name, prompt, aspect, alt }) => {
-              const img = await opts.images!.generate(prompt, aspect, opts.signal)
+            run: async ({ id, name, prompt, aspect, alt, cutout }) => {
+              const img = await opts.images!.generate(prompt, aspect, opts.signal, { cutout })
               const ext = img.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'
               const text = propose(`生成素材「${name}」`, [{ op: 'upsert', kind: 'assets', entity: { id, name, file: `${id}.${ext}`, mime: img.mime, hash: img.hash, width: img.width, height: img.height, prompt, alt } }])
               if (!caps.images) return text

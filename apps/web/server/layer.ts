@@ -436,6 +436,8 @@ export async function stitchLayer(base: Uint8Array, edited: Uint8Array, plan: Cr
     if (process.env.LAYER_DEBUG) console.error(e)
     obj = new Float32Array(w * h)
   }
+  // 原图是透明底（抠好的立绘）时，原图透明的地方图层也透明：改表情时模型顺手画到背景上的东西不留下
+  const baseAlpha = await sharp(base).ensureAlpha().extract(win).extractChannel(3).raw().toBuffer()
   const mask = new Float32Array(w * h)
   let lx0 = w
   let ly0 = h
@@ -444,7 +446,7 @@ export async function stitchLayer(base: Uint8Array, edited: Uint8Array, plan: Cr
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const i = y * w + x
-      const v = Math.min(boxMask[i], obj[i])
+      const v = Math.min(boxMask[i], obj[i]) * (baseAlpha[i] / 255)
       mask[i] = v
       if (v > 1 / 255) {
         if (x < lx0) lx0 = x
