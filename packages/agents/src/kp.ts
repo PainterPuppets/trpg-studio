@@ -278,6 +278,45 @@ function kpTools(
         }
       },
     })
+  // 往别的对话发消息：玩家在私信里请人去群里说一声、NPC 自己该去另一边说时用。引擎只排队，那边的消息随后由主持人以他的身份写
+  const chats = doc.pages.filter((p) => p.kind === 'chat')
+  if (chats.length && opts.thread !== undefined)
+    tools.send_message = tool({
+      description: `让一个 NPC 往另一个对话里发消息（${chats.map((p) => `${p.id}「${p.name}」`).join('、')}）：玩家请他去别处说一声，或者他自己该去那边说的时候用。只能发到他在的对话；就是当前这条对话的话直接回复，不用它。这一轮回复里只写当前对话里的话，那边的消息随后由他自己发出。`,
+      input: z.object({
+        as: z.string().describe('谁发：NPC id'),
+        to: z.string().describe('发到哪个对话：对话页 id'),
+        what: z.string().min(1).describe('要说的事（一两句概括，那边的消息照这个写）'),
+        reason: z.string().describe('为什么（一句话，玩家看不到）'),
+      }),
+      run: ({ as, to, what }) => {
+        try {
+          const s = get()
+          if (opts.npcOnly !== undefined && as !== opts.npcOnly) throw new Rejected('这一轮只能以对话对象本人的身份做事')
+          const page = chats.find((p) => p.id === to)
+          if (!page) throw new Rejected(`没有对话「${to}」，可以发到：${chats.map((p) => p.id).join('、')}`)
+          if (threadKey(doc, to) === threadKey(doc, opts.thread)) throw new Rejected('就是当前这条对话，直接在回复里写')
+          const members = participants(doc, s, to)
+          const npc = members.find((n) => n.id === as)
+          if (!npc) throw new Rejected(`「${as}」不在「${page.name}」里（成员：${members.map((n) => n.name).join('、') || '没有'}）`)
+          const next = { ...s, seq: s.seq + 1 }
+          next.outbox = [...(s.outbox ?? []), { seq: next.seq, page: to, from: `send_message:${as}`, text: '', prompt: `${npc.name}主动在这条对话里发消息（只有${npc.name}说话），要说的是：${what}` }]
+          set(next)
+          const evs: GameEvent[] = [{ type: 'chip', text: `${npc.name}去「${page.name}」发消息`, tone: 'teal' }]
+          events.push(...evs)
+          emit(evs, next)
+          return `已排队：${npc.name}会随后在「${page.name}」里发：${what}。这一轮回复里不要写那边的话。`
+        } catch (e) {
+          if (e instanceof Rejected) {
+            const ev: GameEvent = { type: 'rejected', command: 'send_message', message: e.message }
+            events.push(ev)
+            emit([ev], get())
+            throw new Error(`拒绝：${e.message}`)
+          }
+          throw e
+        }
+      },
+    })
   tools.inspect = tool({
     description: '查看某个地点、NPC、物品、任务或世界书的完整设定（只读）。',
     input: z.object({ id: z.string() }),
