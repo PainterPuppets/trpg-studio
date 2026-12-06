@@ -264,3 +264,186 @@ export async function extractLayer(base: Uint8Array, edited: Uint8Array): Promis
     dropped: parts.length - kept.size,
   }
 }
+
+// ---------- 裁一块改、再缝回去（照 ComfyUI 的 Inpaint Crop & Stitch） ----------
+//
+// 上面的 extractLayer 是「整张图交给模型改，事后逐像素比较猜它改了哪里」，模型把别处轻微重画就会出残影，
+// 和背景颜色接近的东西还会变半透明。成熟工具的做法是反过来：先定好改哪里（mask），只把那一块（连同一圈上下文）
+// 交给模型，改完按 mask 贴回原图，mask 以外一个像素都不变，边缘羽化免得有接缝。
+// nano banana 没有 mask 参数，所以 mask 是一个矩形（box），由调用方给出；裁出来的图里用红框标出 box 交给模型参考。
+
+/** Gemini 图像模型支持的宽高比（改图时按裁剪窗口挑最接近的） */
+export const CROP_ASPECTS = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9'] as const
+export type CropAspect = (typeof CROP_ASPECTS)[number]
+
+export interface PctBox {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+export interface CropPlan {
+  /** 裁剪窗口（原图像素） */
+  win: { left: number; top: number; width: number; height: number }
+  /** box（原图像素） */
+  box: { left: number; top: number; width: number; height: number }
+  aspect: CropAspect
+  /** 交给模型的图：裁出来的原样，和同一块画上红框（box 的位置）的参考图 */
+  crop: Uint8Array
+  marked: Uint8Array
+  /** 原图尺寸 */
+  W: number
+  H: number
+}
+
+const ratioOf = (a: string) => {
+  const [x, y] = a.split(':').map(Number)
+  return x / y
+}
+
+/**
+ * 裁剪窗口：box 四周各外扩 box 尺寸的 25%（至少原图短边的 8%），再把短的一边加长到最接近的支持比例，
+ * 推回图内。交给模型的图放大到长边 1024，模型画细节更从容
+ */
+export async function planCrop(base: Uint8Array, pct: PctBox): Promise<CropPlan> {
+  const meta = await sharp(base).metadata()
+  const W = meta.width ?? 1
+  const H = meta.height ?? 1
+  const bx = Math.max(0, Math.round((pct.left / 100) * W))
+  const by = Math.max(0, Math.round((pct.top / 100) * H))
+  const bw = Math.max(8, Math.min(W - bx, Math.round((pct.width / 100) * W)))
+  const bh = Math.max(8, Math.min(H - by, Math.round((pct.height / 100) * H)))
+  const ctx = Math.round(Math.min(W, H) * 0.08)
+  let ww = Math.min(W, bw + Math.max(ctx * 2, Math.round(bw * 0.5)))
+  let wh = Math.min(H, bh + Math.max(ctx * 2, Math.round(bh * 0.5)))
+  // 挑最接近的比例，只加长不裁短（加长受原图大小限制）
+  const aspect = CROP_ASPECTS.reduce((best, a) => (Math.abs(Math.log(ratioOf(a) / (ww / wh))) < Math.abs(Math.log(ratioOf(best) / (ww / wh))) ? a : best), CROP_ASPECTS[0])
+  const r = ratioOf(aspect)
+  if (ww / wh < r) ww = Math.min(W, Math.round(wh * r))
+  else wh = Math.min(H, Math.round(ww / r))
+  // 原图放不下目标比例时，另一边收一点（稍微偏离比例，缝回时按窗口大小缩放，轻微拉伸看不出来）
+  if (Math.abs(ww / wh - r) / r > 0.02) {
+    if (ww / wh > r) ww = Math.max(bw, Math.round(wh * r))
+    else wh = Math.max(bh, Math.round(ww / r))
+  }
+  const cx = bx + bw / 2
+  const cy = by + bh / 2
+  const wl = Math.round(Math.min(Math.max(0, cx - ww / 2), W - ww))
+  const wt = Math.round(Math.min(Math.max(0, cy - wh / 2), H - wh))
+  const win = { left: wl, top: wt, width: ww, height: wh }
+  const k = 1024 / Math.max(ww, wh)
+  const ow = Math.round(ww * k)
+  const oh = Math.round(wh * k)
+  const crop = await sharp(base).removeAlpha().extract(win).resize(ow, oh, { kernel: k > 1 ? 'lanczos3' : 'mitchell' }).png().toBuffer()
+  const rx = (bx - wl) * k
+  const ry = (by - wt) * k
+  const stroke = Math.max(3, Math.round(Math.min(ow, oh) / 160))
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${ow}" height="${oh}"><rect x="${rx}" y="${ry}" width="${bw * k}" height="${bh * k}" fill="none" stroke="#ff1f3d" stroke-width="${stroke}"/></svg>`
+  const marked = await sharp(crop).composite([{ input: Buffer.from(svg) }]).png().toBuffer()
+  return { win, box: { left: bx, top: by, width: bw, height: bh }, aspect, crop: new Uint8Array(crop), marked: new Uint8Array(marked), W, H }
+}
+
+export interface StitchedLayer extends Layer {
+  /** box 外圈（应该没变的地方）和原图的平均差，调色以后（0–255）：大说明模型把构图也改了 */
+  drift: number
+  /** box 里的平均差：太小说明模型没改 */
+  change: number
+}
+
+/**
+ * 缝回去：模型的结果缩回裁剪窗口大小，按 box 外圈（应该没变的地方）把颜色对齐原图（模型常常整体偏一点色），
+ * 图层 = box 这一块，边缘往外羽化（ComfyUI 的 blend_pixels：mask 先扩再模糊），box 以外透明
+ */
+export async function stitchLayer(base: Uint8Array, edited: Uint8Array, plan: CropPlan): Promise<StitchedLayer> {
+  const { win, box, W, H } = plan
+  const a = await sharp(base).removeAlpha().extract(win).raw().toBuffer()
+  const b = Buffer.from(await sharp(edited).removeAlpha().resize(win.width, win.height, { fit: 'fill', kernel: 'lanczos3' }).raw().toBuffer())
+  const w = win.width
+  const h = win.height
+  // box 在窗口里的位置；羽化宽度 = box 短边的 12%，6–32px
+  const blend = Math.round(Math.min(32, Math.max(6, Math.min(box.width, box.height) * 0.12)))
+  const ix0 = box.left - win.left
+  const iy0 = box.top - win.top
+  const ix1 = ix0 + box.width - 1
+  const iy1 = iy0 + box.height - 1
+  const near = (x: number, y: number) => x >= ix0 - blend * 2 && x <= ix1 + blend * 2 && y >= iy0 - blend * 2 && y <= iy1 + blend * 2
+  // 外圈：窗口里离 box 有一段距离的地方，按它对齐颜色（每个通道的均值和标准差）
+  const ring: number[] = []
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!near(x, y)) ring.push(y * w + x)
+  const gain = [1, 1, 1]
+  const shift = [0, 0, 0]
+  if (ring.length > 500) {
+    for (let c = 0; c < 3; c++) {
+      let ma = 0
+      let mb = 0
+      for (const i of ring) {
+        ma += a[i * 3 + c]
+        mb += b[i * 3 + c]
+      }
+      ma /= ring.length
+      mb /= ring.length
+      let va = 0
+      let vb = 0
+      for (const i of ring) {
+        va += (a[i * 3 + c] - ma) ** 2
+        vb += (b[i * 3 + c] - mb) ** 2
+      }
+      const g = Math.min(1.25, Math.max(0.8, Math.sqrt(va / ring.length) / Math.max(1, Math.sqrt(vb / ring.length))))
+      gain[c] = g
+      shift[c] = ma - mb * g
+    }
+    for (let i = 0; i < w * h; i++) for (let c = 0; c < 3; c++) b[i * 3 + c] = Math.max(0, Math.min(255, Math.round(b[i * 3 + c] * gain[c] + shift[c])))
+  }
+  let drift = 0
+  for (const i of ring) drift += Math.abs(a[i * 3] - b[i * 3]) + Math.abs(a[i * 3 + 1] - b[i * 3 + 1]) + Math.abs(a[i * 3 + 2] - b[i * 3 + 2])
+  drift = ring.length ? drift / ring.length / 3 : 0
+  let change = 0
+  let n = 0
+  for (let y = iy0; y <= iy1; y++)
+    for (let x = ix0; x <= ix1; x++) {
+      const i = y * w + x
+      change += Math.abs(a[i * 3] - b[i * 3]) + Math.abs(a[i * 3 + 1] - b[i * 3 + 1]) + Math.abs(a[i * 3 + 2] - b[i * 3 + 2])
+      n++
+    }
+  change = n ? change / n / 3 : 0
+  // 遮罩：box 往外扩 blend/2，再模糊 blend/2 → box 里不透明，往外 blend 像素内淡出
+  const m = new Float32Array(w * h)
+  const g2 = Math.round(blend / 2)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) m[y * w + x] = x >= ix0 - g2 && x <= ix1 + g2 && y >= iy0 - g2 && y <= iy1 + g2 ? 1 : 0
+  const mask = blur(m, w, h, g2)
+  // 图层范围：box 外扩 blend，收在窗口里
+  const lx0 = Math.max(0, ix0 - blend)
+  const ly0 = Math.max(0, iy0 - blend)
+  const lx1 = Math.min(w - 1, ix1 + blend)
+  const ly1 = Math.min(h - 1, iy1 + blend)
+  const cw = lx1 - lx0 + 1
+  const ch = ly1 - ly0 + 1
+  const rgba = Buffer.alloc(cw * ch * 4)
+  for (let y = 0; y < ch; y++)
+    for (let x = 0; x < cw; x++) {
+      const si = (ly0 + y) * w + (lx0 + x)
+      const o = (y * cw + x) * 4
+      rgba[o] = b[si * 3]
+      rgba[o + 1] = b[si * 3 + 1]
+      rgba[o + 2] = b[si * 3 + 2]
+      rgba[o + 3] = Math.round(255 * Math.min(1, mask[si]))
+    }
+  const png = await sharp(rgba, { raw: { width: cw, height: ch, channels: 4 } }).png({ compressionLevel: 9 }).toBuffer()
+  const r2 = (v: number) => Math.round(v * 10) / 10
+  const gx = win.left + lx0
+  const gy = win.top + ly0
+  return {
+    png: new Uint8Array(png),
+    width: cw,
+    height: ch,
+    left: r2((gx / W) * 100),
+    top: r2((gy / H) * 100),
+    widthPct: r2((cw / W) * 100),
+    outside: 0,
+    area: r2(((cw * ch) / (W * H)) * 100),
+    parts: 1,
+    dropped: 0,
+    drift: r2(drift),
+    change: r2(change),
+  }
+}

@@ -20,11 +20,18 @@ export interface ImageModel {
   name: string
   generate(prompt: string, opts?: { aspect?: Aspect; signal?: AbortSignal }): Promise<GeneratedImage>
   /** 在一张图上改：给原图和要改什么，返回改过的整张图（模型不支持看图改图时没有这个方法） */
-  edit?(image: GeneratedImage, prompt: string, opts?: { aspect?: Aspect; signal?: AbortSignal }): Promise<GeneratedImage>
+  edit?(image: GeneratedImage, prompt: string, opts?: { aspect?: string; signal?: AbortSignal; refs?: GeneratedImage[] }): Promise<GeneratedImage>
 }
 
 /** 改图的提示词：只改一处，其余保持原样（生成图层靠的就是「别的地方没变」） */
 export const editPrompt = (what: string) => `只修改这张图里的一处：${what}。除此之外，画面的构图、视角、光线、所有其他物件和画风必须和原图完全一样，不要移动或重画任何别的东西。输出和原图同样尺寸、同样比例的图。`
+
+/**
+ * 「裁一块改」的提示词：第一张是从大图裁出来的一块，第二张是同一块、红框标出要改的范围。
+ * 改动只能在红框里，红框外（缝回大图时会被原图盖掉）要和原样一致，输出不画红框
+ */
+export const cropEditPrompt = (what: string) =>
+  `第一张图是一张大插画里裁出来的一块。第二张图和第一张一样，只是用红色方框标出了要修改的范围。请修改第一张图：${what}。改动只能在红框标出的范围里；红框以外的画面保持原样（构图、透视、光线、画风都不变）。输出修改后的第一张图，和它同样比例，不要画出红框，不要加文字。`
 
 /** 提示词前面统一加上：原创，不出现已有作品的角色、商标和文字（生成的图会进公开的作品） */
 export const IMAGE_GUARD = '原创插画。不要出现任何已有动画、游戏、电影里的角色或吉祥物，不要商标，不要可读的文字和水印。'
@@ -64,7 +71,7 @@ export function imageModelFor(ref: string, providers: ProviderConfig[], envKey: 
         const model = p.type === 'google' ? createGoogle({ apiKey, baseURL: p.baseURL })(modelId) : createGateway({ apiKey, baseURL: p.baseURL })(modelId)
         const r = await generateText({
           model,
-          messages: [{ role: 'user', content: [{ type: 'file', data: image.data, mediaType: image.mime }, { type: 'text', text: full(prompt) }] }],
+          messages: [{ role: 'user', content: [{ type: 'file', data: image.data, mediaType: image.mime }, ...(o?.refs ?? []).map((x) => ({ type: 'file' as const, data: x.data, mediaType: x.mime })), { type: 'text', text: full(prompt) }] }],
           abortSignal: o?.signal,
           providerOptions: { google: { responseModalities: ['IMAGE', 'TEXT'], ...(o?.aspect ? { imageConfig: { aspectRatio: o.aspect } } : {}) } },
         })
@@ -102,7 +109,7 @@ export function imageModelFor(ref: string, providers: ProviderConfig[], envKey: 
           headers: { 'content-type': 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
           body: JSON.stringify({
             model: modelId,
-            messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url } }, { type: 'text', text: full(prompt) }] }],
+            messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url } }, ...(o?.refs ?? []).map((x) => ({ type: 'image_url', image_url: { url: `data:${x.mime};base64,${Buffer.from(x.data).toString('base64')}` } })), { type: 'text', text: full(prompt) }] }],
             ...(o?.aspect ? { extra_body: { google: { image_config: { aspect_ratio: o.aspect } } } } : {}),
           }),
           signal: o?.signal ?? AbortSignal.timeout(180_000),

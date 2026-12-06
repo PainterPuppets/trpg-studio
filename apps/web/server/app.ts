@@ -1,5 +1,5 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
-import { editPrompt, envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
+import { cropEditPrompt, editPrompt, envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
 import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
 import { advanceClock, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, npcLabel, talkPages, worldOf, migrateState, noticesFor, performAction, playerView, Rejected, runTriggers, sceneOf, screenOf, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, KIND_LABEL, staleFor, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
@@ -15,7 +15,7 @@ import { z } from 'zod'
 
 import { type AttachmentInfo, Conflict, type Db, driftLabel, ImportError, NotFound, threadTitle } from './db'
 import { attachmentSource, inlineAttachments } from './attach'
-import { extractLayer } from './layer'
+import { extractLayer, type PctBox, planCrop, stitchLayer } from './layer'
 import { composeLayer, viewImage } from './imgview'
 import { previewPage, type PreviewDeps } from './preview'
 import { ExtractError, extract, MAX_UPLOAD } from './extract'
@@ -138,9 +138,34 @@ export function createApp(opts: AppOptions) {
       ...(m.edit
         ? {
             // 改图 → 抠图层。模型偶尔会把别处也重画：改动区域以外变化太多就重来，最多三次
-            layer: async (baseHash: string, what: string, signal?: AbortSignal) => {
+            layer: async (baseHash: string, what: string, signal?: AbortSignal, box?: PctBox) => {
               const b = db.blob(baseHash)
               if (!b) throw new Error('原图不见了')
+              if (box) {
+                // 裁一块改、再缝回去（ComfyUI 的 Inpaint Crop & Stitch）：box 以外一个像素都不变
+                const plan = await planCrop(b.data, box)
+                let last = ''
+                for (let tries = 1; tries <= 3; tries++) {
+                  try {
+                    const img = await m.edit!({ data: plan.crop, mime: 'image/png' }, cropEditPrompt(what), { aspect: plan.aspect, signal, refs: [{ data: plan.marked, mime: 'image/png' }] })
+                    const l = await stitchLayer(b.data, img.data, plan)
+                    // 红框外也大改了（换了构图、视角）：缝回去会接不上
+                    if (l.drift > 22) {
+                      last = `模型把红框外也重画了（外圈平均差 ${l.drift}）`
+                      continue
+                    }
+                    if (l.change < 3) {
+                      last = '红框里几乎没有变化：模型没有按要求改'
+                      continue
+                    }
+                    return { hash: db.putBlob(l.png, 'image/png'), mime: 'image/png', width: l.width, height: l.height, left: l.left, top: l.top, width_pct: l.widthPct, area: l.area, outside: 0, drift: l.drift, tries }
+                  } catch (e) {
+                    if (signal?.aborted) throw e
+                    last = e instanceof Error ? e.message.slice(0, 300) : String(e)
+                  }
+                }
+                throw new Error(`生成图层失败（${m.name}）：${last}`)
+              }
               const size = imageSize(b.data)
               const ratio = size ? size.width / size.height : 9 / 16
               const aspect = (['9:16', '3:4', '1:1', '4:3', '16:9'] as const).reduce((best, a) => {

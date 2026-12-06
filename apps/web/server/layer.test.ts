@@ -1,7 +1,7 @@
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
-import { extractLayer } from './layer'
+import { extractLayer, planCrop, stitchLayer } from './layer'
 
 // 一张 400×800 的渐变底图；「改过的图」在 (100,400) 放一个 120×80 的红块，别处加一点重绘噪点
 const W = 400
@@ -76,5 +76,52 @@ describe('从改过的图抠图层', () => {
   it('没改：报错', async () => {
     const base = await img()
     await expect(extractLayer(base, base)).rejects.toThrow(/没有变化/)
+  })
+})
+
+describe('裁一块改、再缝回去（Crop & Stitch）', () => {
+  it('裁剪窗口：box 外扩一圈、挑支持的比例、收在图内；给模型的图长边 1024，另有一张画了红框', async () => {
+    const base = await img()
+    const p = await planCrop(base, { left: 25, top: 50, width: 30, height: 10 })
+    expect(p.box).toEqual({ left: 100, top: 400, width: 120, height: 80 })
+    expect(p.win.left).toBeLessThanOrEqual(100)
+    expect(p.win.left + p.win.width).toBeGreaterThanOrEqual(220)
+    expect(p.win.left).toBeGreaterThanOrEqual(0)
+    expect(p.win.left + p.win.width).toBeLessThanOrEqual(W)
+    const [x, y] = p.aspect.split(':').map(Number)
+    expect(Math.abs(p.win.width / p.win.height - x / y)).toBeLessThan(0.05)
+    const m = await sharp(p.crop).metadata()
+    expect(Math.max(m.width!, m.height!)).toBe(1024)
+    const diff = await sharp(p.marked).raw().toBuffer()
+    const orig = await sharp(p.crop).removeAlpha().raw().toBuffer()
+    expect(diff.equals(orig)).toBe(false)
+  })
+
+  it('缝回：只有 box 这一块（加羽化边），模型整体偏的色按外圈对齐回来；外圈变化小、box 里变化大', async () => {
+    const base = await img()
+    const p = await planCrop(base, { left: 25, top: 50, width: 30, height: 10 })
+    // 「模型的结果」：裁出来的那块整体偏亮 12，box 里画一个红块
+    const crop = await sharp(p.crop).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    const k = crop.info.width / p.win.width
+    const out = Buffer.from(crop.data)
+    for (let yy = 0; yy < crop.info.height; yy++)
+      for (let xx = 0; xx < crop.info.width; xx++) {
+        const o = (yy * crop.info.width + xx) * 3
+        const gx = p.win.left + xx / k
+        const gy = p.win.top + yy / k
+        const inside = gx >= 110 && gx < 210 && gy >= 410 && gy < 470
+        for (let c = 0; c < 3; c++) out[o + c] = inside ? [220, 30, 30][c] : Math.min(255, out[o + c] + 12)
+      }
+    const edited = await sharp(out, { raw: { width: crop.info.width, height: crop.info.height, channels: 3 } }).png().toBuffer()
+    const l = await stitchLayer(base, new Uint8Array(edited), p)
+    expect(l.drift).toBeLessThan(3)
+    expect(l.change).toBeGreaterThan(40)
+    // 位置：box 外扩羽化宽度（box 短边 80 的 12% ≈ 10px）
+    expect(l.left).toBeCloseTo(((100 - 10) / W) * 100, 0)
+    expect(l.widthPct).toBeCloseTo(((120 + 20) / W) * 100, 0)
+    const { data, info } = await sharp(l.png).raw().toBuffer({ resolveWithObject: true })
+    const at = (x: number, y: number) => data[(y * info.width + x) * 4 + 3]
+    expect(at(Math.round(info.width / 2), Math.round(info.height / 2))).toBe(255)
+    expect(at(0, 0)).toBeLessThan(40)
   })
 })

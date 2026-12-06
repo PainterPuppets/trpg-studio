@@ -34,7 +34,7 @@ export interface ImageTools {
   /** 把图层叠回原图：整张合成图（图层范围描框）+ 图层那块放大的合成图（带网格） */
   compose?(baseHash: string, layerHash: string, pos: { left: number; top: number; width: number }): Promise<{ full: Media; zoom: Media; box: Box } | null>
   /** 从一张图生成图层：让模型只改一处，抠出改动的那块（透明 PNG）和它在原图上的位置（百分比）。图像模型不能改图时没有 */
-  layer?(baseHash: string, what: string, signal?: AbortSignal): Promise<{ hash: string; mime: string; width: number; height: number; left: number; top: number; width_pct: number; area: number; outside: number; tries: number }>
+  layer?(baseHash: string, what: string, signal?: AbortSignal, box?: Box): Promise<{ hash: string; mime: string; width: number; height: number; left: number; top: number; width_pct: number; area: number; outside: number; drift?: number; tries: number }>
 }
 /** 百分比范围 */
 export interface Box {
@@ -453,24 +453,25 @@ export function assistantTools(
             ? {
                 make_layer: tool({
                   description:
-                    '从一张场景图生成「图层」：让图像模型在原图上只改一处（放上一样东西、打开电视、灯亮起来），抠出改动的那一块，存成透明背景的图，并给出它在原图上的位置。页面里把它按位置叠在原图上、配 data-show-if 按状态显示，就能做到「点了放下夜宵，茶几上出现一份夜宵」。作为一份「新增素材」提案。要几十秒。',
+                    '从一张场景图生成「图层」：在原图上只改一处（放上一样东西、打开电视、灯亮起来），存成透明背景的图，并给出它在原图上的位置。页面里把它按位置叠在原图上、配 data-show-if 按状态显示，就能做到「点了放下夜宵，茶几上出现一份夜宵」。box 是要改的范围（原图百分比，先用 view_asset 的网格量好）：只把这一块交给图像模型改，改完缝回原图，box 以外完全不变。box 要框住新东西本身和它的影子、光晕，留一点余量，但不要大到包进无关的物件；东西多大由 box 决定（box 越小东西越小）。作为一份「新增素材」提案。要几十秒。',
                   input: z.object({
                     id: z.string().describe('图层素材 id，例如 living-room-snack'),
                     name: z.string().describe('名字，例如「客厅 · 茶几上的夜宵」'),
                     base: z.string().describe('原图的素材 id'),
-                    what: z.string().min(6).describe('只改哪一处、改成什么样，写清位置，例如「在画面中下方的矮茶几上放一盒打开的炒粉和一罐没有商标的冰饮料」'),
+                    what: z.string().min(6).describe('红框里改成什么样，例如「矮茶几上放一盒打开的炒粉和一罐没有商标的冰饮料」'),
+                    box: boxSchema.describe('要改的范围，原图上的百分比 { left, top, width, height }'),
                   }),
-                  run: async ({ id, name, base, what }) => {
+                  run: async ({ id, name, base, what, box }) => {
                     const b = cur().assets.find((x) => x.id === base)
                     if (!b) throw new Error(`没有素材「${base}」`)
-                    const r = await opts.images!.layer!(b.hash, what, opts.signal)
+                    const r = await opts.images!.layer!(b.hash, what, opts.signal, box)
                     const pos = { of: base, left: r.left, top: r.top, width: r.width_pct }
                     const text = propose(`生成图层「${name}」`, [{ op: 'upsert', kind: 'assets', entity: { id, name, file: `${id}.png`, mime: r.mime, hash: r.hash, width: r.width, height: r.height, prompt: what, alt: `叠在「${b.name}」上的图层：${what}`, layer: pos } }])
                     const place = `在原图上的位置：left ${r.left}%、top ${r.top}%、width ${r.width_pct}%（高度按图片比例自动）。页面里放在原图的同一个容器（position: relative，和原图一样大）里：<img src="asset:${id}" style="position:absolute;left:${r.left}%;top:${r.top}%;width:${r.width_pct}%" data-show-if="…">。不要再给它加 clip-path 或改位置、大小：原样叠上去就和原图对齐。物件图层放在光照图层上面。`
-                    const quality = `图层占原图 ${r.area}% 的面积；图像模型在别处的零星重绘（占 ${r.outside}%）已经去掉，不在图层里。试了 ${r.tries} 次。`
+                    const quality = `图层占原图 ${r.area}% 的面积（box 加上一圈羽化的边），box 以外和原图完全一样。试了 ${r.tries} 次。`
                     if (!caps.images) return `${text}\n${place}\n${quality}`
                     const c = await opts.images!.compose?.(b.hash, r.hash, pos)
-                    if (c) return withMedia(`${text}\n${place}\n${quality}\n附件是叠回原图的效果：第一张是整张图（红色虚线框是图层范围），第二张是这块放大（带网格，刻度是原图上的百分比）。看一下东西放得对不对、和周围接不接得上；不对就换个说法重新生成，不要在页面里裁图层。`, [c.full, c.zoom])
+                    if (c) return withMedia(`${text}\n${place}\n${quality}\n附件是叠回原图的效果：第一张是整张图（红色虚线框是图层范围），第二张是这块放大（带网格，刻度是原图上的百分比）。看一下东西放得对不对、大小合不合适、和周围接不接得上；不对就调整 box 或说法重新生成，不要在页面里裁图层。`, [c.full, c.zoom])
                     const media = opts.images!.read(r.hash)
                     return media ? withMedia(`${text}\n${place}\n${quality}`, [media]) : `${text}\n${place}\n${quality}`
                   },
