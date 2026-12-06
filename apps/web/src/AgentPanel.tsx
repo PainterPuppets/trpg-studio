@@ -1026,7 +1026,7 @@ function starterPrompts(doc: SessionPayload['doc']): string[] {
   return [npc ? `给${npc.name}加一个只有 KP 知道的秘密` : '加一个 NPC', '加一个地点，和现有地点连起来', '剧本的结局有哪几种？']
 }
 
-const TOOL_LABEL: Record<string, string> = { read_entity: '读取', list_entities: '列出', search: '搜索', propose_changes: '提出修改', read_attachment: '读附件', search_attachment: '在附件里搜索', list_attachments: '列出附件', web_search: '搜索网页', web_fetch: '读网页', run_script: '运行脚本', generate_image: '生成图片', view_asset: '看图', read_element: '读元素' }
+const TOOL_LABEL: Record<string, string> = { read_entity: '读取', list_entities: '列出', search: '搜索', propose_changes: '提出修改', read_attachment: '读附件', search_attachment: '在附件里搜索', list_attachments: '列出附件', web_search: '搜索网页', web_fetch: '读网页', run_script: '运行脚本', generate_image: '生成图片', view_asset: '看图', read_element: '读元素', preview_page: '预览页面', make_layer: '生成图层', playtest: '试玩' }
 function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPayload }) {
   const inp = (it.input ?? {}) as Record<string, unknown>
   const what =
@@ -1056,6 +1056,10 @@ function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPa
             ? String(inp.summary ?? String(inp.code ?? '').split('\n').find((l) => l.trim() && !l.trim().startsWith('//')) ?? '').slice(0, 60)
           : it.name === 'propose_changes'
             ? String(inp.summary ?? '')
+          : it.name === 'preview_page'
+            ? nameOf(p, String(inp.page))
+          : it.name === 'playtest'
+            ? playtestSummary(p, inp)
             : ''
   const line = (
     <>
@@ -1065,7 +1069,7 @@ function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPa
     </>
   )
   // 脚本、网页：点开看代码和输出（和 Claude Code 里展开工具调用一样）
-  if (it.name === 'run_script' || it.name === 'web_fetch' || it.name === 'web_search')
+  if (it.name === 'run_script' || it.name === 'web_fetch' || it.name === 'web_search' || it.name === 'playtest')
     return (
       <details className={`toolline tooldetail${it.isError ? ' err' : ''}`} data-testid="tool-detail">
         <summary>{line}</summary>
@@ -1078,6 +1082,14 @@ function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPa
       {line}
     </div>
   )
+}
+
+/** 试玩走了哪几步：「客厅 → 放下夜宵 → 私信 → 只看上下文「香菜？」」 */
+function playtestSummary(p: SessionPayload, inp: Record<string, unknown>) {
+  const steps = (Array.isArray(inp.steps) ? inp.steps : []) as { do?: string; page?: string | null; action?: string; text?: string }[]
+  const one = (x: (typeof steps)[number]) =>
+    x.do === 'goto' ? (x.page ? nameOf(p, x.page) : '收起') : x.do === 'act' ? nameOf(p, String(x.action)) : x.do === 'say' ? `说「${String(x.text ?? '').slice(0, 12)}」` : x.do === 'peek' ? `看上下文「${String(x.text ?? '').slice(0, 12)}」` : x.do === 'look' ? '截图' : x.do === 'set' ? '改状态' : '看状态'
+  return steps.map(one).join(' → ').slice(0, 80)
 }
 
 function nameOf(p: SessionPayload, id: string) {

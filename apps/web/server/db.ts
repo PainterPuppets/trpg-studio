@@ -194,6 +194,8 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
   // 试玩的「前情提要」：更早回合的交接摘要，upto = 总结到第几回合（含）
   const scols = new Set((db.prepare('PRAGMA table_info(saves)').all() as { name: string }[]).map((c) => c.name))
   if (!scols.has('recap')) db.exec('ALTER TABLE saves ADD COLUMN recap TEXT')
+  // 编辑 Agent 试玩开的局：不出现在作者的存档列表里，Agent 也只能接着玩自己开的局
+  if (!scols.has('by_agent')) db.exec('ALTER TABLE saves ADD COLUMN by_agent INTEGER NOT NULL DEFAULT 0')
   // 被重新生成或回退掉的回合不删，挪到这里
   db.exec(`CREATE TABLE IF NOT EXISTS turns_archive (
     save_id TEXT NOT NULL, idx INTEGER NOT NULL, player TEXT, input TEXT NOT NULL, narration TEXT NOT NULL,
@@ -604,13 +606,13 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     },
 
     // ---------- 试玩存档 ----------
-    createSave(workId: string, label: string, version: number, sessionId: string | null, doc: WorldDoc, state: unknown) {
+    createSave(workId: string, label: string, version: number, sessionId: string | null, doc: WorldDoc, state: unknown, byAgent = false) {
       const id = newId('save')
-      run('INSERT INTO saves (id, work_id, label, version, session_id, doc, state, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)', id, workId, label, version, sessionId, JSON.stringify(doc), JSON.stringify(state), now(), now())
+      run('INSERT INTO saves (id, work_id, label, version, session_id, doc, state, created_at, updated_at, by_agent) VALUES (?,?,?,?,?,?,?,?,?,?)', id, workId, label, version, sessionId, JSON.stringify(doc), JSON.stringify(state), now(), now(), byAgent ? 1 : 0)
       return id
     },
     save(id: string) {
-      const r = one<{ id: string; work_id: string; label: string; version: number; session_id: string | null; doc: string; state: string; created_at: string }>('SELECT * FROM saves WHERE id = ?', id)
+      const r = one<{ id: string; work_id: string; label: string; version: number; session_id: string | null; doc: string; state: string; created_at: string; by_agent: number }>('SELECT * FROM saves WHERE id = ?', id)
       if (!r) throw new NotFound(`存档 ${id} 不存在`)
       const doc = loadDoc(r.doc)
       // 旧存档的调查员数值是固定字段：换成规则包的变量
@@ -654,7 +656,7 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     setRecap(saveId: string, recap: { text: string; upto: number } | null) {
       run('UPDATE saves SET recap = ? WHERE id = ?', recap ? JSON.stringify(recap) : null, saveId)
     },
-    saves: (workId: string) => all<{ id: string; label: string; version: number; session_id: string | null; created_at: string; updated_at: string }>('SELECT id, label, version, session_id, created_at, updated_at FROM saves WHERE work_id = ? ORDER BY updated_at DESC', workId),
+    saves: (workId: string) => all<{ id: string; label: string; version: number; session_id: string | null; created_at: string; updated_at: string }>('SELECT id, label, version, session_id, created_at, updated_at FROM saves WHERE work_id = ? AND by_agent = 0 ORDER BY updated_at DESC', workId),
     appendTurn(saveId: string, t: TurnInput, state: unknown) {
       return tx(() => insertTurn(saveId, t, state))
     },

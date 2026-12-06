@@ -308,12 +308,22 @@ function report(list: Measured[]): string {
     .join('\n')
 }
 
-/** 渲染页面、截图、量元素 */
-export async function previewPage(doc: WorldDoc, req: PreviewRequest, deps: PreviewDeps, signal?: AbortSignal): Promise<{ text: string; media: Media[] }> {
-  const page = doc.pages.find((p) => p.id === req.page)
-  if (!page) throw new Error(`没有页面「${req.page}」`)
+export type { Measured }
+type Shot = { name: string; png: Buffer; list: Measured[]; errors: string[] }
+
+/** 按某个状态渲染一个页面：截图、量元素、收集页面报错。预览和试玩截图共用 */
+export async function renderPage(
+  doc: WorldDoc,
+  pageId: string,
+  state: StageState,
+  chat: ChatMsg[] | undefined,
+  req: { viewport?: 'short' | 'tall' | 'both'; annotate?: boolean; grid?: boolean },
+  deps: PreviewDeps,
+  signal?: AbortSignal,
+): Promise<Shot[]> {
+  const page = doc.pages.find((p) => p.id === pageId)
+  if (!page) throw new Error(`没有页面「${pageId}」`)
   if (page.kind === 'part') throw new Error(`「${page.name}」是页面片段，不能单独预览；预览引用它的页面`)
-  const { state, notes } = previewState(doc, req)
   const init: FrameInit = {
     page: page.id,
     kind: page.kind,
@@ -323,7 +333,7 @@ export async function previewPage(doc: WorldDoc, req: PreviewRequest, deps: Prev
     title: page.name,
     members: page.members.map((m) => ({ id: m, name: doc.npcs.find((n) => n.id === m)?.name ?? m })),
     mode: 'play',
-    chat: page.kind === 'chat' || state.present?.length ? { messages: sampleChat(doc), busy: false } : undefined,
+    chat: chat ? { messages: chat, busy: false } : undefined,
   }
   const layers: LayerMap = Object.fromEntries(doc.assets.filter((a) => a.layer).map((a) => [a.id, a.layer!]))
   const parts = Object.fromEntries(doc.pages.filter((x) => x.kind === 'part').map((x) => [x.id, x.html]))
@@ -332,7 +342,7 @@ export async function previewPage(doc: WorldDoc, req: PreviewRequest, deps: Prev
   const b = await getBrowser().catch((e: unknown) => {
     throw new Error(`预览用的浏览器启动不了（${e instanceof Error ? e.message.split('\n')[0] : String(e)}）。服务器上需要先装 Chromium：npx playwright install chromium`)
   })
-  const shots: { name: string; png: Buffer; list: Measured[]; errors: string[] }[] = []
+  const shots: Shot[] = []
   for (const v of which) {
     if (signal?.aborted) throw new Error('已停止')
     const ctx = await b.newContext({ viewport: VIEWPORTS[v], deviceScaleFactor: 2, isMobile: true, hasTouch: true })
@@ -374,6 +384,11 @@ export async function previewPage(doc: WorldDoc, req: PreviewRequest, deps: Prev
       await ctx.close().catch(() => {})
     }
   }
+  return shots
+}
+
+/** 一张或两张（并排）截图拼成一张 */
+export async function joinShots(shots: Shot[]): Promise<Buffer> {
   // 两个尺寸并排成一张图（顶端对齐，中间留白）
   let img: Buffer = shots[0].png
   if (shots.length === 2) {
@@ -387,8 +402,23 @@ export async function previewPage(doc: WorldDoc, req: PreviewRequest, deps: Prev
       .png()
       .toBuffer()
   }
+  return img
+}
+
+/** 元素列表 + 页面报错（给模型看的文字） */
+export function shotReport(x: Shot): string {
+  return `${report(x.list)}${x.errors.length ? `\n页面报错：\n${[...new Set(x.errors)].map((e) => `- ${e}`).join('\n')}` : ''}`
+}
+
+/** 编辑 Agent 的 preview_page：按请求推出一份状态，渲染、截图、量元素 */
+export async function previewPage(doc: WorldDoc, req: PreviewRequest, deps: PreviewDeps, signal?: AbortSignal): Promise<{ text: string; media: Media[] }> {
+  const page = doc.pages.find((p) => p.id === req.page)
+  if (!page) throw new Error(`没有页面「${req.page}」`)
+  const { state, notes } = previewState(doc, req)
+  const shots = await renderPage(doc, page.id, state, page.kind === 'chat' || state.present?.length ? sampleChat(doc) : undefined, req, deps, signal)
+  const img = await joinShots(shots)
   const stateLine = `状态：${state.time}，做过的动作 ${state.done.length ? state.done.join('、') : '无'}，变量 ${JSON.stringify(state.vars)}${state.present?.length ? `，在场 ${state.present.map((x) => x.name).join('、')}` : ''}`
-  const blocks = shots.map((x) => `【${x.name}】\n${report(x.list)}${x.errors.length ? `\n页面报错：\n${[...new Set(x.errors)].map((e) => `- ${e}`).join('\n')}` : ''}`)
+  const blocks = shots.map((x) => `【${x.name}】\n${shotReport(x)}`)
   const head = `页面「${page.name}」的预览截图${shots.length === 2 ? `（左 ${shots[0].name}，右 ${shots[1].name}）` : `（${shots[0].name}）`}${req.annotate !== false ? '，青色框是 data-el 元素' : ''}。\n${stateLine}`
   const text = [head, ...notes.map((n) => `注意：${n}`), ...blocks].join('\n\n')
   return { text, media: [{ mediaType: 'image/png', data: new Uint8Array(img), name: `${page.id}-preview.png` }] }

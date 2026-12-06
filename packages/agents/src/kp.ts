@@ -301,8 +301,10 @@ export async function runKpTurn(opts: {
   history: TurnRecord[]
   /** 更早回合的前情提要 */
   recap?: string
-  /** 模型；或工厂（测试用的脚本 KP 需要读当前状态来决定脚本走向） */
-  model: ChatModel | ((get: () => GameState, player: string | null) => ChatModel)
+  /** 模型；或工厂（测试用的脚本 KP 需要读当前状态来决定脚本走向）。peek 时不需要 */
+  model?: ChatModel | ((get: () => GameState, player: string | null) => ChatModel)
+  /** 只拼出这一轮会发给主持人的上下文就返回：不调模型、不跑回合结束的脚本（编辑 Agent 试玩时确认世界书、事件带没带上） */
+  peek?: boolean
   on?: KpHandlers
   signal?: AbortSignal
   /** 在哪个对话页上（主动消息发在别的联系人那里时，不是玩家当前的页面）；默认玩家当前的页面 */
@@ -348,6 +350,8 @@ export async function runKpTurn(opts: {
   const replay = opts.history.slice(-KP_MAX_REPLAY)
   const prefix = opts.recap ? recapBlock(opts.recap) : ''
   const history: AgentMessage[] = [...replayTurns(replay, prefix), { role: 'user', text: (replay.length ? '' : prefix) + kpUserMessage(context.text, action, opts.proactive !== undefined ? 'proactive' : multi ? 'multi' : chat) }]
+  if (opts.peek) return { state: cur, narration: '', events: [], calls: [], context, timeline: [] }
+  if (!opts.model) throw new Error('没有主持人模型')
   const model = typeof opts.model === 'function' ? opts.model(() => cur, opts.player) : opts.model
   const trace = await runAgent({
     model,

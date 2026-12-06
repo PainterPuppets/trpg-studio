@@ -64,6 +64,31 @@ export interface PreviewRequest {
 export type PreviewPage = (doc: WorldDoc, req: PreviewRequest, signal?: AbortSignal) => Promise<{ text: string; media: Media[] }>
 const boxSchema = z.object({ left: z.number(), top: z.number(), width: z.number(), height: z.number() })
 
+/** 试玩里的一步：和玩家、作者试玩走同一套服务端代码 */
+export interface PlaytestStep {
+  /** goto 换页面（页面 id、地点 id 走过去，null 收起）；act 点一个动作；say 发一句话，主持人真实回复；peek 只看这句话会拼出什么上下文，不调模型、不记回合；look 截当前画面；set 直接改变量、时间（测试捷径，玩家做不到）；state 看创作者视角 */
+  do: 'goto' | 'act' | 'say' | 'peek' | 'look' | 'set' | 'state'
+  page?: string | null
+  action?: string
+  args?: Record<string, unknown>
+  text?: string
+  vars?: Record<string, unknown>
+  time?: string
+  viewport?: 'short' | 'tall'
+  grid?: boolean
+}
+export interface PlaytestRequest {
+  /** 接着玩之前开的那局；不写就用此刻的作品新开一局 */
+  save?: string
+  investigator?: string
+  seed?: string
+  steps: PlaytestStep[]
+  /** peek / say 的结果里附上发给主持人的上下文全文 */
+  full?: boolean
+}
+/** 服务端的试玩。doc 是 Agent 此刻看到的剧本（含草稿里的改动、这一轮还没被接受的提案） */
+export type Playtest = (doc: WorldDoc, req: PlaytestRequest, signal?: AbortSignal) => Promise<{ text: string; media: Media[] }>
+
 export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作助手，帮作者修改一个剧本。剧本由 AI 主持人带玩家玩，可能是跑团模组，也可能是综艺、恋爱、日常、悬疑等任何题材，不要默认是跑团或 CoC。规则由作品自带的规则包决定（见 meta.ruleset 和「规则」部分），可以没有。
 
 作品结构（刻意保持简单）：
@@ -139,6 +164,12 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
   · 改了场景页、图层、热区、按钮以后，用 preview_page 看一遍：默认状态看一次；有按状态出现的东西（data-show-if），用 after 执行对应的动作再看一次。对照截图和元素列表（被挡住、超出屏幕、图片被拉伸、页面报错都会列出来），有问题就改，改完再预览，确认没问题再告诉作者改好了。不要让作者替你截图检查。
   · 图层（make_layer）原样叠在原图同一个容器里就对齐了：不要给它加 clip-path、不要套一个 overflow: hidden 的小框只露出一块、不要改它的位置和大小，也别让容器里给 img 的通用规则（例如 .bg > img { height: 100% }）盖掉它的尺寸。页面里已经有这样裁过、挪过的图层（哪怕是之前写的），也先改回原样，不要在上面接着调位置。preview_page 会报出没对齐、被裁掉的图层。图层本身不好（位置、大小、样子不对）就调 box 或说法重新生成。
   · 作者说某处效果不好、而作品里有做得好的同类（例如开电视的图层效果好、做饭的不好），先把两处的写法对照一遍找出不同，再动手。
+- 改完要自己玩一遍才算改好（有 playtest 时）：改了动作、入口、世界书、触发器、事件，用 playtest 像玩家一样走一遍，一次调用里写多步。
+  · 例：[{ do: "goto", page: "living-room" }, { do: "act", action: "put-snack" }, { do: "goto", page: "dm" }, { do: "peek", text: "可乐要去冰吗" }]。act 和 goto 会先检查当前画面上玩家点不点得到这个入口（data-action / data-goto 可见、没被挡住），点不到就不执行（标「⚠」，并告诉你入口在哪个页面）：按玩家的走法从开局画面一步步走过去；入口本该在却点不到，就是页面要改。
+  · 世界书、事件带没带上用 peek：不调模型，命中和未命中可以在同一个状态下各试一句。要看对方实际怎么回再用 say（会调主持人模型，慢）。
+  · 想直接到某个钟点或状态（看 23:00 的触发器）用 set；记得这是测试捷径，结论里要说明。
+  · 每次不写 save 都会用你此刻看到的作品新开一局；改了作品之后要重新开局，旧局里还是改之前的作品。
+  · 把验证结果（命中与否、画面上有没有、触发器有没有触发）简短告诉作者，并给出存档 id，作者可以打开同一局看。
 - 世界书（lore）的使用条件：when（状态条件）、scan（"input" 只看本轮玩家输入里的触发词，"recent" 还看最近两轮和在场的名字）。要让命中和不命中容易验证时用 scan: "input"。
 
 改页面（局部修改）：
@@ -238,7 +269,7 @@ export function assistantTools(
   doc: () => WorldDoc,
   onPropose: (p: Proposal) => ProposeResult,
   files?: AttachmentSource,
-  opts: { caps?: ModelCaps; fetcher?: typeof fetch; outputs?: OutputStore; rulesets?: RulePack[]; onReject?: (p: RejectedProposal) => void; images?: ImageTools; preview?: PreviewPage; signal?: AbortSignal } = {},
+  opts: { caps?: ModelCaps; fetcher?: typeof fetch; outputs?: OutputStore; rulesets?: RulePack[]; onReject?: (p: RejectedProposal) => void; images?: ImageTools; preview?: PreviewPage; playtest?: Playtest; signal?: AbortSignal } = {},
 ): ToolSet {
   /** 这一轮已经提出、还没被接受的修改 */
   const staged: Change[] = []
@@ -264,7 +295,10 @@ export function assistantTools(
     const { id, applied } = typeof r === 'string' ? { id: r, applied: false } : r
     // 已经写进草稿：doc() 里就有了，不能再叠一遍
     if (applied) staged.length = 0
-    return `${applied ? `提案 ${id} 已自动接受，写进了草稿` : `已提交提案 ${id}，等作者审阅`}：${diff.map((d) => `${d.type === 'added' ? '新增' : d.type === 'removed' ? '删除' : '修改'} ${d.name}${d.fields.length && d.type === 'changed' ? `（${d.fields.map((f) => f.field).join('、')}）` : ''}`).join('；')}`
+    // 改了玩起来才看得出对不对的东西：在这里提醒（只写在系统提示里，模型常常忘）
+    const playable = opts.playtest && changes.some((c) => 'kind' in c && ['lore', 'actions', 'triggers', 'pages', 'vars'].includes(String(c.kind)))
+    const hint = playable ? '\n\n这份改动玩起来才看得出对不对：回复作者之前，用 playtest 按玩家的走法验证（世界书用 peek 各试一句命中、未命中；动作、入口从开局画面一步步走过去点；触发器用 set 推到那个钟点或状态再看 state），把结果简短告诉作者。' : ''
+    return `${applied ? `提案 ${id} 已自动接受，写进了草稿` : `已提交提案 ${id}，等作者审阅`}：${diff.map((d) => `${d.type === 'added' ? '新增' : d.type === 'removed' ? '删除' : '修改'} ${d.name}${d.fields.length && d.type === 'changed' ? `（${d.fields.map((f) => f.field).join('、')}）` : ''}`).join('；')}${hint}`
   }
   const webTools: ToolSet = {
     ...(caps.webSearch
@@ -412,6 +446,41 @@ export function assistantTools(
         return snip
       },
     }),
+    ...(opts.playtest
+      ? {
+          playtest: tool({
+            description:
+              '像玩家一样试玩此刻的作品（包括草稿里还没保存的改动），一次调用按顺序执行多步，返回每一步的结果。走的是和真实试玩同一套服务端代码：引擎执行动作和触发器，主持人模型回复。用来验证改动真的生效：入口在不在画面上、动作效果、事件和世界书有没有进主持人的上下文、触发器什么时候触发。',
+            input: z.object({
+              save: z.string().optional().describe('接着玩之前 playtest 开的那一局（结果里给的存档 id）；不写就新开一局'),
+              investigator: z.string().optional().describe('新开一局时用哪个玩家角色，默认第一个'),
+              seed: z.string().optional().describe('骰子种子，新开一局时用'),
+              full: z.boolean().default(false).describe('peek / say 的结果里附上发给主持人的上下文全文'),
+              steps: z
+                .array(
+                  z.object({
+                    do: z.enum(['goto', 'act', 'say', 'peek', 'look', 'set', 'state']).describe('goto 换页面；act 点动作；say 发一句话（主持人真实回复，慢）；peek 只看这句话会拼出的上下文和世界书判定（不调模型、不记回合）；look 截当前画面' + (caps.images ? '' : '（你看不了图，只返回元素列表）') + '；set 直接改变量、时间（测试捷径）；state 看创作者视角：变量、做过的动作、触发器、排队的消息'),
+                    page: z.string().nullable().optional().describe('goto：页面 id、地点 id（走过去），null 收起当前界面'),
+                    action: z.string().optional().describe('act：动作 id'),
+                    args: z.record(z.string(), z.unknown()).optional().describe('act：带参数的动作的参数'),
+                    text: z.string().optional().describe('say / peek：玩家在当前对话里说的话'),
+                    vars: z.record(z.string(), z.unknown()).optional().describe('set：变量，例如 { "favor": 60 }'),
+                    time: z.string().optional().describe('set：游戏时间「23:00」（只能往后）'),
+                    viewport: z.enum(['short', 'tall']).optional().describe('look：short = 375×667，tall = 375×812（默认）'),
+                    grid: z.boolean().optional().describe('look：叠屏幕百分比网格'),
+                  }),
+                )
+                .min(1)
+                .max(20),
+            }),
+            run: async (req) => {
+              const r = await opts.playtest!(cur(), req as PlaytestRequest, opts.signal)
+              // 看不了图的模型只拿文字（元素列表）
+              return r.media.length && caps.images ? withMedia(r.text, r.media) : r.text
+            },
+          }),
+        }
+      : {}),
     ...(opts.preview && caps.images
       ? {
           preview_page: tool({
@@ -559,6 +628,8 @@ export async function runAssistant(opts: {
   images?: ImageTools
   /** 页面截图（服务端无头浏览器）；没有时 Agent 没有 preview_page */
   preview?: PreviewPage
+  /** 试玩（服务端）；没有时 Agent 没有 playtest */
+  playtest?: Playtest
   attachments?: AttachmentSource
   outputs?: OutputStore
   rulesets?: RulePack[]
@@ -567,7 +638,7 @@ export async function runAssistant(opts: {
 }) {
   // 有附件时要读文档、可能分几次提案；查资料、跑脚本也要多走几步
   const maxSteps = opts.attachments?.list().length ? 24 : 16
-  const tools = assistantTools(opts.doc, opts.onPropose, opts.attachments, { caps: opts.model.caps, outputs: opts.outputs, rulesets: opts.rulesets, onReject: opts.onReject, images: opts.images, preview: opts.preview, signal: opts.signal })
+  const tools = assistantTools(opts.doc, opts.onPropose, opts.attachments, { caps: opts.model.caps, outputs: opts.outputs, rulesets: opts.rulesets, onReject: opts.onReject, images: opts.images, preview: opts.preview, playtest: opts.playtest, signal: opts.signal })
   const store = opts.outputs
   const budget = windowOf(opts.model) * 0.85 - estimateTokens(ASSISTANT_SYSTEM)
   return runAgent({
