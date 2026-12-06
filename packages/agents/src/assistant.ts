@@ -29,9 +29,40 @@ export interface RejectedProposal {
 export interface ImageTools {
   generate(prompt: string, aspect: Aspect, signal?: AbortSignal): Promise<{ hash: string; mime: string; width?: number; height?: number }>
   read(hash: string): Media | null
+  /** 看图的辅助：叠百分比网格（刻度是原图上的百分比）、裁出一块放大。note 说明看到的是哪一块 */
+  view?(hash: string, opts: { grid?: boolean; crop?: Box }): Promise<(Media & { note: string }) | null>
+  /** 把图层叠回原图：整张合成图（图层范围描框）+ 图层那块放大的合成图（带网格） */
+  compose?(baseHash: string, layerHash: string, pos: { left: number; top: number; width: number }): Promise<{ full: Media; zoom: Media; box: Box } | null>
   /** 从一张图生成图层：让模型只改一处，抠出改动的那块（透明 PNG）和它在原图上的位置（百分比）。图像模型不能改图时没有 */
-  layer?(baseHash: string, what: string, signal?: AbortSignal): Promise<{ hash: string; mime: string; width: number; height: number; left: number; top: number; width_pct: number; tries: number }>
+  layer?(baseHash: string, what: string, signal?: AbortSignal): Promise<{ hash: string; mime: string; width: number; height: number; left: number; top: number; width_pct: number; area: number; outside: number; tries: number }>
 }
+/** 百分比范围 */
+export interface Box {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+/** 预览一个页面的请求：页面在某个状态下、在手机尺寸里渲染出来的样子 */
+export interface PreviewRequest {
+  page: string
+  /** 先按顺序执行这些动作（引擎照常执行效果，例如做饭 → cooked = true） */
+  after?: string[]
+  /** 再直接改这些变量 */
+  vars?: Record<string, unknown>
+  /** 游戏时间「23:40」 */
+  time?: string
+  /** short = 375×667，tall = 375×812，both = 两个并排 */
+  viewport?: 'short' | 'tall' | 'both'
+  /** 截图上描出 data-el 元素的框和名字 */
+  annotate?: boolean
+  /** 截图上叠百分比网格（相对屏幕） */
+  grid?: boolean
+}
+/** 服务端渲染页面截图（无头浏览器）。doc 是 Agent 此刻看到的剧本（含草稿里的改动） */
+export type PreviewPage = (doc: WorldDoc, req: PreviewRequest, signal?: AbortSignal) => Promise<{ text: string; media: Media[] }>
+const boxSchema = z.object({ left: z.number(), top: z.number(), width: z.number(), height: z.number() })
 
 export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作助手，帮作者修改一个剧本。剧本由 AI 主持人带玩家玩，可能是跑团模组，也可能是综艺、恋爱、日常、悬疑等任何题材，不要默认是跑团或 CoC。规则由作品自带的规则包决定（见 meta.ruleset 和「规则」部分），可以没有。
 
@@ -95,6 +126,11 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
   · prompt 写给主持人看：此刻发生了什么、对方想说什么、语气，不要写成台词。
 - 条件（动作、触发器、世界书的 when）：{ var: 变量id、动作id（做过 = true）或触发器id（触发过 = true）, op: "=" | "!=" | ">" | ">=" | "<" | "<=", value }，全部满足才算。
 - assets：图片素材，{ id, name, file, mime, hash, width, height, prompt, alt, layer? }。layer = { of: 原图 id, left, top, width }（百分比）表示它是叠在原图上的图层，由 make_layer 生成。只用 generate_image / make_layer 新建（它会生成图片并提出一份新增素材的提案），不要手写 hash。alt 写清画面里有什么、东西大概在哪（百分比位置），看不到图的时候靠它摆热区。
+- 画面要自己看过才算改好（有 preview_page 时）：
+  · 量位置，不要目测：view_asset 默认叠百分比网格，读刻度写 left / top / width；细节看不清就用 crop 放大一块。
+  · 场景背景在手机上按屏幕比例裁切（全面屏会裁掉左右各一截），重要的物件、热区、按钮不要贴着画面左右边。
+  · 改了场景页、图层、热区、按钮以后，用 preview_page 看一遍：默认状态看一次；有按状态出现的东西（data-show-if），用 after 执行对应的动作再看一次。对照截图和元素列表（被挡住、超出屏幕、图片被拉伸、页面报错都会列出来），有问题就改，改完再预览，确认没问题再告诉作者改好了。不要让作者替你截图检查。
+  · 图层（make_layer）原样叠在原图同一个容器里就对齐了：不要给它加 clip-path、不要改它的位置和大小，也别让容器里给 img 的通用规则（例如 .bg > img { height: 100% }）盖掉它的尺寸。图层本身不好就换个说法重新生成。
 - 世界书（lore）的使用条件：when（状态条件）、scan（"input" 只看本轮玩家输入里的触发词，"recent" 还看最近两轮和在场的名字）。要让命中和不命中容易验证时用 scan: "input"。
 
 改页面（局部修改）：
@@ -194,7 +230,7 @@ export function assistantTools(
   doc: () => WorldDoc,
   onPropose: (p: Proposal) => ProposeResult,
   files?: AttachmentSource,
-  opts: { caps?: ModelCaps; fetcher?: typeof fetch; outputs?: OutputStore; rulesets?: RulePack[]; onReject?: (p: RejectedProposal) => void; images?: ImageTools; signal?: AbortSignal } = {},
+  opts: { caps?: ModelCaps; fetcher?: typeof fetch; outputs?: OutputStore; rulesets?: RulePack[]; onReject?: (p: RejectedProposal) => void; images?: ImageTools; preview?: PreviewPage; signal?: AbortSignal } = {},
 ): ToolSet {
   /** 这一轮已经提出、还没被接受的修改 */
   const staged: Change[] = []
@@ -368,6 +404,29 @@ export function assistantTools(
         return snip
       },
     }),
+    ...(opts.preview && caps.images
+      ? {
+          preview_page: tool({
+            description:
+              '在无头浏览器里按手机尺寸渲染一个页面，截图给你看（用的是你此刻看到的剧本，包括草稿里还没保存的改动）。改了场景页、图层、热区、按钮以后用它检查：东西在不在画面里、热区是不是盖在对的物件上、按状态出现的图层有没有出现、有没有挡住画面。after 先执行几个动作（引擎照常算效果），vars 再直接改变量，就能看「做过某件事之后」的画面。返回截图和每个 data-el 元素的位置（屏幕百分比）、是否可见、是否被遮住、是否超出屏幕，以及页面报错。',
+            input: z.object({
+              page: z.string().describe('页面 id'),
+              after: z.array(z.string()).optional().describe('先按顺序执行的动作 id，例如 ["cook"]'),
+              vars: z.record(z.string(), z.unknown()).optional().describe('再直接设置的变量，例如 { "cooked": true }'),
+              time: z.string().optional().describe('游戏时间，例如 "23:40"'),
+              viewport: z.enum(['short', 'tall', 'both']).default('both').describe('short = 375×667，tall = 375×812（全面屏），both = 并排两张'),
+              annotate: z.boolean().default(true).describe('截图上描出 data-el 元素的框和名字'),
+              grid: z.boolean().default(false).describe('截图上叠屏幕百分比网格'),
+            }),
+            run: async (req) => {
+              const d = cur()
+              if (!d.pages.some((p) => p.id === req.page)) throw new Error(`没有页面「${req.page}」。有：${d.pages.map((p) => p.id).join('、')}`)
+              const r = await opts.preview!(d, req, opts.signal)
+              return withMedia(r.text, r.media)
+            },
+          }),
+        }
+      : {}),
     ...(opts.images
       ? {
           generate_image: tool({
@@ -383,8 +442,11 @@ export function assistantTools(
               const img = await opts.images!.generate(prompt, aspect, opts.signal)
               const ext = img.mime.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'
               const text = propose(`生成素材「${name}」`, [{ op: 'upsert', kind: 'assets', entity: { id, name, file: `${id}.${ext}`, mime: img.mime, hash: img.hash, width: img.width, height: img.height, prompt, alt } }])
-              const media = opts.images!.read(img.hash)
-              return caps.images && media ? withMedia(`${text}\n图片见附件（${img.width ?? '?'}×${img.height ?? '?'}）。摆热区前先看清物件的位置。`, [media]) : text
+              if (!caps.images) return text
+              const grid = await opts.images!.view?.(img.hash, { grid: true })
+              const media = grid ?? opts.images!.read(img.hash)
+              if (!media) return text
+              return withMedia(`${text}\n图片见附件（${img.width ?? '?'}×${img.height ?? '?'}）${grid ? '，叠了百分比网格（刻度是原图上的百分比）' : ''}。摆热区前先用刻度量出物件的位置；页面写好后用 preview_page 看在手机上实际的样子。`, [media])
             },
           }),
           ...(opts.images.layer
@@ -404,23 +466,39 @@ export function assistantTools(
                     const r = await opts.images!.layer!(b.hash, what, opts.signal)
                     const pos = { of: base, left: r.left, top: r.top, width: r.width_pct }
                     const text = propose(`生成图层「${name}」`, [{ op: 'upsert', kind: 'assets', entity: { id, name, file: `${id}.png`, mime: r.mime, hash: r.hash, width: r.width, height: r.height, prompt: what, alt: `叠在「${b.name}」上的图层：${what}`, layer: pos } }])
-                    const place = `在原图上的位置：left ${r.left}%、top ${r.top}%、width ${r.width_pct}%（高度按图片比例自动）。页面里放在原图的同一个容器（position: relative，和原图一样大）里：<img src="asset:${id}" style="position:absolute;left:${r.left}%;top:${r.top}%;width:${r.width_pct}%" data-show-if="…">。物件图层放在光照图层上面。`
+                    const place = `在原图上的位置：left ${r.left}%、top ${r.top}%、width ${r.width_pct}%（高度按图片比例自动）。页面里放在原图的同一个容器（position: relative，和原图一样大）里：<img src="asset:${id}" style="position:absolute;left:${r.left}%;top:${r.top}%;width:${r.width_pct}%" data-show-if="…">。不要再给它加 clip-path 或改位置、大小：原样叠上去就和原图对齐。物件图层放在光照图层上面。`
+                    const quality = `图层占原图 ${r.area}% 的面积；图像模型在别处的零星重绘（占 ${r.outside}%）已经去掉，不在图层里。试了 ${r.tries} 次。`
+                    if (!caps.images) return `${text}\n${place}\n${quality}`
+                    const c = await opts.images!.compose?.(b.hash, r.hash, pos)
+                    if (c) return withMedia(`${text}\n${place}\n${quality}\n附件是叠回原图的效果：第一张是整张图（红色虚线框是图层范围），第二张是这块放大（带网格，刻度是原图上的百分比）。看一下东西放得对不对、和周围接不接得上；不对就换个说法重新生成，不要在页面里裁图层。`, [c.full, c.zoom])
                     const media = opts.images!.read(r.hash)
-                    return caps.images && media ? withMedia(`${text}\n${place}\n（试了 ${r.tries} 次）`, [media]) : `${text}\n${place}`
+                    return media ? withMedia(`${text}\n${place}\n${quality}`, [media]) : `${text}\n${place}\n${quality}`
                   },
                 }),
               }
             : {}),
           view_asset: tool({
-            description: '看一张素材图片（摆热区、写 alt 前先看）',
-            input: z.object({ id: z.string() }),
-            run: ({ id }) => {
-              const a = cur().assets.find((x) => x.id === id)
+            description:
+              '看一张素材图片（摆热区、写 alt 前先看）。grid（默认开）叠百分比网格，刻度是原图上的百分比，量位置用；crop 裁出一块放大看细节（百分比，例如 { left: 60, top: 60, width: 40, height: 25 }），刻度仍是原图上的百分比。图层素材会叠回原图给你看。',
+            input: z.object({ id: z.string(), grid: z.boolean().default(true), crop: boxSchema.optional() }),
+            run: async ({ id, grid, crop }) => {
+              const d = cur()
+              const a = d.assets.find((x) => x.id === id)
               if (!a) throw new Error(`没有素材「${id}」`)
               if (!caps.images) return `当前模型看不了图片。素材说明：${a.alt || '（没有写）'}`
+              const head = `素材「${a.name}」（${a.width ?? '?'}×${a.height ?? '?'}）`
+              const base = a.layer ? d.assets.find((x) => x.id === a.layer!.of) : undefined
+              if (a.layer && base && !crop && opts.images!.compose) {
+                const c = await opts.images!.compose(base.hash, a.hash, a.layer)
+                if (c) return withMedia(`${head}：叠在「${base.name}」上的图层，位置 left ${a.layer.left}%、top ${a.layer.top}%、width ${a.layer.width}%（范围 ${c.box.left}–${Math.round((c.box.left + c.box.width) * 10) / 10}% × ${c.box.top}–${Math.round((c.box.top + c.box.height) * 10) / 10}%）。第一张是叠回原图的整张图（红色虚线框是图层范围），第二张是这块放大。`, [c.full, c.zoom])
+              }
+              if ((grid || crop) && opts.images!.view) {
+                const v = await opts.images!.view(a.hash, { grid, crop })
+                if (v) return withMedia(`${head}，${v.note}`, [v])
+              }
               const media = opts.images!.read(a.hash)
               if (!media) throw new Error('图片文件不见了')
-              return withMedia(`素材「${a.name}」（${a.width ?? '?'}×${a.height ?? '?'}）`, [media])
+              return withMedia(head, [media])
             },
           }),
         }
@@ -470,6 +548,8 @@ export async function runAssistant(opts: {
   onPropose: (p: Proposal) => ProposeResult
   onReject?: (p: RejectedProposal) => void
   images?: ImageTools
+  /** 页面截图（服务端无头浏览器）；没有时 Agent 没有 preview_page */
+  preview?: PreviewPage
   attachments?: AttachmentSource
   outputs?: OutputStore
   rulesets?: RulePack[]
@@ -478,7 +558,7 @@ export async function runAssistant(opts: {
 }) {
   // 有附件时要读文档、可能分几次提案；查资料、跑脚本也要多走几步
   const maxSteps = opts.attachments?.list().length ? 24 : 16
-  const tools = assistantTools(opts.doc, opts.onPropose, opts.attachments, { caps: opts.model.caps, outputs: opts.outputs, rulesets: opts.rulesets, onReject: opts.onReject, images: opts.images, signal: opts.signal })
+  const tools = assistantTools(opts.doc, opts.onPropose, opts.attachments, { caps: opts.model.caps, outputs: opts.outputs, rulesets: opts.rulesets, onReject: opts.onReject, images: opts.images, preview: opts.preview, signal: opts.signal })
   const store = opts.outputs
   const budget = windowOf(opts.model) * 0.85 - estimateTokens(ASSISTANT_SYSTEM)
   return runAgent({

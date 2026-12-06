@@ -16,6 +16,8 @@ import { z } from 'zod'
 import { type AttachmentInfo, Conflict, type Db, driftLabel, ImportError, NotFound, threadTitle } from './db'
 import { attachmentSource, inlineAttachments } from './attach'
 import { extractLayer } from './layer'
+import { composeLayer, viewImage } from './imgview'
+import { previewPage, type PreviewDeps } from './preview'
 import { ExtractError, extract, MAX_UPLOAD } from './extract'
 import { eventParts, legacyParts, type Part, type PlayMessage, replaceText, timelineParts } from './parts'
 
@@ -100,6 +102,11 @@ export function createApp(opts: AppOptions) {
     const ref = roles().image
     return ref ? imageModelFor(ref, allProviders(), envKeyOf) : null
   }
+  /** 页面预览截图：素材从数据库读，库从依赖里读 */
+  const previewDeps: PreviewDeps = {
+    blob: (hash) => db.blob(hash),
+    vendor: (name) => (VENDOR[name] ? new Uint8Array(readFileSync(VENDOR[name])) : null),
+  }
   /** 给 Agent 的生图工具：生成 → 存 blob → 返回 hash（没配图像模型时 Agent 没有这个工具） */
   const imageTools = (): ImageTools | undefined => {
     const m = imageModel()
@@ -114,6 +121,19 @@ export function createApp(opts: AppOptions) {
       read: (hash) => {
         const b = db.blob(hash)
         return b ? { mediaType: b.mime, data: b.data } : null
+      },
+      view: async (hash, o) => {
+        const b = db.blob(hash)
+        if (!b) return null
+        const v = await viewImage(b.data, o)
+        return { mediaType: 'image/png', data: v.png, note: v.note }
+      },
+      compose: async (baseHash, layerHash, pos) => {
+        const b = db.blob(baseHash)
+        const l = db.blob(layerHash)
+        if (!b || !l) return null
+        const c = await composeLayer(b.data, l.data, pos)
+        return { full: { mediaType: 'image/png', data: c.full }, zoom: { mediaType: 'image/png', data: c.zoom }, box: c.box }
       },
       ...(m.edit
         ? {
@@ -133,11 +153,16 @@ export function createApp(opts: AppOptions) {
                 try {
                   const img = await m.edit!({ data: b.data, mime: b.mime }, editPrompt(what), { aspect, signal })
                   const l = await extractLayer(b.data, img.data)
-                  if (l.outside > 0.5) {
-                    last = `模型把改动区域以外也重画了（${l.outside}% 的像素变了）`
+                  // 别处零星的重绘已经不进图层；整张图都变了（构图换了）或者改动散得到处都是，就重来
+                  if (l.outside > 20) {
+                    last = `模型把整张图重画了（图层以外 ${l.outside}% 的像素变了）`
                     continue
                   }
-                  return { hash: db.putBlob(l.png, 'image/png'), mime: 'image/png', width: l.width, height: l.height, left: l.left, top: l.top, width_pct: l.widthPct, tries }
+                  if (l.area > 60) {
+                    last = `改动散得太开（图层占了原图 ${l.area}% 的面积），不像只改了一处`
+                    continue
+                  }
+                  return { hash: db.putBlob(l.png, 'image/png'), mime: 'image/png', width: l.width, height: l.height, left: l.left, top: l.top, width_pct: l.widthPct, area: l.area, outside: l.outside, tries }
                 } catch (e) {
                   if (signal?.aborted) throw e
                   last = e instanceof Error ? e.message.slice(0, 300) : String(e)
@@ -569,6 +594,7 @@ export function createApp(opts: AppOptions) {
           proposed.push(db.addChangeset(sid, p.summary, p.changes, [], { error: p.error }))
         },
         images: imageTools(),
+        preview: (d, req, signal) => previewPage(d, req, previewDeps, signal),
         onPropose: (p: Proposal) => {
           const id = db.addChangeset(sid, p.summary, p.changes, p.diff, { base: p.base })
           proposed.push(id)

@@ -10,8 +10,13 @@ export interface Layer {
   left: number
   top: number
   widthPct: number
-  /** 改动区域以外，变化明显的像素占多少（百分比）：大说明模型把别处也重画了 */
+  /** 图层以外，变化明显的像素占多少（百分比）：大说明模型把别处也重画了（这些重绘不进图层） */
   outside: number
+  /** 图层外框占原图面积的百分比 */
+  area: number
+  /** 图层由几块改动组成；丢掉了几块（零星的重绘） */
+  parts: number
+  dropped: number
 }
 
 const raw = async (img: Uint8Array, w?: number, h?: number) => {
@@ -44,7 +49,89 @@ function blur(src: Float32Array, w: number, h: number, r: number): Float32Array 
   return out
 }
 
-/** 抠图层。改动太小（模型没改）时抛错 */
+/** 二值图的连通块（4 邻接）：每块的像素数和外框 */
+function components(mask: Uint8Array, w: number, h: number): { label: Int32Array; parts: { id: number; area: number; x0: number; y0: number; x1: number; y1: number }[] } {
+  const label = new Int32Array(w * h)
+  const parts: { id: number; area: number; x0: number; y0: number; x1: number; y1: number }[] = []
+  const stack = new Int32Array(w * h)
+  for (let i = 0; i < w * h; i++) {
+    if (!mask[i] || label[i]) continue
+    const id = parts.length + 1
+    const p = { id, area: 0, x0: w, y0: h, x1: -1, y1: -1 }
+    let sp = 0
+    stack[sp++] = i
+    label[i] = id
+    while (sp) {
+      const j = stack[--sp]
+      const x = j % w
+      const y = (j - x) / w
+      p.area++
+      if (x < p.x0) p.x0 = x
+      if (x > p.x1) p.x1 = x
+      if (y < p.y0) p.y0 = y
+      if (y > p.y1) p.y1 = y
+      const push = (k: number) => {
+        if (mask[k] && !label[k]) {
+          label[k] = id
+          stack[sp++] = k
+        }
+      }
+      if (x > 0) push(j - 1)
+      if (x < w - 1) push(j + 1)
+      if (y > 0) push(j - w)
+      if (y < h - 1) push(j + w)
+    }
+    parts.push(p)
+  }
+  return { label, parts }
+}
+
+/** 填洞：外框 [x0..x1]×[y0..y1] 里，从边上走不到的空白（被围住的）填成 1 */
+function fillHoles(m: Float32Array, w: number, h: number, x0: number, y0: number, x1: number, y1: number): Float32Array {
+  const out = Float32Array.from(m)
+  const reach = new Uint8Array(w * h)
+  const stack: number[] = []
+  const seed = (x: number, y: number) => {
+    const i = y * w + x
+    if (!m[i] && !reach[i]) {
+      reach[i] = 1
+      stack.push(i)
+    }
+  }
+  for (let x = x0; x <= x1; x++) {
+    seed(x, y0)
+    seed(x, y1)
+  }
+  for (let y = y0; y <= y1; y++) {
+    seed(x0, y)
+    seed(x1, y)
+  }
+  while (stack.length) {
+    const i = stack.pop()!
+    const x = i % w
+    const y = (i - x) / w
+    if (x > x0) seed(x - 1, y)
+    if (x < x1) seed(x + 1, y)
+    if (y > y0) seed(x, y - 1)
+    if (y < y1) seed(x, y + 1)
+  }
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (!m[y * w + x] && !reach[y * w + x]) out[y * w + x] = 1
+  return out
+}
+
+/** 二值图膨胀 / 腐蚀（方形核，半径 r），用盒式模糊实现 */
+const dilate = (m: Float32Array, w: number, h: number, r: number) => blur(m, w, h, r).map((v) => (v > 1e-4 ? 1 : 0))
+const erode = (m: Float32Array, w: number, h: number, r: number) => blur(m, w, h, r).map((v) => (v > 0.9999 ? 1 : 0))
+
+/**
+ * 抠图层。改动太小（模型没改）时抛错。
+ *
+ * 图像模型改图时，常常把整张图的线条也轻微重画一遍（冰箱、挂架的轮廓挪了一两个像素）。
+ * 逐像素比，这些细线和真正的改动混在一起：外框会撑满整张图，叠回去是一圈圈残影。所以：
+ * 1. 只看明显的改动（差 > 40），先「开运算」（腐蚀再膨胀）去掉细线，剩下成块的改动；
+ * 2. 把相近的碎块连起来，取最大的一块，和面积不小于它 35% 的块（例如开灯时灯和光斑），再把和它们连着的细描边接回来；
+ * 3. 图层的透明度只在这些块附近才有，别处的重绘一律透明；轮廓围住的部分整块不透明（白碗放在米色台面上也不会半透明）。
+ */
 export async function extractLayer(base: Uint8Array, edited: Uint8Array): Promise<Layer> {
   const a = await raw(base)
   const { width: w, height: h } = a
@@ -56,28 +143,92 @@ export async function extractLayer(base: Uint8Array, edited: Uint8Array): Promis
     const o = i * 3
     d[i] = Math.max(Math.abs(a.data[o] - b.data[o]), Math.abs(a.data[o + 1] - b.data[o + 1]), Math.abs(a.data[o + 2] - b.data[o + 2]))
   }
-  // 主体：模糊后仍然明显的地方（零星的重绘噪点会被抹平）
-  const sm = blur(d, w, h, 8)
+  const long = Math.max(w, h)
+  const strong = new Float32Array(px)
+  for (let i = 0; i < px; i++) strong[i] = d[i] > 40 ? 1 : 0
+  // 开运算：宽度不到 ~1% 长边的线条（重绘的轮廓）去掉
+  const r = Math.max(2, Math.round(long * 0.004))
+  const core = dilate(erode(strong, w, h, r), w, h, r)
+  // 相近的碎块连起来（一碗面的碗、蛋、热气是几块）
+  const joined = dilate(core, w, h, Math.round(long * 0.012))
+  const { label, parts } = components(Uint8Array.from(joined), w, h)
+  if (!parts.length) throw new Error('图几乎没有变化：模型没有按要求改')
+  // 块的大小按里面真正改动的像素算，不按膨胀后的
+  const size = new Float64Array(parts.length + 1)
+  for (let i = 0; i < px; i++) if (core[i] && label[i]) size[label[i]]++
+  const biggest = Math.max(...size)
+  if (biggest < px * 0.0005) throw new Error('图几乎没有变化：模型没有按要求改')
+  const kept = new Set(parts.filter((p) => size[p.id] >= biggest * 0.35).map((p) => p.id))
+  // 再把和选中块连着的明显改动接回来（碗的细描边在开运算时被当成细线去掉了，但它是碗的一部分）：
+  // 从选中块出发，沿着明显改动的像素走（隔几个像素的空隙也跨得过去），只在选中块附近（外扩长边的 2.5%）走，免得顺着重画的长线走遍整张图
+  let wx0 = w
+  let wy0 = h
+  let wx1 = -1
+  let wy1 = -1
+  for (const p of parts)
+    if (kept.has(p.id)) {
+      wx0 = Math.min(wx0, p.x0)
+      wy0 = Math.min(wy0, p.y0)
+      wx1 = Math.max(wx1, p.x1)
+      wy1 = Math.max(wy1, p.y1)
+    }
+  const reach = Math.round(long * 0.025)
+  wx0 = Math.max(0, wx0 - reach)
+  wy0 = Math.max(0, wy0 - reach)
+  wx1 = Math.min(w - 1, wx1 + reach)
+  wy1 = Math.min(h - 1, wy1 + reach)
+  const path = dilate(strong, w, h, Math.max(1, Math.round(long * 0.006)))
+  const sel = new Float32Array(px)
+  const stack: number[] = []
+  for (let i = 0; i < px; i++)
+    if (label[i] && kept.has(label[i]) && (core[i] || strong[i])) {
+      sel[i] = 1
+      stack.push(i)
+    }
+  while (stack.length) {
+    const i = stack.pop()!
+    const x = i % w
+    const y = (i - x) / w
+    const go = (k: number, kx: number, ky: number) => {
+      if (!sel[k] && path[k] && kx >= wx0 && kx <= wx1 && ky >= wy0 && ky <= wy1) {
+        sel[k] = 1
+        stack.push(k)
+      }
+    }
+    if (x > 0) go(i - 1, x - 1, y)
+    if (x < w - 1) go(i + 1, x + 1, y)
+    if (y > 0) go(i - w, x, y - 1)
+    if (y < h - 1) go(i + w, x, y + 1)
+  }
   let x0 = w
   let y0 = h
   let x1 = -1
   let y1 = -1
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++)
-      if (sm[y * w + x] > 22) {
+      if (sel[y * w + x]) {
         if (x < x0) x0 = x
         if (x > x1) x1 = x
         if (y < y0) y0 = y
         if (y > y1) y1 = y
       }
-  if (x1 < 0) throw new Error('图几乎没有变化：模型没有按要求改')
-  const pad = Math.round(Math.max(w, h) * 0.03)
+  const pad = Math.round(long * 0.03)
   x0 = Math.max(0, x0 - pad)
   y0 = Math.max(0, y0 - pad)
   x1 = Math.min(w - 1, x1 + pad)
   y1 = Math.min(h - 1, y1 + pad)
+  // 保留区：选中的部分，再往外放一点并羽化（热气、阴影这类淡的边缘留得住）
+  const keep = blur(dilate(sel, w, h, Math.round(pad * 0.5)), w, h, Math.round(pad * 0.5))
   let changedOut = 0
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if ((x < x0 || x > x1 || y < y0 || y > y1) && d[y * w + x] > 40) changedOut++
+  for (let i = 0; i < px; i++) if (keep[i] < 0.01 && d[i] > 40) changedOut++
+  // 实心区：明显改动围起来的部分（碗的轮廓围住的碗身）。碗身和台面颜色接近时逐像素差很小，
+  // 只按差值算透明度会让东西变半透明、透出后面的葱；所以先把轮廓「闭合」（膨胀再腐蚀），再把围住的洞填满，整块不透明
+  const close = Math.max(2, Math.round(long * 0.006))
+  const solidSeed = new Float32Array(px)
+  for (let i = 0; i < px; i++) solidSeed[i] = sel[i] && strong[i] ? 1 : 0
+  const closed = erode(dilate(solidSeed, w, h, close), w, h, close)
+  const solid = fillHoles(closed, w, h, x0, y0, x1, y1)
+  const solidSoft = blur(erode(solid, w, h, 1), w, h, 2)
   // 软遮罩：差得越多越不透明；先扩一点再模糊，边缘羽化；区域边上再淡出，不留硬边
   const m = new Float32Array(px)
   for (let i = 0; i < px; i++) m[i] = Math.min(1, Math.max(0, (d[i] - 12) / 30))
@@ -96,9 +247,20 @@ export async function extractLayer(base: Uint8Array, edited: Uint8Array): Promis
       rgba[o] = b.data[si * 3]
       rgba[o + 1] = b.data[si * 3 + 1]
       rgba[o + 2] = b.data[si * 3 + 2]
-      rgba[o + 3] = Math.round(255 * soft[si] * edge)
+      rgba[o + 3] = Math.round(255 * Math.max(soft[si] * Math.min(1, keep[si]), solidSoft[si]) * edge)
     }
   const png = await sharp(rgba, { raw: { width: cw, height: ch, channels: 4 } }).png({ compressionLevel: 9 }).toBuffer()
   const r2 = (n: number) => Math.round(n * 10) / 10
-  return { png: new Uint8Array(png), width: cw, height: ch, left: r2((x0 / w) * 100), top: r2((y0 / h) * 100), widthPct: r2((cw / w) * 100), outside: r2((changedOut / px) * 100) }
+  return {
+    png: new Uint8Array(png),
+    width: cw,
+    height: ch,
+    left: r2((x0 / w) * 100),
+    top: r2((y0 / h) * 100),
+    widthPct: r2((cw / w) * 100),
+    outside: r2((changedOut / px) * 100),
+    area: r2(((cw * ch) / px) * 100),
+    parts: kept.size,
+    dropped: parts.length - kept.size,
+  }
 }
