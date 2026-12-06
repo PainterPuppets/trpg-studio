@@ -37,7 +37,7 @@ h1 { font-size: 20px; } h2 { font-size: 17px; } h3 { font-size: 15px; }
 .chip.red { color: var(--red); border-color: #5a332c; }
 button.chip { cursor: pointer; }
 
-.btn { font-size: 13px; color: var(--text); background: #18251f; border: 1px solid var(--line2); border-radius: 8px; padding: 6px 12px; min-height: 36px; cursor: pointer; }
+.btn { font-size: 13px; color: var(--text); background: #18251f; border: 1px solid var(--line2); border-radius: 8px; padding: 6px 12px; min-height: 36px; cursor: pointer; white-space: nowrap; }
 .btn:hover:not(:disabled) { border-color: #3f5a51; background: #1c2b25; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.primary { background: var(--brass); border-color: var(--brass); color: #15110a; font-weight: 600; }
