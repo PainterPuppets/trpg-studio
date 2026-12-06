@@ -135,6 +135,7 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
   · 页面片段（kind: "part"）：多个页面共用的部分（手机外框、聊天逻辑、每个场景都有的按钮）写成片段，别的页面用 <studio-part name="片段id">本页内容</studio-part> 引用；片段里 <studio-slot></studio-slot> 的位置放「本页内容」，片段里也能再引用片段。拼页面时展开，改片段所有引用它的页面一起变。片段不能单独打开、不能当开局页、不能 data-goto 过去。同样的 HTML 出现在两个以上页面时，抽成片段。
   · 按状态显示 / 隐藏：data-show-if="条件" / data-hide-if="条件"，条件是动作 id（做过了）或玩家看得到的变量名（为真），前面加 ! 取反；也可以比较：food<2、npc.mom.hunger>=60。平台在状态变化时自动切换，不用写脚本。只给主持人看的变量（visibility: gm）页面读不到。
   · 场景里的东西随状态出现、变化（放下的信、打开的门、亮起的灯）：用 make_layer 从场景图生成图层（透明背景，带它在原图上的位置），放在原图的同一个容器里，配 data-show-if。不要用 CSS 色块或 emoji 冒充画面里的东西。
+  · 角色立绘不要画进场景图，也不要用 make_layer 在场景图上加人：用 generate_image 单独生成一张立绘（竖构图、半身或全身、纯色背景、不带场景），在页面上单独显示（比如对话框旁边，像视觉小说）。表情差分（平常 / 笑 / 害羞……）用 make_layer 在这张立绘上框住脸部生成，每个表情一个图层，叠在立绘上按变量显示，这样几个表情是同一个人、同一身衣服。
   · 可点的元素用属性标注，平台自动接好点击：data-action="动作id"（执行动作，带参数的动作加 data-arg-参数名="值"，例如 data-arg-who="mom"）、data-goto="页面id 或 地点id"（换页面、走过去）；每个可点或可能被单独修改的元素都要有唯一的 data-el="元素id"，作者在编辑器里点它就能把它交给你改。
   · 图片写 src="asset:素材id"，CSS 里写 url(asset:素材id)，平台会换成真实地址。场景页的背景图上放按钮：用一个 position:relative 的容器包住图片，按钮 position:absolute，left/top/width/height 用百分比，这样换屏幕尺寸也对得上。
     场景页的骨架：<div class="bg"><img class="base" src="asset:背景"> 图层… 按钮…</div>。铺满容器的样式只写给底图（.bg > img.base { width: 100%; height: 100% }），图层写 .layer { position: absolute; height: auto }，不要写 .bg > img 这种会套到所有图片上的规则。
@@ -534,7 +535,7 @@ export function assistantTools(
             ? {
                 make_layer: tool({
                   description:
-                    '从一张场景图生成「图层」：在原图上只改一处（放上一样东西、打开一扇门、灯亮起来），存成透明背景的图，并给出它在原图上的位置。页面里把它按位置叠在原图上、配 data-show-if 按状态显示，就能做到「点了放下信，书桌上出现一封信」。box 是要改的范围（原图百分比，先用 view_asset 的网格量好）：只把这一块交给图像模型改，改完缝回原图，box 以外完全不变。box 要框住新东西本身和它的影子、光晕，留一点余量，但不要大到包进无关的物件；东西多大由 box 决定（box 越小东西越小）。作为一份「新增素材」提案。要几十秒。',
+                    '从一张图生成「图层」：在原图上只改一处（场景里放上一样东西、打开一扇门、灯亮起来；立绘上换一个表情），存成透明背景的图，并给出它在原图上的位置。页面里把它按位置叠在原图上、配 data-show-if 按状态显示，就能做到「点了放下信，书桌上出现一封信」。box 是要改的范围（原图百分比，先用 view_asset 的网格量好）：只把这一块交给图像模型改，改完缝回原图，box 以外完全不变。box 要框住新东西本身和它的影子、光晕，留一点余量，但不要大到包进无关的物件；东西多大由 box 决定（box 越小东西越小）。作为一份「新增素材」提案。要几十秒。',
                   input: z.object({
                     id: z.string().describe('图层素材 id，例如 living-room-snack'),
                     name: z.string().describe('名字，例如「书房 · 书桌上的信」'),

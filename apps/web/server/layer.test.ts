@@ -97,10 +97,10 @@ describe('裁一块改、再缝回去（Crop & Stitch）', () => {
     expect(diff.equals(orig)).toBe(false)
   })
 
-  it('缝回：只有 box 这一块（加羽化边），模型整体偏的色按外圈对齐回来；外圈变化小、box 里变化大', async () => {
+  it('缝回：box 里只留新画的东西（模型顺手重画的背景不进图层），模型整体偏的色按外圈对齐回来', async () => {
     const base = await img()
     const p = await planCrop(base, { left: 25, top: 50, width: 30, height: 10 })
-    // 「模型的结果」：裁出来的那块整体偏亮 12，box 里画一个红块
+    // 「模型的结果」：裁出来的那块整体偏亮 12；box 里画一个红块，红块旁边的背景也被「重画」得再亮 18
     const crop = await sharp(p.crop).removeAlpha().raw().toBuffer({ resolveWithObject: true })
     const k = crop.info.width / p.win.width
     const out = Buffer.from(crop.data)
@@ -109,19 +109,26 @@ describe('裁一块改、再缝回去（Crop & Stitch）', () => {
         const o = (yy * crop.info.width + xx) * 3
         const gx = p.win.left + xx / k
         const gy = p.win.top + yy / k
-        const inside = gx >= 110 && gx < 210 && gy >= 410 && gy < 470
-        for (let c = 0; c < 3; c++) out[o + c] = inside ? [220, 30, 30][c] : Math.min(255, out[o + c] + 12)
+        const red = gx >= 110 && gx < 170 && gy >= 410 && gy < 470
+        const inBox = gx >= 100 && gx < 220 && gy >= 400 && gy < 480
+        for (let c = 0; c < 3; c++) out[o + c] = red ? [220, 30, 30][c] : Math.min(255, out[o + c] + 12 + (inBox ? 18 : 0))
       }
     const edited = await sharp(out, { raw: { width: crop.info.width, height: crop.info.height, channels: 3 } }).png().toBuffer()
     const l = await stitchLayer(base, new Uint8Array(edited), p)
     expect(l.drift).toBeLessThan(3)
-    expect(l.change).toBeGreaterThan(40)
-    // 位置：box 外扩羽化宽度（box 短边 80 的 12% ≈ 10px）
-    expect(l.left).toBeCloseTo(((100 - 10) / W) * 100, 0)
-    expect(l.widthPct).toBeCloseTo(((120 + 20) / W) * 100, 0)
+    expect(l.change).toBeGreaterThan(20)
+    // 图层只框住红块附近，不是整个 box
+    const lx = (l.left / 100) * W
+    const lw = (l.widthPct / 100) * W
+    expect(lx).toBeGreaterThan(90)
+    expect(lx).toBeLessThanOrEqual(110)
+    expect(lx + lw).toBeGreaterThanOrEqual(170)
+    expect(lx + lw).toBeLessThan(205)
     const { data, info } = await sharp(l.png).raw().toBuffer({ resolveWithObject: true })
-    const at = (x: number, y: number) => data[(y * info.width + x) * 4 + 3]
-    expect(at(Math.round(info.width / 2), Math.round(info.height / 2))).toBe(255)
-    expect(at(0, 0)).toBeLessThan(40)
+    const alphaAt = (gx: number, gy: number) => data[((gy - Math.round((l.top / 100) * H)) * info.width + (gx - Math.round(lx))) * 4 + 3]
+    expect(alphaAt(140, 440)).toBe(255)
+    // 红块外、box 里被重画的背景：透明
+    expect(alphaAt(Math.round(lx + lw) - 2, 440)).toBeLessThan(60)
   })
+
 })

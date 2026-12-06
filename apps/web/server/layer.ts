@@ -132,10 +132,13 @@ const erode = (m: Float32Array, w: number, h: number, r: number) => blur(m, w, h
  * 2. 把相近的碎块连起来，取最大的一块，和面积不小于它 35% 的块（例如开灯时灯和光斑），再把和它们连着的细描边接回来；
  * 3. 图层的透明度只在这些块附近才有，别处的重绘一律透明；轮廓围住的部分整块不透明（白碗放在米色台面上也不会半透明）。
  */
-export async function extractLayer(base: Uint8Array, edited: Uint8Array): Promise<Layer> {
-  const a = await raw(base)
-  const { width: w, height: h } = a
-  const b = await raw(edited, w, h)
+/**
+ * 改动的透明度：明显改动成块的部分（和它连着的细描边、被它围住的部分）不透明，边缘羽化，别处透明。
+ * softLo：差值低于它的像素不算改动（模型轻微调了色调、重画了木纹，不要带进图层）
+ */
+function objectAlpha(adata: Buffer, bdata: Buffer, w: number, h: number, softLo: number) {
+  const a = { data: adata }
+  const b = { data: bdata }
   const px = w * h
   // 每个像素三个通道里最大的差
   const d = new Float32Array(px)
@@ -231,10 +234,21 @@ export async function extractLayer(base: Uint8Array, edited: Uint8Array): Promis
   const solidSoft = blur(erode(solid, w, h, 1), w, h, 2)
   // 软遮罩：差得越多越不透明；先扩一点再模糊，边缘羽化；区域边上再淡出，不留硬边
   const m = new Float32Array(px)
-  for (let i = 0; i < px; i++) m[i] = Math.min(1, Math.max(0, (d[i] - 12) / 30))
+  for (let i = 0; i < px; i++) m[i] = Math.min(1, Math.max(0, (d[i] - softLo) / 30))
   const grown = blur(m, w, h, 2)
   for (let i = 0; i < px; i++) grown[i] = Math.min(1, grown[i] * 2.2)
   const soft = blur(grown, w, h, 2)
+  const alpha = new Float32Array(px)
+  for (let i = 0; i < px; i++) alpha[i] = Math.max(soft[i] * Math.min(1, keep[i]), solidSoft[i])
+  return { alpha, x0, y0, x1, y1, pad, changedOut, kept, parts }
+}
+
+export async function extractLayer(base: Uint8Array, edited: Uint8Array): Promise<Layer> {
+  const a = await raw(base)
+  const { width: w, height: h } = a
+  const b = await raw(edited, w, h)
+  const { alpha, x0, y0, x1, y1, pad, changedOut, kept, parts } = objectAlpha(a.data, b.data, w, h, 12)
+  const px = w * h
   const cw = x1 - x0 + 1
   const ch = y1 - y0 + 1
   const fade = Math.max(4, Math.round(pad * 0.6))
@@ -247,7 +261,7 @@ export async function extractLayer(base: Uint8Array, edited: Uint8Array): Promis
       rgba[o] = b.data[si * 3]
       rgba[o + 1] = b.data[si * 3 + 1]
       rgba[o + 2] = b.data[si * 3 + 2]
-      rgba[o + 3] = Math.round(255 * Math.max(soft[si] * Math.min(1, keep[si]), solidSoft[si]) * edge)
+      rgba[o + 3] = Math.round(255 * alpha[si] * edge)
     }
   const png = await sharp(rgba, { raw: { width: cw, height: ch, channels: 4 } }).png({ compressionLevel: 9 }).toBuffer()
   const r2 = (n: number) => Math.round(n * 10) / 10
@@ -352,7 +366,7 @@ export interface StitchedLayer extends Layer {
 
 /**
  * 缝回去：模型的结果缩回裁剪窗口大小，按 box 外圈（应该没变的地方）把颜色对齐原图（模型常常整体偏一点色），
- * 图层 = box 这一块，边缘往外羽化（ComfyUI 的 blend_pixels：mask 先扩再模糊），box 以外透明
+ * 图层 = box 里新画的东西（逐像素和原图比，成块的改动），边缘羽化；box 里被顺手重画的背景、box 以外都透明
  */
 export async function stitchLayer(base: Uint8Array, edited: Uint8Array, plan: CropPlan): Promise<StitchedLayer> {
   const { win, box, W, H } = plan
@@ -410,12 +424,36 @@ export async function stitchLayer(base: Uint8Array, edited: Uint8Array, plan: Cr
   const m = new Float32Array(w * h)
   const g2 = Math.round(blend / 2)
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) m[y * w + x] = x >= ix0 - g2 && x <= ix1 + g2 && y >= iy0 - g2 && y <= iy1 + g2 ? 1 : 0
-  const mask = blur(m, w, h, g2)
-  // 图层范围：box 外扩 blend，收在窗口里
-  const lx0 = Math.max(0, ix0 - blend)
-  const ly0 = Math.max(0, iy0 - blend)
-  const lx1 = Math.min(w - 1, ix1 + blend)
-  const ly1 = Math.min(h - 1, iy1 + blend)
+  const boxMask = blur(m, w, h, g2)
+  // box 里也只留真正新画的东西：模型常把框里的背景一起重画（桌面颜色变了、桌边挪了几个像素），
+  // 整块贴回去就是一块看得出的补丁。所以框外当作没变，框里按逐像素差找出成块的改动，其余透明，背景还用原图
+  const bb = Buffer.from(b)
+  for (let i = 0; i < w * h; i++) if (boxMask[i] <= 0) for (let c = 0; c < 3; c++) bb[i * 3 + c] = a[i * 3 + c]
+  let obj: Float32Array
+  try {
+    obj = objectAlpha(a, bb, w, h, 24).alpha
+  } catch (e) {
+    if (process.env.LAYER_DEBUG) console.error(e)
+    obj = new Float32Array(w * h)
+  }
+  const mask = new Float32Array(w * h)
+  let lx0 = w
+  let ly0 = h
+  let lx1 = -1
+  let ly1 = -1
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x
+      const v = Math.min(boxMask[i], obj[i])
+      mask[i] = v
+      if (v > 1 / 255) {
+        if (x < lx0) lx0 = x
+        if (x > lx1) lx1 = x
+        if (y < ly0) ly0 = y
+        if (y > ly1) ly1 = y
+      }
+    }
+  if (lx1 < 0) throw new Error('红框里几乎没有新画的东西：模型没有按要求改')
   const cw = lx1 - lx0 + 1
   const ch = ly1 - ly0 + 1
   const rgba = Buffer.alloc(cw * ch * 4)
