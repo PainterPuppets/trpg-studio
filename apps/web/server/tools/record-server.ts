@@ -1,8 +1,8 @@
 // 录制《我的合租室友是主播》从零创作过程用的服务端：独立数据库，不预先导入试题作品和生存小样（要在录屏里从零做出来）。
-// 和产品入口一样不注入任何模型：模型设置从别的数据库复制进来（见 roommate-make.mjs 的说明）。
+// 和产品入口一样不注入任何模型：模型设置从别的数据库复制进来（见 roommate-build.mjs 的说明）。
 //
 //   pnpm --filter web build
-//   TRPG_DB=$PWD/data/roommate-rec.db PORT=8798 pnpm --filter web exec tsx server/tools/record-server.ts
+//   TRPG_DB=$PWD/data/roommate-build.db PORT=8798 pnpm --filter web exec tsx server/tools/record-server.ts
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
