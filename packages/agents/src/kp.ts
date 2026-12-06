@@ -93,6 +93,7 @@ export const KP_PROTOCOL = `你是这场文字互动故事的主持人，用中�
 - 对话页（例如私信）：你就是对话对象本人，直接用他的口吻回复，像真的聊天消息：口语、简短，可以分成几条，每条之间空一行。不写旁白，不用第二人称叙述，不写动作描写的括号，不替玩家说话。上面「叙述用第二人称、2–4 段」「到达新地点先描写」这类要求在对话页不适用。
 - 群聊、面对面（多人在场的场景页）：你同时扮演在场的几个人。每段话单独一段（段与段之间空一行），段首写「名字：」，例如「老周：你回来啦」。不是每个人每轮都要开口，按各自的性格和此刻的处境决定谁说、说几句；没在场的人不说话。面对面时可以穿插一两句很短的动作或环境描写，单独成段、不写名字（不用第二人称长篇叙述）。群聊里不写动作描写。
 - 「上次对话之后发生的事」是玩家在别的页面上做过的、引擎已经执行的事：对话对象知道就要自然地回应（不要说「系统显示」之类的话），不知道的不要提。
+- 当着别人不方便说的话（私下道谢、悄悄话、不想让第三个人知道的事）：让这个人用 send_message 发到她和玩家的私信里，当前对话里只写当着大家会说的。例如玩家在群里替阿柚解了围，群里阿柚只说一句「嗯嗯」，再 send_message 让她私信玩家道谢。
 - 「在场的人记得的」是每个人在别处（私信、群聊、当面）和玩家说过的话，只有这个人自己知道：她可以接着那些话说（私信里约好的事当面记得），别人不知道就不要表现得知道；当着别人提不提私下说的事，按她的性格和场合判断。
 `
 
@@ -119,9 +120,12 @@ export const KP_MULTI_REMINDER = '【这一轮】下面是玩家说的话。你�
 /** 主动消息的提醒：这一轮玩家没说话，是对话对象主动发消息 */
 export const KP_PROACTIVE_REMINDER =
   '【这一轮】玩家没有发消息。你是对话对象本人，按下面的提示主动给玩家发消息：口语、简短，可以分几条（空行分开），不写旁白。只写你此刻会发的话，不替玩家说话，不提「系统」「提示」。'
+/** 群里有人主动发消息：发起的人先说，其他人可以接一轮 */
+export const KP_PROACTIVE_MULTI_REMINDER =
+  '【这一轮】玩家没有发消息。按下面的提示，先由发起的人在群里发消息；群里其他人按各自的性格和此刻的处境决定要不要接话（可以都不接），只接这一轮。每段话段首写「名字：」，段与段之间空一行，不写旁白，不替玩家说话，不提「系统」「提示」。'
 /** 这一轮发给 KP 的玩家消息：本轮上下文 + 行动 */
-export const kpUserMessage = (context: string, action: string, chat: boolean | 'proactive' | 'multi' = false) =>
-  `<本轮上下文>\n${context}\n\n${chat === 'proactive' ? KP_PROACTIVE_REMINDER : chat === 'multi' ? KP_MULTI_REMINDER : chat ? KP_CHAT_REMINDER : KP_TURN_REMINDER}\n</本轮上下文>\n\n${action}`
+export const kpUserMessage = (context: string, action: string, chat: boolean | 'proactive' | 'proactive-multi' | 'multi' = false) =>
+  `<本轮上下文>\n${context}\n\n${chat === 'proactive' ? KP_PROACTIVE_REMINDER : chat === 'proactive-multi' ? KP_PROACTIVE_MULTI_REMINDER : chat === 'multi' ? KP_MULTI_REMINDER : chat ? KP_CHAT_REMINDER : KP_TURN_REMINDER}\n</本轮上下文>\n\n${action}`
 /** 从 kpUserMessage 里取回玩家的行动（脚本 KP 用） */
 export const kpAction = (text: string) => text.replace(/^<本轮上下文>[\s\S]*?<\/本轮上下文>\n\n/, '')
 
@@ -294,7 +298,7 @@ function kpTools(
   const chats = doc.pages.filter((p) => p.kind === 'chat')
   if (chats.length && opts.thread !== undefined)
     tools.send_message = tool({
-      description: `让一个 NPC 往另一个对话里发消息（${chats.map((p) => `${p.id}「${p.name}」`).join('、')}）：玩家请他去别处说一声，或者他自己该去那边说的时候用。只能发到他在的对话；就是当前这条对话的话直接回复，不用它。这一轮回复里只写当前对话里的话，那边的消息随后由他自己发出。`,
+      description: `让一个 NPC 往另一个对话里发消息（${chats.map((p) => `${p.id}「${p.name}」`).join('、')}）：玩家请他去别处说一声；他自己该去那边说；或者当着别人不方便说的话（私下道谢、悄悄话），发到他和玩家的私信里。只能发到他在的对话；就是当前这条对话的话直接回复，不用它。这一轮回复里只写当前对话里的话，那边的消息随后由他自己发出；发到群里的，群里其他人可以接一轮。`,
       input: z.object({
         as: z.string().describe('谁发：NPC id'),
         to: z.string().describe('发到哪个对话：对话页 id'),
@@ -312,7 +316,7 @@ function kpTools(
           const npc = members.find((n) => n.id === as)
           if (!npc) throw new Rejected(`「${as}」不在「${page.name}」里（成员：${members.map((n) => n.name).join('、') || '没有'}）`)
           const next = { ...s, seq: s.seq + 1 }
-          next.outbox = [...(s.outbox ?? []), { seq: next.seq, page: to, from: `send_message:${as}`, text: '', prompt: `${npc.name}主动在这条对话里发消息（只有${npc.name}说话），要说的是：${what}` }]
+          next.outbox = [...(s.outbox ?? []), { seq: next.seq, page: to, from: `send_message:${as}`, text: '', prompt: page.members.length ? `${npc.name}在群里发消息，要说的是：${what}` : `${npc.name}主动在这条对话里发消息（只有${npc.name}说话），要说的是：${what}` }]
           set(next)
           const evs: GameEvent[] = [{ type: 'chip', text: `${npc.name}去「${page.name}」发消息`, tone: 'teal' }]
           events.push(...evs)
@@ -399,10 +403,10 @@ export async function runKpTurn(opts: {
   const chat = page?.kind === 'chat' || multi
   const who = opts.player ? cur.players.find((p) => p.id === opts.player) : undefined
   const npcName = page?.npc ? (doc.npcs.find((n) => n.id === page.npc)?.name ?? page.npc) : multi ? (participants(doc, cur, page!.id).map((n) => n.name).join('、') || '在场的人') : '对方'
-  const action = opts.proactive !== undefined ? `（${npcName}主动给玩家发消息。${opts.proactive}）` : who && !chat ? `[${who.id} ${who.name}] ${opts.input}` : opts.input
+  const action = opts.proactive !== undefined ? (multi ? `（群里有人主动发消息，玩家这一轮没说话。${opts.proactive}）` : `（${npcName}主动给玩家发消息。${opts.proactive}）`) : who && !chat ? `[${who.id} ${who.name}] ${opts.input}` : opts.input
   const replay = opts.history.slice(-KP_MAX_REPLAY)
   const prefix = opts.recap ? recapBlock(opts.recap) : ''
-  const message = (replay.length ? '' : prefix) + kpUserMessage(context.text, action, opts.proactive !== undefined ? 'proactive' : multi ? 'multi' : chat)
+  const message = (replay.length ? '' : prefix) + kpUserMessage(context.text, action, opts.proactive !== undefined ? (multi ? 'proactive-multi' : 'proactive') : multi ? 'multi' : chat)
   const history: AgentMessage[] = [...replayTurns(replay, prefix), { role: 'user', text: message }]
   const sent = { replay: replay.flatMap((h) => (h.idx === undefined ? [] : [h.idx])), message }
   if (opts.peek) return { state: cur, narration: '', events: [], calls: [], context, timeline: [], sent }
