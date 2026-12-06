@@ -1,0 +1,84 @@
+<!---
+id: phone
+type: page
+title: 手机
+kind: scene
+description: 玩家的手机主屏幕：消息（和阿柚、王阿姨的聊天）、外卖（今晚的订单）。手机是拿在手里的东西：点上方空白收起，回到人所在的场景。
+--->
+
+<studio-part name="phone-shell">
+<style>
+  .screen { --screen: #1b1430; --sbar: #fff; --ink: #fff; background: radial-gradient(120% 70% at 20% 0%, #6b4bb8 0%, transparent 60%), radial-gradient(90% 60% at 100% 100%, #c2577f 0%, transparent 65%), #1b1430; }
+  .widget { margin: 18px 22px 8px; padding: 16px 18px; border-radius: 24px; background: rgba(255,255,255,.14); backdrop-filter: blur(14px); color: #fff; }
+  .widget .big { font: 200 54px/1 -apple-system, 'SF Pro Display', 'PingFang SC', sans-serif; letter-spacing: 1px; }
+  .widget .sub { margin-top: 6px; font-size: 13px; opacity: .8; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px 8px; padding: 18px 18px 0; }
+  .app { border: 0; background: none; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; color: #fff; font: 500 11.5px/1 -apple-system, 'PingFang SC', sans-serif; cursor: pointer; }
+  .icon { position: relative; width: 58px; height: 58px; border-radius: 15px; display: grid; place-items: center; font-size: 28px; box-shadow: 0 4px 12px rgba(0,0,0,.25); }
+  .app:active .icon { transform: scale(.92); filter: brightness(.85); }
+  .i-msg { background: linear-gradient(180deg, #5ee06a, #1fb83a); }
+  .i-food { background: linear-gradient(180deg, #ffd34e, #ffad1f); }
+  .i-photo { background: #fff; }
+  .i-set { background: linear-gradient(180deg, #a3a3ab, #6e6e76); }
+  .badge { position: absolute; right: -6px; top: -6px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: #ff3b30; color: #fff; font: 600 13px/22px -apple-system, sans-serif; text-align: center; }
+  .badge[hidden] { display: none; }
+  .spacer { flex: 1; }
+  .dock { margin: 0 12px 6px; padding: 12px 10px; border-radius: 30px; background: rgba(255,255,255,.16); backdrop-filter: blur(14px); display: grid; grid-template-columns: repeat(4, 1fr); }
+  .dock .app > span:not(.icon) { display: none; }
+  .wiggle { animation: wig .35s; }
+  @keyframes wig { 25% { transform: rotate(-6deg); } 75% { transform: rotate(6deg); } }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 20px 22px; border-radius: 24px 24px 0 0; background: #fff; color: #222; box-shadow: 0 -10px 30px rgba(0,0,0,.3); transform: translateY(105%); transition: transform .3s cubic-bezier(.2,.85,.25,1); z-index: 4; }
+  .sheet.open { transform: none; }
+  .sheet h3 { margin: 0 0 4px; font-size: 17px; }
+  .sheet .st { color: #1fb83a; font-weight: 600; font-size: 13px; }
+  .sheet ul { margin: 12px 0; padding: 0; list-style: none; border-top: 1px solid #eee; }
+  .sheet li { display: flex; justify-content: space-between; padding: 9px 0; border-bottom: 1px solid #f2f2f2; font-size: 14px; }
+  .sheet .note { color: #888; font-size: 12.5px; }
+  .sheet button { margin-top: 12px; width: 100%; border: 0; border-radius: 12px; padding: 11px; background: #f2f2f4; font: 600 15px/1 -apple-system, 'PingFang SC', sans-serif; color: #333; cursor: pointer; }
+</style>
+      <div class="widget" data-el="widget"><div class="big" id="bigclock">22:30</div><div class="sub" id="sub">隔壁的直播还没结束</div></div>
+      <div class="grid">
+        <button class="app" data-goto="messages" data-el="app-messages"><span class="icon i-msg">💬<b class="badge" id="badge" hidden></b></span><span>消息</span></button>
+        <button class="app" id="app-food" data-el="app-food"><span class="icon i-food">🛵</span><span>外卖</span></button>
+        <button class="app deco" data-el="app-photo"><span class="icon i-photo">🌼</span><span>相册</span></button>
+        <button class="app deco" data-el="app-settings"><span class="icon i-set">⚙️</span><span>设置</span></button>
+      </div>
+      <div class="spacer"></div>
+      <div class="dock">
+        <button class="app deco" data-el="dock-phone"><span class="icon i-msg" style="background:linear-gradient(180deg,#6ee27a,#2bbd48)">📞</span><span>电话</span></button>
+        <button class="app" data-goto="messages" data-el="dock-messages"><span class="icon i-msg">💬</span><span>消息</span></button>
+        <button class="app deco" data-el="dock-camera"><span class="icon i-set" style="background:linear-gradient(180deg,#d9d9de,#9d9da5)">📷</span><span>相机</span></button>
+        <button class="app deco" data-el="dock-music"><span class="icon" style="background:linear-gradient(180deg,#ff6a7f,#f2304e)">🎵</span><span>音乐</span></button>
+      </div>
+      <div class="sheet" id="sheet" data-el="food-sheet">
+        <h3>今晚的订单</h3>
+        <div class="st">已送达 · 放在门口</div>
+        <ul>
+          <li><span>干炒牛河（加辣）</span><span>× 1</span></li>
+          <li><span>冰可乐</span><span>× 1</span></li>
+        </ul>
+        <div class="note">收货人：阿柚 · 备注：放门口别敲门，在直播 🙏</div>
+        <button id="sheet-close" data-el="food-close">好</button>
+      </div>
+<script>
+  function draw() {
+    const s = studio.state || {}
+    const t = s.time || '22:30'
+    document.getElementById('bigclock').textContent = t
+    const h = Number(t.slice(0, 2))
+    document.getElementById('sub').textContent = h >= 1 && h < 5 ? '隔壁安静下来了' : '隔壁的直播还没结束'
+    const n = (s.threads || []).reduce((a, x) => a + (x.unread || 0), 0)
+    const b = document.getElementById('badge')
+    b.hidden = !n
+    b.textContent = n > 99 ? '99+' : n
+  }
+  studio.on('state', draw)
+  draw()
+  const sheet = document.getElementById('sheet')
+  document.getElementById('app-food').addEventListener('click', () => sheet.classList.add('open'))
+  document.getElementById('sheet-close').addEventListener('click', () => sheet.classList.remove('open'))
+  for (const el of document.querySelectorAll('.deco')) el.addEventListener('click', () => {
+    el.classList.remove('wiggle'); void el.offsetWidth; el.classList.add('wiggle')
+  })
+</script>
+</studio-part>

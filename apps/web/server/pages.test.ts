@@ -1,5 +1,7 @@
 // 页面、动作、世界书条件、提案过期：私信 → 客厅动作 → 回到私信，下一轮上下文里有这次动作和命中的世界书。
 import type { AgentMessage, ChatModel, ModelTurn } from '@trpg/agents'
+import { initialState, performAction, runTriggers } from '@trpg/runtime'
+import type { WorldDoc } from '@trpg/schema'
 import { describe, expect, it } from 'vitest'
 
 import { createApp } from './app'
@@ -174,15 +176,15 @@ describe('Agent 提案：校验失败、草稿已变', () => {
 })
 
 describe('试题作品的版本链种子', () => {
-  it('空数据库第一次启动：导入 v1–v20 和背景图，每一版都能开局', async () => {
+  it('空数据库第一次启动：导入 v1–v23 和背景图，每一版都能开局', async () => {
     const fresh = openDb(':memory:')
     const a = createApp({ db: fresh, kpModel: kp, assistantModel: agent })
     const get = async (p: string) => (await (await a.request(`/api${p}`)).json()) as any
     const w = (await get('/works')).find((x: any) => x.title === '我的合租室友是主播')
-    expect(w.head).toBe(20)
+    expect(w.head).toBe(23)
     const info = await get(`/works/${w.id}`)
-    expect(info.versions.map((v: any) => v.version)).toEqual([20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
-    for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) {
+    expect(info.versions.map((v: any) => v.version)).toEqual([23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
+    for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]) {
       const doc = (await get(`/works/${w.id}/versions/${version}`)).doc
       const r = await a.request(`/api/works/${w.id}/saves`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version, investigators: [doc.investigators[0].id] }) })
       const save = ((await r.json()) as any).id
@@ -254,5 +256,31 @@ describe('试题作品的版本链种子', () => {
     const kitchen = v20.pages.find((p: any) => p.id === 'kitchen-scene').html as string
     expect(kitchen).toContain('.bg > img.base {')
     expect(kitchen).not.toMatch(/\.bg > img \{|class="bowl"/)
+    // v21：当面说话的对话框里有阿柚立绘（三种表情，看 ayou_mood）；坐下后不直接结局，先当面聊，起身回房或主持人收尾才结束
+    const v21 = (await get(`/works/${w.id}/versions/21`)).doc as WorldDoc
+    expect(v21.assets.filter((x) => x.id.startsWith('ayou-')).map((x) => x.id).sort()).toEqual(['ayou-laugh', 'ayou-normal', 'ayou-shy'])
+    const talk = v21.pages.find((p) => p.id === 'talk')!.html
+    for (const m of ['normal', 'laugh', 'shy']) expect(talk).toContain(`src="asset:ayou-${m}" data-mood="${m}"`)
+    expect(v21.vars.find((v) => v.id === 'ayou_mood')).toMatchObject({ type: 'text', initial: 'normal', kpEditable: true })
+    let g = initialState(v21, [v21.investigators[0].id], 1)
+    g.vars.invited = true
+    g = performAction(v21, g, 'sit-table', 'living-room').state
+    expect(g.outbox?.map((o) => o.page)).toEqual(['living-room'])
+    runTriggers(v21, g)
+    expect(g.ended).toBeNull()
+    g = performAction(v21, g, 'finish-dinner', 'living-room').state
+    runTriggers(v21, g)
+    expect(g.ended).toMatchObject({ title: '一起吃夜宵' })
+    // v22：「吃完了，回房睡」只能玩家自己点，主持人收尾用 end_game 写自己的结尾
+    const v22 = (await get(`/works/${w.id}/versions/22`)).doc as WorldDoc
+    let h = initialState(v22, [v22.investigators[0].id], 1)
+    h.vars.invited = true
+    h = performAction(v22, h, 'sit-table', 'living-room').state
+    expect(() => performAction(v22, h, 'finish-dinner', 'living-room', { kind: 'host' })).toThrow('只能玩家自己在画面上点')
+    expect(performAction(v22, h, 'finish-dinner', 'living-room').state.done).toContain('finish-dinner')
+    // v23：立绘不再叠名字（对话里已有）；shy 只在递卡那一轮
+    const v23 = (await get(`/works/${w.id}/versions/23`)).doc as WorldDoc
+    expect(v23.pages.find((p) => p.id === 'talk')!.html).not.toContain('face-name')
+    expect(v23.vars.find((v) => v.id === 'ayou_mood')!.description).toContain('接过卡之后的下一轮')
   })
 })

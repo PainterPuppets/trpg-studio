@@ -1,0 +1,12 @@
+<!---
+id: contacts
+type: page
+title: 联系人头像
+kind: part
+description: "联系人的头像和颜色（消息列表和聊天页共用）：window.avOf(npc, 名字) → { t: 头像字, bg: 背景 }。"
+--->
+
+<script>
+  window.AV = { ayou: { t: '柚', bg: 'linear-gradient(135deg,#ffb86b,#ff6fa0)' }, wang: { t: '王', bg: 'linear-gradient(135deg,#f6c25b,#e8902c)' }, 'group-602': { t: '群', bg: 'linear-gradient(135deg,#7fc8a9,#4f9d8a)' } }
+  window.avOf = (npc, name) => AV[npc] || { t: (name || '?').slice(0, 1), bg: '#8aa0c8' }
+</script>
