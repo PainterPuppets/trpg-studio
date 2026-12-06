@@ -33,7 +33,7 @@ export interface WorkInfo {
   work: { id: string; title: string; head: number }
   versions: { version: number; parent: number | null; author: string; message: string; created_at: string }[]
   sessions: SessionInfo[]
-  saves: { id: string; label: string; version: number; session_id: string | null; updated_at: string }[]
+  saves: { id: string; label: string; version: number; session_id: string | null; mode: 'play' | 'test'; updated_at: string }[]
 }
 export interface Changeset {
   id: string
@@ -120,7 +120,7 @@ export interface StageThread {
   typing: boolean
 }
 export interface PlayPayload {
-  save: { id: string; label: string; version: number; session_id: string | null; work_id: string }
+  save: { id: string; label: string; version: number; session_id: string | null; work_id: string; /** play = 首页「开始」的玩家界面；test = 编辑器里的试玩 */ mode: 'play' | 'test' }
   view: PlayerView
   running: boolean
   turns: PlayTurn[]

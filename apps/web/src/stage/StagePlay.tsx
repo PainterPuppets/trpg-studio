@@ -60,8 +60,10 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
   }
   const reload = async () => apply(await get<PlayPayload>(`/play/${saveId}`))
   const loadKp = async () => setKp(await get<KpPayload>(`/play/${saveId}/kp`))
+  /** 编辑器里开的试玩：带创作者视角，退出回编辑器；首页开的局（play）只有页面本身，退出回剧本列表 */
+  const test = initial.save.mode !== 'play'
   useEffect(() => {
-    loadKp().catch(() => {})
+    if (test) loadKp().catch(() => {})
   }, [p])
   // 对方正在输入（主动消息生成中）：隔一会儿再取一次，直到发完
   useEffect(() => {
@@ -329,7 +331,7 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
       )}
     </div>
   )
-  const backToEditor = () => navigate(`/w/${p.save.work_id}`)
+  const exit = () => navigate(test ? `/w/${p.save.work_id}` : '/')
   /** 盖在页面上的：别的联系人发来的通知、结局 */
   const overlay = (
     <>
@@ -348,8 +350,8 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
             <button className="btn ghost" type="button" onClick={() => setEndingHidden(true)}>
               先看看消息
             </button>
-            <button className="btn" type="button" onClick={backToEditor}>
-              回到编辑器
+            <button className="btn" type="button" onClick={exit}>
+              {test ? '回到编辑器' : '回到剧本列表'}
             </button>
           </div>
         </div>
@@ -368,20 +370,29 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
         {noKp && !!chat && <NotConnected role="kp" />}
         {frame}
         {overlay}
-        <button className="stage-fab" type="button" onClick={() => setSheet(true)} aria-label="创作者视角">
-          视角
-        </button>
-        <div className={`scrim${sheet ? ' open' : ''}`} onClick={() => setSheet(false)} aria-hidden="true" />
-        <div className={`bsheet${sheet ? ' open' : ''}`} inert={!sheet}>
-          <div className="row" style={{ padding: '10px 14px 0' }}>
-            <span className="chip teal">试玩 {p.save.label}</span>
-            <span className="spacer" />
-            <button className="btn sm" type="button" onClick={backToEditor}>
-              回到编辑器
+        {test ? (
+          <>
+            <button className="stage-fab" type="button" onClick={() => setSheet(true)} aria-label="创作者视角">
+              视角
             </button>
-          </div>
-          {creator}
-        </div>
+            <div className={`scrim${sheet ? ' open' : ''}`} onClick={() => setSheet(false)} aria-hidden="true" />
+            <div className={`bsheet${sheet ? ' open' : ''}`} inert={!sheet}>
+              <div className="row" style={{ padding: '10px 14px 0' }}>
+                <span className="chip teal">试玩 {p.save.label}</span>
+                <span className="spacer" />
+                <button className="btn sm" type="button" onClick={exit}>
+                  回到编辑器
+                </button>
+              </div>
+              {creator}
+            </div>
+          </>
+        ) : (
+          // 玩家界面：进度一直存在存档里，退出后首页卡片上能「继续」
+          <button className="stage-fab" type="button" onClick={exit} aria-label="退出，回到剧本列表">
+            退出
+          </button>
+        )}
         {toast.node}
       </div>
     )
@@ -391,35 +402,39 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
       <Header
         title={p.view.subtitle ? `${p.view.title} · ${p.view.subtitle}` : p.view.title}
         center={
-          <nav aria-label="页面" className="row dim" style={{ fontSize: 13 }}>
+          test && (
+            <nav aria-label="页面" className="row dim" style={{ fontSize: 13 }}>
             {stage.pages.map((x) => (
               <span key={x.id} className={x.id === page.id ? 'chip gold' : 'chip'}>
                 {x.name}
               </span>
             ))}
-          </nav>
+            </nav>
+          )
         }
         right={
           <>
-            <span className="chip teal">试玩 {p.save.label}</span>
-            <button className="btn" type="button" onClick={backToEditor}>
-              回到编辑器
+            {test && <span className="chip teal">试玩 {p.save.label}</span>}
+            <button className="btn" type="button" onClick={exit}>
+              {test ? '回到编辑器' : '退出'}
             </button>
           </>
         }
       />
-      <div className="stage">
+      <div className={`stage${test ? '' : ' solo'}`}>
         <div className="stage-screen-wrap">
           {noKp && !!chat && <NotConnected role="kp" />}
           <div className="stage-screen">
             {frame}
             {overlay}
           </div>
+          {test && (
           <span className="mute" style={{ fontSize: 12 }}>
             竖屏 390 宽 · 当前页面：{page.name}（{page.id === NARRATIVE_PAGE ? '叙述界面：这个地点没有画面' : page.kind === 'chat' ? '对话页' : '场景页'}）
           </span>
+          )}
         </div>
-        <aside className="stage-side">{creator}</aside>
+        {test && <aside className="stage-side">{creator}</aside>}
       </div>
       {toast.node}
     </div>

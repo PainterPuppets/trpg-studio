@@ -13,7 +13,7 @@ import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
 import { Hono } from 'hono'
 import { z } from 'zod'
 
-import { type AttachmentInfo, Conflict, type Db, driftLabel, ImportError, NotFound, threadTitle } from './db'
+import { type AttachmentInfo, Conflict, type Db, driftLabel, ImportError, NotFound, type SaveMode, threadTitle } from './db'
 import { attachmentSource, inlineAttachments } from './attach'
 import { extractLayer, type PctBox, planCrop, stitchLayer } from './layer'
 import { composeLayer, viewImage } from './imgview'
@@ -273,7 +273,7 @@ export function createApp(opts: AppOptions) {
       db.listWorks().map((w) => {
         const { meta: m, assets } = db.versionDoc(w.id, w.head)
         const cover = m.cover ? assets.find((a) => a.id === m.cover) : undefined
-        return { ...w, subtitle: m.subtitle, premise: m.premise.slice(0, 240), cover: cover ? `/api/blobs/${cover.hash}` : null }
+        return { ...w, subtitle: m.subtitle, premise: m.premise.slice(0, 240), cover: cover ? `/api/blobs/${cover.hash}` : null, resume: db.lastPlay(w.id) }
       }),
     ),
   )
@@ -933,7 +933,7 @@ export function createApp(opts: AppOptions) {
     const turns = db.turns(saveId)
     return {
       ...(sv.doc.pages.length ? { stage: stageOf(saveId, sv.doc, state, turns) } : {}),
-      save: { id: sv.id, label: sv.label, version: sv.version, session_id: sv.session_id, work_id: sv.work_id },
+      save: { id: sv.id, label: sv.label, version: sv.version, session_id: sv.session_id, work_id: sv.work_id, mode: sv.mode },
       view: playerView(sv.doc, state),
       // 对方正在输入（主动消息正在生成）也算：前端据此禁用发送、轮询直到发完
       running: running.has(saveId) || typing.has(saveId),
@@ -1132,9 +1132,9 @@ export function createApp(opts: AppOptions) {
   }
 
   /** 开局：存档里复制一份作品，开场作为第 0 回合 */
-  const startSave = (workId: string, label: string, version: number, session: string | null, doc: WorldDoc, investigators: string[], seed?: string, byAgent = false) => {
+  const startSave = (workId: string, label: string, version: number, session: string | null, doc: WorldDoc, investigators: string[], seed?: string, byAgent = false, mode: SaveMode = 'test') => {
     const state = initialState(doc, investigators, seed ?? crypto.randomUUID())
-    const id = db.createSave(workId, label, version, session, doc, state, byAgent)
+    const id = db.createSave(workId, label, version, session, doc, state, byAgent, mode)
     db.appendTurn(id, { player: null, input: '', narration: doc.meta.opening, events: [], calls: [], context: null, parts: [{ type: 'text', text: doc.meta.opening }] }, state)
     return id
   }
@@ -1219,7 +1219,7 @@ export function createApp(opts: AppOptions) {
   const CustomCharacter = z.object({ name: z.string().trim().min(1).max(40), occupation: z.string().trim().max(40).default(''), public: z.string().max(4000).default(''), values: z.record(z.string(), z.unknown()).default({}) })
   api.post('/works/:id/saves', async (c) => {
     const workId = c.req.param('id')
-    const body = z.object({ version: z.number().int().optional(), session: z.string().optional(), investigators: z.array(z.string()).min(1).max(4), seed: z.string().optional(), names: z.record(z.string(), z.string().max(40)).optional(), custom: z.array(CustomCharacter).max(2).default([]) }).parse(await c.req.json())
+    const body = z.object({ version: z.number().int().optional(), session: z.string().optional(), mode: z.enum(['play', 'test']).default('test'), investigators: z.array(z.string()).min(1).max(4), seed: z.string().optional(), names: z.record(z.string(), z.string().max(40)).optional(), custom: z.array(CustomCharacter).max(2).default([]) }).parse(await c.req.json())
     let doc: WorldDoc
     let label: string
     let version: number
@@ -1250,7 +1250,8 @@ export function createApp(opts: AppOptions) {
       })
       doc = { ...doc, investigators: [...doc.investigators.filter((v) => !made.some((m) => m.id === v.id)), ...made] }
     }
-    const id = startSave(workId, label, version, body.session ?? null, doc, body.investigators, body.seed)
+    // 草稿（含未保存的修改）只能试玩
+    const id = startSave(workId, label, version, body.session ?? null, doc, body.investigators, body.seed, false, body.session ? 'test' : body.mode)
     void pump(id)
     return c.json({ id })
   })

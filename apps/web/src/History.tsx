@@ -89,6 +89,7 @@ export function History({ workId }: { workId: string }) {
                   <a href={`#/play/${s.id}`} style={{ flex: 1 }}>
                     {s.label}
                   </a>
+                  {s.mode === 'play' && <span className="chip">首页开的局</span>}
                   <span className="mute" style={{ fontSize: 12 }}>
                     {new Date(s.updated_at).toLocaleString()}
                   </span>

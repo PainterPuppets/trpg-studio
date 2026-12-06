@@ -90,7 +90,16 @@ test('渡口夜灯：编辑 → 试玩当前修改 → 关系表 → 保存 → 
   await expect(dlg).toContainText('开始 · v2')
   await dlg.getByRole('button', { name: '开始', exact: true }).click()
   await expect(page.getByTestId('story')).toContainText('周晚晴把你让进茶馆前堂')
-  await expect(page.getByText('试玩 v2')).toBeVisible()
+  // 首页开的局是玩家界面：没有试玩标记和 KP 视角，退出回剧本列表
+  await expect(page.getByText('试玩 v2')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /KP 视角/ })).toHaveCount(0)
+  await expect(page.getByTestId('kpstrip')).toHaveCount(0)
+  await page.getByRole('button', { name: '退出' }).click()
+  // 进度在存档里：卡片上换成「继续」，回到同一局
+  await expect(demoCard(page).getByText(/上次玩到/)).toBeVisible()
+  await demoCard(page).getByRole('button', { name: '▶ 继续' }).click()
+  await expect(page.getByTestId('story')).toContainText('周晚晴把你让进茶馆前堂')
+  await expect(page.getByRole('button', { name: '退出' })).toBeVisible()
 })
 
 test('放弃修改：回到已保存的版本', async ({ page }) => {

@@ -116,7 +116,8 @@ export function Play({ saveId }: { saveId: string }) {
       .catch(toast.show)
   }, [saveId])
   useEffect(() => {
-    if (kpOn) loadKp().catch(toast.show)
+    // 首页开的局是玩家界面：不取主持人视角
+    if (kpOn && p && p.save.mode !== 'play') loadKp().catch(toast.show)
   }, [kpOn, p])
   const scroll = useStickToBottom<HTMLElement>([messages, chatStatus, p?.view.ended])
   useEffect(() => {
@@ -133,6 +134,9 @@ export function Play({ saveId }: { saveId: string }) {
   // 作品有页面（私信、客厅……）：玩家看到的是页面本身
   if (p.stage) return <StagePlay saveId={saveId} initial={p} />
   const v: View = p.view
+  /** 编辑器里开的试玩：带主持人视角，退出回编辑器；首页开的局（play）是玩家界面，退出回剧本列表 */
+  const test = p.save.mode !== 'play'
+  const showKp = test && kpOn
   /** 叫法随规则包：CoC 是调查员 / KP，不写就是角色 / 主持人 */
   const T = v.terms
   const me = v.players.find((x) => x.id === who) ?? v.players[0]
@@ -211,7 +215,8 @@ export function Play({ saveId }: { saveId: string }) {
   const lastMsg = messages.at(-1)
   const streamingNoText = busy && (lastMsg?.role !== 'assistant' || !lastMsg.parts.some((x) => x.type === 'text'))
 
-  const backToEditor = () => navigate(`/w/${p.save.work_id}`)
+  const exit = () => navigate(test ? `/w/${p.save.work_id}` : '/')
+  const exitLabel = test ? '回到编辑器' : '退出'
   const toggleSheet = (k: 'left' | 'right' | 'kp' | 'menu') => setSheet((x) => (x === k ? null : k))
 
   const leftPanel = (
@@ -259,7 +264,7 @@ export function Play({ saveId }: { saveId: string }) {
                 {n.status || n.title}
               </span>
             </div>
-            {kpOn && kp && <RelBadge kp={kp} npc={n.id} players={v.players.filter((x) => x.scene.id === scene.id).map((x) => x.id)} />}
+            {showKp && kp && <RelBadge kp={kp} npc={n.id} players={v.players.filter((x) => x.scene.id === scene.id).map((x) => x.id)} />}
           </div>
         ))}
       </section>
@@ -381,7 +386,7 @@ export function Play({ saveId }: { saveId: string }) {
     </>
   )
 
-  const kpStrip = kpOn && kp && (
+  const kpStrip = showKp && kp && (
     <section className={`kpstrip${kpC && !mobile ? ' collapsed' : ''}`} data-testid="kpstrip">
       <div className="row kp-h">
         <span className="label" style={{ color: 'var(--teal)' }}>
@@ -683,17 +688,21 @@ export function Play({ saveId }: { saveId: string }) {
           </button>
           {sheet === 'menu' && (
             <div className="mmenu panel" role="menu">
-              <span className="chip teal" style={{ alignSelf: 'flex-start' }}>
-                试玩 {p.save.label}
-              </span>
-              <button className="btn" type="button" role="menuitem" onClick={() => setSheet(kpOn ? 'kp' : null)} disabled={!kpOn}>
-                {sp(`查看${T.host}视角`)}
-              </button>
-              <button className="btn" type="button" role="menuitem" aria-pressed={kpOn} onClick={() => setKpOn(!kpOn)}>
-                {sp(`${T.host}视角`)}{kpOn ? ' · 开' : ' · 关'}
-              </button>
-              <button className="btn" type="button" role="menuitem" onClick={backToEditor}>
-                回到编辑器
+              {test && (
+                <>
+                  <span className="chip teal" style={{ alignSelf: 'flex-start' }}>
+                    试玩 {p.save.label}
+                  </span>
+                  <button className="btn" type="button" role="menuitem" onClick={() => setSheet(kpOn ? 'kp' : null)} disabled={!kpOn}>
+                    {sp(`查看${T.host}视角`)}
+                  </button>
+                  <button className="btn" type="button" role="menuitem" aria-pressed={kpOn} onClick={() => setKpOn(!kpOn)}>
+                    {sp(`${T.host}视角`)}{kpOn ? ' · 开' : ' · 关'}
+                  </button>
+                </>
+              )}
+              <button className="btn" type="button" role="menuitem" onClick={exit}>
+                {exitLabel}
               </button>
             </div>
           )}
@@ -740,12 +749,16 @@ export function Play({ saveId }: { saveId: string }) {
         right={
           <>
             <span className="chip">{v.clock}</span>
-            <span className="chip teal">试玩 {p.save.label}</span>
-            <button className="btn" type="button" aria-pressed={kpOn} onClick={() => setKpOn(!kpOn)}>
-              {sp(`${T.host}视角`)}{kpOn ? ' · 开' : ''}
-            </button>
-            <button className="btn" type="button" onClick={backToEditor}>
-              回到编辑器
+            {test && (
+              <>
+                <span className="chip teal">试玩 {p.save.label}</span>
+                <button className="btn" type="button" aria-pressed={kpOn} onClick={() => setKpOn(!kpOn)}>
+                  {sp(`${T.host}视角`)}{kpOn ? ' · 开' : ''}
+                </button>
+              </>
+            )}
+            <button className="btn" type="button" onClick={exit}>
+              {exitLabel}
             </button>
           </>
         }

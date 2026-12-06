@@ -19,6 +19,8 @@ interface WorkRow {
   premise: string
   /** 封面图片地址；没有封面是 null */
   cover: string | null
+  /** 最近一局没结束的游玩存档：有就显示「继续」 */
+  resume: { id: string; label: string; version: number; updated_at: string } | null
 }
 type Starter = 'demo' | 'blank'
 
@@ -64,7 +66,7 @@ export function Works() {
         <ul className="work-grid" aria-label="剧本列表">
           {shown?.map((w) => (
             <li key={w.id} className="work-card" aria-label={w.title}>
-              <div className={`cover${w.cover ? '' : ' none'}`} style={w.cover ? undefined : fallbackCover(w)} data-glyph={[...w.title][0] ?? ''} onClick={() => start(w)} aria-hidden="true">
+              <div className={`cover${w.cover ? '' : ' none'}`} style={w.cover ? undefined : fallbackCover(w)} data-glyph={[...w.title][0] ?? ''} onClick={() => (w.resume ? navigate(`/play/${w.resume.id}`) : start(w))} aria-hidden="true">
                 {w.cover && <img src={w.cover} alt="" loading="lazy" />}
               </div>
               <div className="wc-body">
@@ -72,15 +74,26 @@ export function Works() {
                 {w.subtitle && <span className="wc-sub">{w.subtitle}</span>}
                 {w.premise && <p className="wc-premise">{w.premise}</p>}
                 <span className="wc-meta mono">
-                  v{w.head} · 创建于 {w.created_at.slice(0, 10)}
+                  v{w.head} · {w.resume ? `上次玩到 ${fmtWhen(w.resume.updated_at)}${w.resume.version !== w.head ? `（v${w.resume.version}）` : ''}` : `创建于 ${w.created_at.slice(0, 10)}`}
                 </span>
                 <div className="wc-actions">
                   <button className="btn sm" type="button" onClick={() => navigate(`/w/${w.id}`)}>
                     编辑
                   </button>
-                  <button className="btn primary sm" type="button" onClick={() => start(w)}>
-                    ▶ 开始
-                  </button>
+                  {w.resume ? (
+                    <>
+                      <button className="btn sm" type="button" onClick={() => start(w)}>
+                        重新开始
+                      </button>
+                      <button className="btn primary sm" type="button" onClick={() => navigate(`/play/${w.resume!.id}`)}>
+                        ▶ 继续
+                      </button>
+                    </>
+                  ) : (
+                    <button className="btn primary sm" type="button" onClick={() => start(w)}>
+                      ▶ 开始
+                    </button>
+                  )}
                 </div>
               </div>
             </li>
@@ -88,10 +101,16 @@ export function Works() {
         </ul>
       </main>
       {creating && <NewWork onClose={() => setCreating(false)} />}
-      {starting && <StartPlay doc={starting.doc} workId={starting.id} source={{ version: starting.head }} onClose={() => setStarting(null)} />}
+      {starting && <StartPlay doc={starting.doc} workId={starting.id} source={{ version: starting.head }} mode="play" onClose={() => setStarting(null)} />}
       {toast.node}
     </div>
   )
+}
+
+/** 上次玩的时间：今天只写几点，否则写日期 */
+function fmtWhen(iso: string) {
+  const d = new Date(iso)
+  return new Date().toDateString() === d.toDateString() ? `今天 ${d.toTimeString().slice(0, 5)}` : `${d.getMonth() + 1}月${d.getDate()}日`
 }
 
 /** 没有封面的剧本：按 id 取一个色相，画一块暗色渐变，中间是标题的第一个字（用 CSS 伪元素画，不进文字内容） */

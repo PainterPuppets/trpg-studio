@@ -108,7 +108,8 @@ const emptyDraft = (): Draft => ({ name: '', occupation: '', public: '', values:
  * 自建角色的数值表按规则包的角色变量生成，带默认值；剧本写了「角色引导」时默认就是自己创建。
  * 上次在这个剧本里建的角色记在本机，下次直接填好。
  */
-export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; workId: string; source: { version: number } | { session: string }; onClose: () => void }) {
+/** mode：play = 首页开的局（玩家界面，退出回列表，首页能继续）；test = 编辑器里的试玩（带创作者视角） */
+export function StartPlay({ doc, workId, source, mode = 'test', onClose }: { doc: WorldDoc; workId: string; source: { version: number } | { session: string }; mode?: 'play' | 'test'; onClose: () => void }) {
   const T = termsOf(doc.meta)
   const guide = doc.meta.guide?.trim() ?? ''
   const lastKey = `character.${workId}`
@@ -152,7 +153,7 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
     setBusy(true)
     try {
       const custom = customOn ? [{ ...draft, name: draft.name.trim(), values: onSheet(draft.values) }] : []
-      const { id } = await post<{ id: string }>(`/works/${workId}/saves`, { ...source, investigators: picked.map((x) => (x === 'custom' ? 'custom-1' : x)), seed: seed || undefined, names, custom })
+      const { id } = await post<{ id: string }>(`/works/${workId}/saves`, { ...source, mode, investigators: picked.map((x) => (x === 'custom' ? 'custom-1' : x)), seed: seed || undefined, names, custom })
       if (customOn) localStorage.setItem(lastKey, JSON.stringify(custom[0]))
       navigate(`/play/${id}`)
     } catch (e) {

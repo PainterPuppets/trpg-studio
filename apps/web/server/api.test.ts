@@ -345,6 +345,25 @@ describe('试玩', () => {
     expect(play.turns[0].narration).toBe('草稿里的开场。')
     expect(play.save.label).toContain('未保存的修改')
   })
+  it('首页开的局是游玩（play）：列表上能继续最近一局；编辑器的试玩和草稿不算；结束了就不再继续', async () => {
+    const w = (await req('POST', '/works', { starter: 'demo' })).json.id
+    const row = async () => (await req('GET', '/works')).json.find((x: any) => x.id === w)
+    expect((await row()).resume).toBeNull()
+    // 编辑器里的试玩（默认）不出现在「继续」里；草稿开的局即使要 play 也只能是试玩
+    const t = (await req('POST', `/works/${w}/saves`, { investigators: ['su-man'] })).json.id
+    expect((await req('GET', `/play/${t}`)).json.save.mode).toBe('test')
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    const d = (await req('POST', `/works/${w}/saves`, { session: sid, mode: 'play', investigators: ['su-man'] })).json.id
+    expect((await req('GET', `/play/${d}`)).json.save.mode).toBe('test')
+    expect((await row()).resume).toBeNull()
+    const id = (await req('POST', `/works/${w}/saves`, { version: 1, mode: 'play', investigators: ['su-man'] })).json.id
+    expect((await req('GET', `/play/${id}`)).json.save.mode).toBe('play')
+    expect((await row()).resume).toMatchObject({ id, version: 1 })
+    // 结局之后不再「继续」
+    const sv = db.save(id)
+    db.setState(id, { ...(sv.state as any), ended: { title: '完', epilogue: '' } })
+    expect((await row()).resume).toBeNull()
+  })
 })
 
 describe('试玩：流式、重新生成、编辑、回退、推荐', () => {
