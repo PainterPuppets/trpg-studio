@@ -1,0 +1,54 @@
+<!---
+id: morning-report
+type: page
+title: 清晨
+kind: scene
+description: 每天早上结算之后由脚本弹出（effect show）的画面：昨夜怎么样、谁吃了早饭、还剩多少口粮。玩家点「起来」收起，回到仓库。不能在这里说话。
+--->
+
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: linear-gradient(#2b3440, #4a4a52 45%, #8a6f5a); color: #f4ede2; font: 15px/1.7 'Songti SC', 'Noto Serif SC', serif; }
+  .wrap { height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 32px 28px; gap: 18px; }
+  .sun { width: 90px; height: 45px; border-radius: 90px 90px 0 0; background: radial-gradient(circle at 50% 100%, #ffe2a8, #f3a35e 60%, transparent 62%); margin: 0 auto -8px; }
+  h1 { margin: 0; text-align: center; font-size: 26px; letter-spacing: 4px; }
+  p { margin: 0; }
+  .rows { display: flex; flex-direction: column; gap: 10px; font: 14px/1.5 -apple-system, 'PingFang SC', sans-serif; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .row span { width: 3.5em; }
+  .bar { flex: 1; height: 7px; border-radius: 4px; background: rgba(255,255,255,.18); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: linear-gradient(90deg, #9cc77a, #e6b955 55%, #d65a3c); }
+  button { margin-top: 10px; border: 0; border-radius: 12px; padding: 14px; background: #f4ede2; color: #2b2622; font: 600 15px -apple-system, 'PingFang SC', sans-serif; }
+</style>
+
+<div class="wrap">
+  <div class="sun"></div>
+  <h1 id="title" data-el="title">清晨</h1>
+  <p id="report" data-el="report"></p>
+  <div class="rows" id="rows"></div>
+  <button id="up" data-el="get-up">起来</button>
+</div>
+
+<script>
+  function draw() {
+    const s = studio.state, v = s.vars || {}
+    document.getElementById('title').textContent = '第' + (s.day || 1) + '天 · 清晨'
+    document.getElementById('report').textContent = v.report || ''
+    const rows = document.getElementById('rows')
+    rows.innerHTML = ''
+    for (const id of ['mom', 'xiaoman']) {
+      const n = (s.npcs || {})[id]
+      if (!n) continue
+      const r = document.createElement('div'); r.className = 'row'
+      r.innerHTML = '<span></span><div class="bar"><i></i></div><small></small>'
+      r.querySelector('span').textContent = n.name
+      r.querySelector('i').style.width = n.vars.hunger + '%'
+      r.querySelector('small').textContent = '饥饿 ' + n.vars.hunger
+      rows.append(r)
+    }
+    const f = document.createElement('div'); f.className = 'row'; f.textContent = '剩下口粮 ' + v.food + ' 份，木柴 ' + v.wood + ' 捆'; rows.append(f)
+  }
+  studio.on('state', draw)
+  draw()
+  document.getElementById('up').addEventListener('click', () => studio.close())
+</script>

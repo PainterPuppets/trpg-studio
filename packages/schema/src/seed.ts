@@ -38,6 +38,11 @@ export function roommateHistory(): { versions: { message: string; files: FileTre
     images: readBinaries(path.join(ROOMMATE_HISTORY_DIR, 'assets')),
   }
 }
+/** 生存小样《停电第七天》：只写作品文件、不改引擎做出来的末世生存（NPC 的数值、每天结算、带参数的动作、随机遭遇、基地有画面而外出是叙述） */
+export const SURVIVAL_DIR = path.resolve(import.meta.dirname, '../seed/survival')
+const survival = load(SURVIVAL_DIR)
+export const SURVIVAL_SEED: WorldDoc = survival.doc
+export const survivalFiles = (): FileTree => ({ ...survival.files })
 /** 演示模组「渡口夜灯」 */
 export const DEMO_SEED: WorldDoc = demo.doc
 export const demoFiles = (): FileTree => ({ ...demo.files })
@@ -80,6 +85,7 @@ export const blankFiles = (title?: string, ruleset?: string): FileTree => {
 export const STARTERS = {
   demo: { label: '示例模组「渡口夜灯」', doc: () => DEMO_SEED, files: demoFiles },
   roommate: { label: '示例作品《我的合租室友是主播》', doc: () => ROOMMATE_SEED, files: roommateFiles },
+  survival: { label: '示例作品《停电第七天》（末世生存）', doc: () => SURVIVAL_SEED, files: survivalFiles },
   blank: { label: '空白作品', doc: blankDoc, files: blankFiles },
 } as const
 export type StarterId = keyof typeof STARTERS

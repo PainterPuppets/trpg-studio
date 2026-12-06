@@ -264,7 +264,7 @@ export function createApp(opts: AppOptions) {
   api.get('/rulesets', (c) => c.json(RULESETS.map(({ id, label, blurb }) => ({ id, label, blurb }))))
   // 新建作品：从示例模组或空白作品开始。「用一句话让 AI 起草」= 空白作品 + 一个会话，前端把设想发给创作助手（走同一条提案 → 草稿 → 合并的路）
   api.post('/works', async (c) => {
-    const body = z.object({ starter: z.enum(['demo', 'blank', 'roommate']).default('demo'), title: z.string().trim().max(40).optional(), ruleset: z.string().optional() }).parse(await c.req.json().catch(() => ({})))
+    const body = z.object({ starter: z.enum(['demo', 'blank', 'roommate', 'survival']).default('demo'), title: z.string().trim().max(40).optional(), ruleset: z.string().optional() }).parse(await c.req.json().catch(() => ({})))
     const st = STARTERS[body.starter]
     const title = body.title || undefined
     if (body.starter === 'blank') return c.json({ id: db.createWork(STARTERS.blank.doc(title, body.ruleset), '新建空白作品', STARTERS.blank.files(title, body.ruleset)) })
@@ -313,6 +313,7 @@ export function createApp(opts: AppOptions) {
     } else db.createWork(STARTERS.roommate.doc(), '初始版：私信、阿柚、开场、世界书', STARTERS.roommate.files())
   }
   // 生存小样：同样没有就建一份
+  if (!opts.noRoommate && !db.listWorks().some((w: { title: string }) => w.title === STARTERS.survival.doc().meta.title)) db.createWork(STARTERS.survival.doc(), `从${STARTERS.survival.label}创建`, STARTERS.survival.files())
 
   // ---------- 导入导出：文件夹（JSON：路径 → 文本）或 zip ----------
   const readUpload = async (c: { req: { header(n: string): string | undefined; arrayBuffer(): Promise<ArrayBuffer>; json(): Promise<unknown> } }) => {

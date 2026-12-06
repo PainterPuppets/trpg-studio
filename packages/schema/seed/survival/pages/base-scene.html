@@ -1,0 +1,142 @@
+<!---
+id: base-scene
+type: page
+title: 五金仓库
+kind: scene
+place: base
+start: true
+description: 仓库（基地）的画面。顶上是天数、时间和物资；中间是妈妈和小满（饥饿条、分口粮的按钮），家人在场时下面是当面说话的对话框；底部是生火做饭、出门找物资（走到城西废墟，那里没有画面，是叙述）、睡到天亮。
+--->
+
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0f0e0d; color: #efe6d6; font: 14px/1.5 -apple-system, 'PingFang SC', 'Noto Sans SC', sans-serif; -webkit-tap-highlight-color: transparent; }
+  .scene { position: relative; height: 100%; display: flex; flex-direction: column; overflow: hidden;
+    background:
+      radial-gradient(ellipse 70% 38% at 50% 64%, rgba(255,170,80,.22), transparent 70%),
+      repeating-linear-gradient(90deg, rgba(255,255,255,.025) 0 2px, transparent 2px 46px),
+      linear-gradient(#1b1916, #12110f 55%, #0b0a09); }
+  /* 卷帘门和货架：纯 CSS 画的背景 */
+  .scene::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 30%; background: repeating-linear-gradient(#2a2622 0 7px, #221f1b 7px 9px); opacity: .55; border-bottom: 3px solid #39332c; }
+  .scene::after { content: ''; position: absolute; right: -10px; top: 24%; width: 34%; height: 44%; background: repeating-linear-gradient(#3a332b 0 4px, transparent 4px 52px); border-left: 4px solid #3a332b; opacity: .5; }
+  .hud { position: relative; z-index: 2; display: flex; align-items: center; gap: 10px; padding: 14px 16px 10px; font-size: 13px; }
+  .hud .day { font-weight: 700; font-size: 16px; }
+  .hud .res { margin-left: auto; display: flex; gap: 8px; }
+  .chip { background: rgba(0,0,0,.45); border: 1px solid rgba(239,230,214,.15); border-radius: 999px; padding: 3px 10px; }
+  .chip.low { border-color: #c4553a; color: #ffb59c; }
+  .nights { position: relative; z-index: 2; padding: 0 16px; font-size: 12px; color: rgba(239,230,214,.6); }
+  .fire { position: absolute; left: 50%; top: 56%; transform: translate(-50%, -50%); width: 70px; height: 46px; border-radius: 6px 6px 14px 14px; background: linear-gradient(#4a4038, #2b2520); z-index: 1; }
+  .fire::before { content: ''; position: absolute; left: 50%; bottom: 80%; width: 34px; height: 44px; transform: translateX(-50%); border-radius: 50% 50% 40% 40%; background: radial-gradient(circle at 50% 70%, #ffd27a, #ff7b2e 55%, transparent 70%); opacity: 0; transition: opacity .8s; animation: flick 1.4s ease-in-out infinite; }
+  .fire.lit::before { opacity: 1; }
+  @keyframes flick { 50% { transform: translateX(-50%) scale(1.08, .94); } }
+  .lamp { position: absolute; left: 18%; top: 44%; width: 14px; height: 22px; border-radius: 4px; background: #d9c9a3; box-shadow: 0 0 40px 18px rgba(255,214,150,.18); z-index: 1; }
+  .family { position: relative; z-index: 2; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 14px 16px 0; margin-top: auto; }
+  .card { background: rgba(14,12,10,.78); border: 1px solid rgba(239,230,214,.14); border-radius: 14px; padding: 10px 12px; backdrop-filter: blur(4px); }
+  .card b { font-size: 15px; }
+  .bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.1); margin: 6px 0 2px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: linear-gradient(90deg, #8fbf6a, #e0b44f 55%, #d2553a); transition: width .5s; }
+  .card small { color: rgba(239,230,214,.6); }
+  .card button { margin-top: 8px; width: 100%; }
+  button { border: 1px solid rgba(239,230,214,.22); border-radius: 10px; background: rgba(239,230,214,.08); color: #efe6d6; font: 600 13px/1 -apple-system, 'PingFang SC', sans-serif; padding: 10px 8px; }
+  button:active { transform: scale(.97); }
+  .talk { position: relative; z-index: 2; margin: 10px 16px 0; background: rgba(14,12,10,.82); border: 1px solid rgba(239,230,214,.14); border-radius: 14px; padding: 10px 12px; display: none; }
+  .talk.on { display: block; }
+  .lines { max-height: 22vh; overflow: auto; display: flex; flex-direction: column; gap: 5px; font-size: 13.5px; }
+  .line b { color: #f0b46a; margin-right: 4px; }
+  .line.me { text-align: right; color: #cfe3b8; }
+  .line.nar { color: rgba(239,230,214,.6); font-style: italic; }
+  .talk form { display: flex; gap: 8px; margin-top: 8px; }
+  .talk input { flex: 1; min-width: 0; border: 1px solid rgba(239,230,214,.2); border-radius: 18px; padding: 8px 12px; background: rgba(255,255,255,.06); color: #efe6d6; font: inherit; }
+  .talk button { padding: 0 14px; border-radius: 18px; background: #e08a4a; color: #24140a; border: 0; }
+  .talk button:disabled { opacity: .45; }
+  .bottom { position: relative; z-index: 2; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding: 12px 16px calc(14px + env(safe-area-inset-bottom)); }
+  .bottom button { padding: 13px 4px; }
+  .go { border-color: rgba(120,170,230,.45); background: rgba(60,100,150,.25); }
+</style>
+
+<div class="scene">
+  <div class="hud">
+    <span class="day" id="day" data-el="day">第1天</span><span id="clock"></span>
+    <div class="res"><span class="chip" id="food" data-el="food">口粮 4</span><span class="chip" id="wood" data-el="wood">柴 2</span></div>
+  </div>
+  <div class="nights" id="nights">救援车第十天早上到 · 还要撑过 3 晚</div>
+  <div class="lamp"></div>
+  <div class="fire" id="fire"></div>
+
+  <div class="family">
+    <div class="card" id="card-mom" data-el="mom">
+      <b>妈妈</b> <small id="mood-mom"></small>
+      <div class="bar"><i id="bar-mom"></i></div><small id="num-mom"></small>
+      <button data-action="feed" data-arg-who="mom" data-el="feed-mom">分一份口粮</button>
+    </div>
+    <div class="card" id="card-xiaoman" data-el="xiaoman">
+      <b>小满</b> <small id="mood-xiaoman"></small>
+      <div class="bar"><i id="bar-xiaoman"></i></div><small id="num-xiaoman"></small>
+      <button data-action="feed" data-arg-who="xiaoman" data-el="feed-xiaoman">分一份口粮</button>
+    </div>
+  </div>
+
+  <div class="talk" id="talk" data-el="talk">
+    <div class="lines" id="lines"></div>
+    <form id="talk-form"><input id="talk-text" autocomplete="off" enterkeyhint="send" placeholder="和家人说话…"><button id="talk-send">说</button></form>
+  </div>
+
+  <div class="bottom">
+    <button data-action="cook" data-el="cook">🔥 生火煮饭</button>
+    <button class="go" data-goto="wilds" data-el="go-out">🚪 出门找物资</button>
+    <button data-action="sleep" data-el="sleep">🌙 睡到天亮</button>
+  </div>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id)
+  const mood = (h) => (h >= 80 ? '饿得发抖' : h >= 60 ? '很饿' : h >= 35 ? '有点饿' : '还好')
+  function draw() {
+    const s = studio.state
+    const v = s.vars || {}
+    $('day').textContent = '第' + (s.day || 1) + '天'
+    $('clock').textContent = s.time || ''
+    $('food').textContent = '口粮 ' + v.food
+    $('food').classList.toggle('low', v.food < 2)
+    $('wood').textContent = '柴 ' + v.wood
+    $('nights').textContent = v.nights >= 3 ? '天亮了' : '救援车第十天早上到 · 还要撑过 ' + (3 - (v.nights || 0)) + ' 晚'
+    $('fire').classList.toggle('lit', s.done.includes('cook') && Number((s.time || '0').slice(0, 2)) >= 17)
+    for (const id of ['mom', 'xiaoman']) {
+      const n = (s.npcs || {})[id]
+      const here = n && s.here && n.location === s.here.id
+      $('card-' + id).hidden = !here
+      if (!n) continue
+      const h = n.vars.hunger
+      $('bar-' + id).style.width = h + '%'
+      $('num-' + id).textContent = '饥饿 ' + h + '/100'
+      $('mood-' + id).textContent = mood(h)
+    }
+    // 当面说话：家人在场时显示最近几句
+    const present = s.present || []
+    $('talk').classList.toggle('on', present.length > 0)
+  }
+  function drawTalk() {
+    const lines = $('lines')
+    lines.innerHTML = ''
+    for (const m of studio.chat.messages.filter((m) => m.role !== 'notice').slice(-6)) {
+      const d = document.createElement('div')
+      d.className = 'line ' + (m.role === 'user' ? 'me' : m.role === 'narration' ? 'nar' : '')
+      if (m.role === 'npc' && m.from) { const b = document.createElement('b'); b.textContent = m.from.name; d.append(b) }
+      d.append(document.createTextNode(m.text))
+      lines.append(d)
+    }
+    if (studio.chat.busy) { const t = document.createElement('div'); t.className = 'line nar'; t.textContent = '……'; lines.append(t) }
+    $('talk-send').disabled = studio.chat.busy
+    lines.scrollTop = lines.scrollHeight
+  }
+  studio.on('state', draw)
+  studio.chat.on('change', drawTalk)
+  draw(); drawTalk()
+  $('talk-form').addEventListener('submit', (e) => {
+    e.preventDefault()
+    const t = $('talk-text'), v = t.value.trim()
+    if (!v || studio.chat.busy) return
+    t.value = ''
+    studio.chat.send(v)
+  })
+</script>
