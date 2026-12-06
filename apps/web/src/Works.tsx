@@ -3,6 +3,7 @@
 // AI 起草不是另一条写入路径：Agent 的提案照常由作者接受，点「保存」才写进剧本。
 // 「＋ 新建剧本」只剩两个不用 AI 的起点：示例模组、空白剧本。
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { FileIcon, fmtSize, Icon } from './AgentPanel'
 import { type AttachmentInfo, get, post, type WorldDoc } from './api'
@@ -148,7 +149,8 @@ function Sidebar({ count, onNew }: { count?: number; onNew: () => void }) {
       <a className="side-link" href="https://github.com/PainterPuppets/trpg-studio" target="_blank" rel="noreferrer">
         源码与文档 ↗
       </a>
-      {settings && <SettingsModal onClose={() => setSettings(false)} />}
+      {/* 侧栏是 sticky（自成层叠上下文），弹窗挂到 body 上，才不会被卡片盖住 */}
+      {settings && createPortal(<SettingsModal onClose={() => setSettings(false)} />, document.body)}
     </aside>
   )
 }
