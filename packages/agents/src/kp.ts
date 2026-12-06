@@ -1,7 +1,7 @@
 // AI KP：每轮拿到「此刻相关」的上下文，通过白名单命令改世界，最后用文字叙述。
 // 骰子、位置、物品、关系表、变量都在引擎里；AI 请求 → 引擎执行（可能拒绝）→ AI 根据结果叙述。
 // 工具 = 平台的世界命令 + 作品规则包里的工具脚本；系统提示 = 平台的主持协议 + 规则包的规则说明。
-import { type Actor, buildKpContext, type ContextInfo, endOfTurn, execute, type GameEvent, type GameState, hasThreads, isMultiTalk, migrateState, npcLabel, participants, performAction, Rejected, renderLocation, runTriggers, screenOf, ScriptError, takeUnseen, talkPages, threadKey, toolsFor, worldOf } from '@trpg/runtime'
+import { type Actor, buildKpContext, type NpcMemory, type ContextInfo, endOfTurn, execute, type GameEvent, type GameState, hasThreads, isMultiTalk, migrateState, npcLabel, participants, performAction, Rejected, renderLocation, runTriggers, screenOf, ScriptError, takeUnseen, talkPages, threadKey, toolsFor, worldOf } from '@trpg/runtime'
 import type { WorldDoc } from '@trpg/schema'
 import { locate } from '@trpg/schema'
 import { z } from 'zod'
@@ -19,8 +19,6 @@ export interface TurnRecord {
   proactive?: string
   /** 回合编号（创作者视角列出这一轮回放了哪些回合） */
   idx?: number
-  /** 别的消息线上的回合：回放时写在前面，说明在哪说的 */
-  where?: string
 }
 /** 只读的查看不回放（结果可能已经过时，也占地方） */
 const REPLAY_SKIP = new Set(['inspect'])
@@ -95,6 +93,7 @@ export const KP_PROTOCOL = `你是这场文字互动故事的主持人，用中�
 - 对话页（例如私信）：你就是对话对象本人，直接用他的口吻回复，像真的聊天消息：口语、简短，可以分成几条，每条之间空一行。不写旁白，不用第二人称叙述，不写动作描写的括号，不替玩家说话。上面「叙述用第二人称、2–4 段」「到达新地点先描写」这类要求在对话页不适用。
 - 群聊、面对面（多人在场的场景页）：你同时扮演在场的几个人。每段话单独一段（段与段之间空一行），段首写「名字：」，例如「老周：你回来啦」。不是每个人每轮都要开口，按各自的性格和此刻的处境决定谁说、说几句；没在场的人不说话。面对面时可以穿插一两句很短的动作或环境描写，单独成段、不写名字（不用第二人称长篇叙述）。群聊里不写动作描写。
 - 「上次对话之后发生的事」是玩家在别的页面上做过的、引擎已经执行的事：对话对象知道就要自然地回应（不要说「系统显示」之类的话），不知道的不要提。
+- 「在场的人记得的」是每个人在别处（私信、群聊、当面）和玩家说过的话，只有这个人自己知道：她可以接着那些话说（私信里约好的事当面记得），别人不知道就不要表现得知道；当着别人提不提私下说的事，按她的性格和场合判断。
 `
 
 /**
@@ -137,7 +136,7 @@ const KP_MAX_REPLAY = 30
 export function replayTurns(turns: TurnRecord[], prefix = ''): AgentMessage[] {
   const out: AgentMessage[] = []
   turns.forEach((h, t) => {
-    out.push({ role: 'user', text: (t === 0 ? prefix : '') + (h.where ? `${h.where}\n` : '') + (h.input || (h.proactive ? `（玩家没有发消息。${h.proactive}）` : '（开场）')) })
+    out.push({ role: 'user', text: (t === 0 ? prefix : '') + (h.input || (h.proactive ? `（玩家没有发消息。${h.proactive}）` : '（开场）')) })
     // 回放这回合的工具调用：之前只回放叙述，模型看不到自己掷过骰，会以为「没有真正掷骰」
     const calls = (h.calls ?? []).filter((c) => !REPLAY_SKIP.has(c.name))
     if (calls.length) {
@@ -176,6 +175,13 @@ const KP_COMPACT_PROMPT = `你在给接手的另一位主持人写「前情提�
 叙述里暗示过、还没兑现的东西。
 
 只写记录里发生过的事，不要编造。不要寒暄，只输出前情提要。`
+
+const MEMORY_COMPACT_PROMPT = (name: string) => `下面是「${name}」在别处（私信、群聊、当面）和玩家之间的对话记录，每条注明了时间和场合。把它压成「${name}记得的事」，给主持人接着扮演她用：她和玩家聊过什么、答应过什么、知道了玩家的哪些事、她自己说出去的心事、两人关系的变化。按时间顺序，具体、简洁，注明重要的话是在哪说的。只写记录里有的，不要编造，不要写她不在场时的事。只输出这段记忆。`
+
+/** 把一个 NPC 在别处的对话压成她自己的见闻摘要（previous：之前的摘要，会合并进去） */
+export function compactMemory(model: ChatModel, opts: { doc: WorldDoc; name: string; lines: string[]; previous?: string; signal?: AbortSignal }): Promise<string> {
+  return summarize(model, { system: kpSystem(opts.doc), prompt: MEMORY_COMPACT_PROMPT(opts.name), messages: [{ role: 'user', text: opts.lines.join('\n') }], previous: opts.previous, signal: opts.signal })
+}
 
 /** 把一段回合压成前情提要（previous：之前的前情提要，会合并进去） */
 export function compactKp(model: ChatModel, opts: { doc: WorldDoc; turns: TurnRecord[]; previous?: string; signal?: AbortSignal }): Promise<string> {
@@ -356,6 +362,8 @@ export async function runKpTurn(opts: {
   page?: string
   /** 主动消息：这一轮玩家没说话，按这个提示让对话对象主动发消息。不给工具，不改世界状态 */
   proactive?: string
+  /** 在场的人各自在别处经历过的对话（服务端按「谁在场」整理好） */
+  memories?: NpcMemory[]
 }): Promise<KpTurnResult> {
   const { doc } = opts
   const on = opts.on ?? {}
@@ -385,7 +393,7 @@ export async function runKpTurn(opts: {
   // 上次对话之后在场景页上做的事：这一轮告诉主持人，之后标记为已看到（存进这一回合的状态）
   const chatPages = talkPages(doc).map((p) => p.id)
   const unseen = hasThreads(doc) ? takeUnseen(cur, threadKey(doc, thread), chatPages, (p) => threadKey(doc, p)) : takeUnseen(cur)
-  const context = buildKpContext(doc, cur, recent, { input: opts.input, unseen })
+  const context = buildKpContext(doc, cur, recent, { input: opts.input, unseen, memories: opts.memories })
   const page = thread ? doc.pages.find((p) => p.id === thread) : undefined
   const multi = isMultiTalk(doc, page?.id)
   const chat = page?.kind === 'chat' || multi

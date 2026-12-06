@@ -65,15 +65,20 @@ describe('对话：群聊、面对面、NPC 自己做事', () => {
     expect(faceCtx).toContain('面对面说话的是在场的人：阿柚')
     expect(faceCtx).toContain('每段话段首写「名字：」')
     expect(p.turns.at(-1).page).toBe('living-room')
-    // 同一个人的私信和当面是一段记忆：当面时回放私信里和阿柚说的话，注明是在私信里说的
-    const faceHistory = kp.seen.at(-1)!.filter((m) => m.role === 'user').map((m) => (m as { text: string }).text)
-    expect(faceHistory.some((t) => t.includes('王阿姨那边我帮你解释过了') && t.includes('的消息里说的'))).toBe(true)
+    // 窗口归窗口，记忆归人：当面的回放历史里没有私信的轮次，私信里和阿柚说的话写在本轮上下文「在场的人记得的」阿柚那一段
+    const faceReplay = kp.seen.at(-1)!.slice(0, -1).filter((m) => m.role === 'user').map((m) => (m as { text: string }).text)
+    expect(faceReplay.some((t) => t.includes('王阿姨那边我帮你解释过了'))).toBe(false)
+    const faceMem = faceCtx.slice(faceCtx.indexOf('# 在场的人记得的'))
+    expect(faceMem).toContain('## 阿柚')
+    expect(faceMem).toMatch(/私信「[^」]+」\] 玩家「王阿姨那边我帮你解释过了」/)
     // 创作者视角：这一轮回放了哪些回合、发给模型的用户消息全文、系统提示
     const kpv = await req('GET', `/play/${sid}/kp`)
     const faceTurn = kpv.turns.at(-1)
     expect(faceTurn.context.message).toBe(faceCtx)
     expect(faceTurn.context.with).toEqual(['ayou'])
-    expect(faceTurn.context.replay.map((i: number) => kpv.turns.find((t: any) => t.idx === i).input)).toContain('王阿姨那边我帮你解释过了')
+    expect(faceTurn.context.replay.map((i: number) => kpv.turns.find((t: any) => t.idx === i).input)).not.toContain('王阿姨那边我帮你解释过了')
+    expect(faceTurn.context.memories.map((m: any) => m.name)).toEqual(['阿柚'])
+    expect(faceTurn.context.memories[0].turns.map((i: number) => kpv.turns.find((t: any) => t.idx === i).input)).toContain('王阿姨那边我帮你解释过了')
     expect(kpv.system).toContain('#')
     const blocks = speakerBlocks(p.turns.at(-1).narration, p.stage.people)
     expect(blocks).toEqual([
@@ -88,9 +93,16 @@ describe('对话：群聊、面对面、NPC 自己做事', () => {
     expect(groupCtx).toContain('群聊，成员：阿柚、王阿姨')
     expect(groupCtx).toContain('## 群成员：王阿姨')
     expect(speakerBlocks(p.turns.at(-1).narration, p.stage.people).map((b) => b.who?.name)).toEqual(['王阿姨', '阿柚'])
-    // 群聊只回放群里的话：私信里说的不在群聊的历史里
-    const groupHistory = kp.seen.at(-1)!.filter((m) => m.role === 'user').map((m) => (m as { text: string }).text)
+    // 群聊只回放群里的话：私信里说的不在群聊回放的历史里（最后一条是本轮消息）
+    const groupHistory = kp.seen.at(-1)!.slice(0, -1).filter((m) => m.role === 'user').map((m) => (m as { text: string }).text)
     expect(groupHistory.some((t) => t.includes('王阿姨那边我帮你解释过了'))).toBe(false)
+    // 群里两个人各有一段记忆：阿柚那段有私信和当面的话，王阿姨那段没有阿柚私信里的事
+    const mem = groupCtx.slice(groupCtx.indexOf('# 在场的人记得的'))
+    const ayouPart = mem.slice(mem.indexOf('## 阿柚'), mem.indexOf('## 王阿姨') > mem.indexOf('## 阿柚') ? mem.indexOf('## 王阿姨') : undefined)
+    expect(ayouPart).toContain('王阿姨那边我帮你解释过了')
+    expect(ayouPart).toContain('我来啦')
+    const wangPart = mem.includes('## 王阿姨') ? mem.slice(mem.indexOf('## 王阿姨')).split('\n## ')[0] : ''
+    expect(wangPart).not.toContain('王阿姨那边我帮你解释过了')
   })
 })
 
@@ -137,5 +149,19 @@ describe('speakerBlocks', () => {
   })
   it('私信：所有段落都算对方的', () => {
     expect(speakerBlocks('嗯\n\n阿柚：好', people, people[0]).map((b) => b.who?.id)).toEqual(['ayou', 'ayou'])
+  })
+})
+
+describe('各人的见闻摘要', () => {
+  it('回退到摘要覆盖的回合之前，摘要作废', async () => {
+    const db = openDb(':memory:')
+    const app = createApp({ db, kpModel: new Script([say('嗯嗯')]), assistantModel: new Script([]) })
+    const req = async (method: string, path: string, body?: unknown) => (await (await app.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json()) as any
+    const w = (await req('GET', '/works')).find((x: any) => x.title === '我的合租室友是主播')
+    const doc = (await req('GET', `/works/${w.id}/versions/15`)).doc
+    const sid = (await req('POST', `/works/${w.id}/saves`, { version: 15, investigators: [doc.investigators[0].id] })).id
+    db.setNpcRecaps(sid, { ayou: { text: '旧的摘要', upto: 99 }, wang: { text: '还有效', upto: 0 } })
+    await req('POST', `/play/${sid}/turn`, { input: '在吗' })
+    expect(db.npcRecaps(sid)).toEqual({ wang: { text: '还有效', upto: 0 } })
   })
 })

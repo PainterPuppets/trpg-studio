@@ -155,6 +155,8 @@ export interface KpPayload {
       page?: string | null
       /** 对方主动发来的消息：哪个触发器、提示是什么、是不是固定文字 */
       proactive?: { from: string; prompt: string; fixed: boolean }
+      /** 在场的人各自在别处经历过的对话：带上了哪些回合、见闻摘要覆盖到第几回合 */
+      memories?: { npc: string; name: string; turns: number[]; recap?: number }[]
       /** 这一轮回放给模型的之前回合（编号）；旧回合没记 */
       replay?: number[]
       /** 这一轮发给模型的用户消息全文（本轮上下文 + 玩家这一句）；旧回合没记，只有 text */

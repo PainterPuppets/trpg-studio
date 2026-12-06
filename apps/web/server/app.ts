@@ -1,7 +1,7 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
 import { cropEditPrompt, editPrompt, envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
-import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, kpSystem, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
-import { advanceClock, canTalkOn, type ContextInfo, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, npcLabel, talkPages, threadKey, worldOf, migrateState, noticesFor, participants, performAction, sharedTurns, playerView, Rejected, runTriggers, sceneOf, screenOf, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
+import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, kpSystem, compactMemory, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
+import { advanceClock, canTalkOn, type ContextInfo, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, npcLabel, talkPages, threadKey, worldOf, migrateState, noticesFor, participants, peopleOn, performAction, threadTurns, witnessedElsewhere, memoryLine, type NpcMemory, HERE, playerView, Rejected, runTriggers, sceneOf, screenOf, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, KIND_LABEL, staleFor, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
 import { NO_RULESET, roommateHistory, RULESETS, STARTERS } from '@trpg/schema/seed'
 import { readFileSync } from 'node:fs'
@@ -889,8 +889,10 @@ export function createApp(opts: AppOptions) {
           throw e
         }
         typing.set(saveId, item.page)
-        const history = sharedTurns(doc, db.turns(saveId), item.page, s).map(({ turn: t, where }): TurnRecord => ({ idx: t.idx, player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(doc, t), ...(where ? { where } : {}) }))
-        const r = await runKpTurn({ doc, state: s, player: null, input: '', history, model: kp.model, page: item.page, proactive: item.prompt, signal: ac.signal }).catch((e: unknown) => {
+        const all = db.turns(saveId)
+        const memories = await npcMemories(saveId, doc, all, item.page, s, typeof kp.model === 'function' ? kp.model(() => s, null) : kp.model, ac.signal)
+        const history = threadTurns(doc, all, item.page).map((t): TurnRecord => ({ idx: t.idx, player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(doc, t) }))
+        const r = await runKpTurn({ doc, state: s, player: null, input: '', history, model: kp.model, page: item.page, proactive: item.prompt, memories, signal: ac.signal }).catch((e: unknown) => {
           if (ac.signal.aborted) throw e
           throw new ModelError(modelFailure(kp.ref, e))
         })
@@ -1046,6 +1048,48 @@ export function createApp(opts: AppOptions) {
     }
   }
 
+  /**
+   * 在场的人各自在别处经历过的对话（窗口归窗口，记忆归人）：最近几回合给原文摘录，
+   * 多了把更早的压成这个人自己的见闻摘要（存在 saves.npc_recaps，回退到摘要覆盖的回合之前就作废）。
+   * 压缩失败就只带最近的原文，不挡住这一回合；没有模型（peek）时不压缩
+   */
+  const MEMORY_KEEP = 4
+  const MEMORY_COMPACT = 8
+  const npcMemories = async (saveId: string, doc: WorldDoc, all: ReturnType<typeof db.turns>, page: string | null, state: GameState, model: ChatModel | null, signal: AbortSignal, on?: KpHandlers): Promise<NpcMemory[]> => {
+    const lastIdx = all.at(-1)?.idx ?? -1
+    const recaps = db.npcRecaps(saveId)
+    let changed = false
+    for (const [k, r] of Object.entries(recaps))
+      if (r.upto > lastIdx) {
+        delete recaps[k]
+        changed = true
+      }
+    const out: NpcMemory[] = []
+    for (const { npc, turns } of witnessedElsewhere(doc, all, page, state)) {
+      let rc = recaps[npc.id]
+      let items = turns.filter((x) => x.turn.idx > (rc?.upto ?? -1))
+      if (model && items.length > MEMORY_COMPACT) {
+        const old = items.slice(0, -MEMORY_KEEP)
+        on?.status?.(`整理${npc.name}的记忆`)
+        const text = await compactMemory(model, { doc, name: npc.name, lines: old.map((x) => memoryLine(x.turn, x.where)), previous: rc?.text, signal }).catch((e: unknown) => {
+          if (signal.aborted) throw e
+          console.warn(`${npc.name}的见闻摘要失败：`, e instanceof Error ? e.message : e)
+          return null
+        })
+        if (text) {
+          rc = { text, upto: old.at(-1)!.turn.idx }
+          recaps[npc.id] = rc
+          changed = true
+          items = items.slice(-MEMORY_KEEP)
+        }
+      }
+      items = items.slice(-MEMORY_COMPACT * 2)
+      out.push({ npc: npc.id, name: npc.name, ...(rc ? { recap: rc } : {}), turns: items.map((x) => ({ idx: x.turn.idx, line: memoryLine(x.turn, x.where) })) })
+    }
+    if (changed) db.setNpcRecaps(saveId, recaps)
+    return out
+  }
+
   /** 跑一回合（新回合或重新生成最后一回合）。失败或中止时什么都不写。 */
   const playTurn = async (saveId: string, req: { input?: string; player?: string; regenerate?: boolean; peek?: boolean }, on: KpHandlers, signal: AbortSignal) => {
     const sv = db.save(saveId)
@@ -1069,22 +1113,17 @@ export function createApp(opts: AppOptions) {
     // peek：只拼这一轮的上下文（编辑 Agent 试玩看世界书、事件），不要模型、什么都不写
     const kp = req.peek ? null : kpModel(sv.doc)
     const model = kp?.model
-    const rec = (t: (typeof history)[number], where?: string): TurnRecord => ({ idx: t.idx, player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(sv.doc, t), ...(where ? { where } : {}) })
-    // 多个对话页：主持人只回放这个对话里的回合（房东不知道你和阿柚聊了什么）；前情提要是整局的，这时不用
+    const rec = (t: (typeof history)[number]): TurnRecord => ({ idx: t.idx, player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(sv.doc, t) })
+    // 多个对话页：主持人只回放这个对话里的回合；在场的人在别处说过的话放进本轮上下文的「在场的人记得的」（窗口归窗口，记忆归人）
     // 叙述界面和属于地点的场景页共用「现场」一条线（见 threadKey）
     const screen = sv.doc.pages.length ? screenOf(sv.doc, base) : null
     const thread = sv.doc.pages.length && hasThreads(sv.doc) ? threadKey(sv.doc, screen) : null
     if (thread && !canTalkOn(sv.doc, screen)) throw new Conflict('这个页面上不能说话')
-    // 回放这条线的回合，加上别的线上这段对话里的人当时在场的回合（同一个 NPC 的私信和当面是一段记忆）
-    const wheres = new Map<number, string>()
-    if (thread) {
-      const shared = sharedTurns(sv.doc, history, screen, base)
-      for (const x of shared) if (x.where) wheres.set(x.turn.idx, x.where)
-      history = shared.map((x) => x.turn)
-    }
-    const recW = (t: (typeof history)[number]) => rec(t, wheres.get(t.idx))
-    // 前情提要：回退到它总结的回合之前，它就作废了
-    let recap = thread ? null : db.recap(saveId)
+    const memories = await npcMemories(saveId, sv.doc, history, screen, base, model ? (typeof model === 'function' ? model(() => base, player) : model) : null, signal, on)
+    if (thread) history = threadTurns(sv.doc, history, screen)
+    // 前情提要：整局一条线时整局一份；多条线时只给「现场」这条线（玩家自己走过的故事），私信、群聊靠回放和各人的见闻
+    // 回退到它总结的回合之前，它就作废了
+    let recap = !thread || thread === HERE ? db.recap(saveId) : null
     const lastIdx = history.at(-1)?.idx ?? -1
     if (recap && recap.upto > lastIdx) {
       db.setRecap(saveId, null)
@@ -1092,11 +1131,11 @@ export function createApp(opts: AppOptions) {
     }
     let after = history.filter((t) => t.idx > (recap?.upto ?? -1))
     // 回合多了：更早的回合压成前情提要，最近几回合保留原文。压缩失败就照常回放，不挡住这一回合
-    if (!thread && kp && model && kpNeedsCompact(sv.doc, after.map(recW), typeof model === 'function' ? { name: kp.ref } : model)) {
+    if ((!thread || thread === HERE) && kp && model && kpNeedsCompact(sv.doc, after.map(rec), typeof model === 'function' ? { name: kp.ref } : model)) {
       const old = after.slice(0, -KP_KEEP_TURNS)
       on.status?.('整理前情提要')
       const summarizer = typeof model === 'function' ? model(() => base, player) : model
-      const text = await compactKp(summarizer, { doc: sv.doc, turns: old.map(recW), previous: recap?.text, signal }).catch((e: unknown) => {
+      const text = await compactKp(summarizer, { doc: sv.doc, turns: old.map(rec), previous: recap?.text, signal }).catch((e: unknown) => {
         if (signal.aborted) throw e
         console.warn('前情提要压缩失败：', e instanceof Error ? e.message : e)
         return null
@@ -1112,7 +1151,8 @@ export function createApp(opts: AppOptions) {
       state: base,
       player,
       input,
-      history: after.map(recW),
+      history: after.map(rec),
+      memories,
       recap: recap?.text,
       model,
       peek: req.peek,
@@ -1132,7 +1172,7 @@ export function createApp(opts: AppOptions) {
     // 回合进行时玩家换了页面：以玩家的为准；没换就保留这一轮里打开、收起的（主持人执行了 show）
     const now = (db.save(saveId).state as GameState).page
     if (sv.doc.pages.length && now !== base.page) r.state.page = now
-    const audience = screen ? participants(sv.doc, base, screen).map((n) => n.id) : []
+    const audience = sv.doc.pages.length ? peopleOn(sv.doc, base, screen).map((n) => n.id) : []
     const t = { player, input, narration: r.narration, events: r.events, calls: r.calls, context: { ...r.context, model: kp.ref, recap: recap ?? undefined, with: audience, replay: r.sent.replay, message: r.sent.message }, parts: timelineParts(sv.doc, r.timeline, r.state) }
     // 主持人执行的动作也记进动作记录（创作者视角）：谁做的、在哪
     for (const x of r.calls) {

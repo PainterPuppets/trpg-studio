@@ -29,13 +29,23 @@ export interface ContextInfo {
   events?: TimelineEvent[]
   /** 玩家现在看到的页面；null = 叙述界面（作品有页面、但所在地点没有画面，也没打开什么）。作品没有页面时不写 */
   page?: string | null
+  /** 在场的人各自在别处经历过的对话（这一轮带上了哪些回合、用没用见闻摘要） */
+  memories?: { npc: string; name: string; turns: number[]; recap?: number }[]
+}
+
+/** 一个 NPC 在别处经历过的对话：更早的压成摘要，最近的是原文摘录（每行一回合） */
+export interface NpcMemory {
+  npc: string
+  name: string
+  recap?: { text: string; upto: number }
+  turns: { idx: number; line: string }[]
 }
 
 /**
  * input：本轮玩家输入（只看本轮输入的世界书用它）；recentText：本轮输入 + 最近两轮。
  * unseen：上次对话之后玩家在场景页上做的事（引擎执行的动作），这一轮告诉主持人
  */
-export function buildKpContext(script: WorldDoc, s: GameState, recentText: string, opts: { input?: string; unseen?: TimelineEvent[] } = {}): ContextInfo {
+export function buildKpContext(script: WorldDoc, s: GameState, recentText: string, opts: { input?: string; unseen?: TimelineEvent[]; memories?: NpcMemory[] } = {}): ContextInfo {
   const doc = worldOf(script, s)
   const out: string[] = []
   const inj: ContextInfo['injected'] = { locations: [], npcs: [], items: [], quests: [], lore: [], relations: 0 }
@@ -102,6 +112,15 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
     const others = doc.pages.filter((p) => p.id !== page?.id && p.kind !== 'part')
     if (others.length) out.push(`其他页面：${others.map((p) => `${p.id}=${p.name}${p.kind === 'scene' && p.place ? `（${doc.locations.find((l) => l.id === p.place)?.name ?? p.place}的画面）` : ''}`).join('、')}`)
   }
+  const memories = opts.memories ?? []
+  if (memories.length) {
+    out.push('\n# 在场的人记得的（别处说过的话，只有本人知道；要不要提、当着谁提，按这个人的性格和场合判断）')
+    for (const m of memories) {
+      out.push(`## ${m.name}`)
+      if (m.recap) out.push(`更早的（摘要）：${m.recap.text.trim()}`)
+      out.push(...m.turns.map((t) => t.line))
+    }
+  }
   const unseen = opts.unseen ?? []
   if (unseen.length) {
     out.push('\n# 上次对话之后发生的事（玩家在其他页面上做的，已经由引擎执行；这一轮要自然地体现出来）')
@@ -146,7 +165,7 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
     '\n# 不在场的 NPC',
     offstage.map((n) => `${n.id}=${n.name}${s.npcs[n.id]?.location ? `（在 ${doc.locations.find((l) => l.id === s.npcs[n.id].location)?.name}）` : '（未登场）'}`).join('、'),
   )
-  return { text: out.join('\n'), injected: inj, lore: checks, events: unseen, ...(doc.pages.length ? { page: shown } : {}) }
+  return { text: out.join('\n'), injected: inj, lore: checks, events: unseen, ...(doc.pages.length ? { page: shown } : {}), ...(memories.length ? { memories: memories.map((m) => ({ npc: m.npc, name: m.name, turns: m.turns.map((t) => t.idx), ...(m.recap ? { recap: m.recap.upto } : {}) })) } : {}) }
 }
 
 /** 一个地点的完整场景：地点文字、在场 NPC（含与在场玩家角色的关系）、这里的物品 */
@@ -206,4 +225,13 @@ export function knownPlaces(doc: WorldDoc, s: GameState): Set<string> {
       }
   }
   return seen
+}
+
+/** 别处一回合写成一行：什么时间、在哪、玩家说了什么、怎么回的（回复太长截断） */
+export function memoryLine(t: { input: string; narration: string; state?: unknown }, where: string): string {
+  const st = t.state as GameState | null | undefined
+  const when = st ? `${clockLabel(st)} · ` : ''
+  const said = t.input.trim() ? `玩家「${t.input.trim()}」→ ` : ''
+  const reply = t.narration.trim().replace(/\s+/g, ' ')
+  return `- [${when}${where}] ${said}${reply.length > 300 ? `${reply.slice(0, 300)}…` : reply}`
 }

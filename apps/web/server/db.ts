@@ -197,6 +197,8 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
   // 试玩的「前情提要」：更早回合的交接摘要，upto = 总结到第几回合（含）
   const scols = new Set((db.prepare('PRAGMA table_info(saves)').all() as { name: string }[]).map((c) => c.name))
   if (!scols.has('recap')) db.exec('ALTER TABLE saves ADD COLUMN recap TEXT')
+  // 每个 NPC 在别处经历过的对话压成的见闻摘要：{ [npc]: { text, upto } }
+  if (!scols.has('npc_recaps')) db.exec('ALTER TABLE saves ADD COLUMN npc_recaps TEXT')
   // 编辑 Agent 试玩开的局：不出现在作者的存档列表里，Agent 也只能接着玩自己开的局
   if (!scols.has('by_agent')) db.exec('ALTER TABLE saves ADD COLUMN by_agent INTEGER NOT NULL DEFAULT 0')
   // play = 从首页「开始」玩的局（玩家界面，首页能接着玩）；test = 编辑器里开的试玩（带创作者视角）。旧存档都算试玩
@@ -657,6 +659,13 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
     recap(saveId: string): { text: string; upto: number } | null {
       const r = one<{ recap: string | null }>('SELECT recap FROM saves WHERE id = ?', saveId)
       return r?.recap ? JSON.parse(r.recap) : null
+    },
+    npcRecaps(saveId: string): Record<string, { text: string; upto: number }> {
+      const r = one<{ npc_recaps: string | null }>('SELECT npc_recaps FROM saves WHERE id = ?', saveId)
+      return r?.npc_recaps ? JSON.parse(r.npc_recaps) : {}
+    },
+    setNpcRecaps(saveId: string, recaps: Record<string, { text: string; upto: number }>) {
+      run('UPDATE saves SET npc_recaps = ? WHERE id = ?', Object.keys(recaps).length ? JSON.stringify(recaps) : null, saveId)
     },
     setRecap(saveId: string, recap: { text: string; upto: number } | null) {
       run('UPDATE saves SET recap = ? WHERE id = ?', recap ? JSON.stringify(recap) : null, saveId)

@@ -265,6 +265,22 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
                 ② 这一回合是旧版本录下的，没有记下回放了哪些回合
               </span>
             )}
+            {ctx.memories?.length ? (
+              <>
+                <span className="label">在场的人记得的（别处说过的话，写进了本轮消息）</span>
+                <ul className="lorechecks" data-testid="memories">
+                  {ctx.memories.map((m) => (
+                    <li key={m.npc} className="hit">
+                      <span className="chip">{m.name}</span>
+                      <span>
+                        {m.recap !== undefined ? `第 ${m.recap} 回合以前的见闻摘要 + ` : ''}
+                        {m.turns.length ? `第 ${m.turns.join('、')} 回合的原文` : '没有新的原文'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
             <details open={!mobile}>
               <summary className="dim" style={{ cursor: 'pointer', fontSize: 12 }}>
                 ③ 本轮消息（本轮上下文 + 玩家这一句，全文）
