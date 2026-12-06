@@ -97,7 +97,7 @@ if (route === 'invite') {
   await goto('dm')
   await shot('01点-阿柚约你')
   await goto('living-room')
-  await shot('客厅-茶几热区')
+  await shot('客厅-茶几上的按钮')
   await act('sit-table')
 } else {
   for (const t of ['在吗，我在打游戏', '等我这把打完', '马上马上', '这局好难', '刚打完']) await say(t)

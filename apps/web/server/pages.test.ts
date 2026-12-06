@@ -120,10 +120,10 @@ describe('Agent 提案：校验失败、草稿已变', () => {
     const { w } = await makeWork()
     const sid = (await req('GET', `/works/${w}/workspace`)).json.id
     agent.turns.push(
-      { text: '', toolCalls: [{ id: 'c1', name: 'propose_changes', input: { summary: '桌面热区', changes: [{ op: 'edit', kind: 'pages', id: 'living-room', field: 'html', old_text: 'data-action="place-snack"', new_text: 'data-action="serve-snack"' }] } }] },
+      { text: '', toolCalls: [{ id: 'c1', name: 'propose_changes', input: { summary: '桌面上的按钮', changes: [{ op: 'edit', kind: 'pages', id: 'living-room', field: 'html', old_text: 'data-action="place-snack"', new_text: 'data-action="serve-snack"' }] } }] },
       { text: '改用已有的动作。', toolCalls: [] },
     )
-    const r = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '把放下夜宵改成桌面热区' })).json
+    const r = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '把放下夜宵改成桌面上的按钮' })).json
     const cs = r.changesets.at(-1)
     expect(cs).toMatchObject({ status: 'rejected', error: expect.stringContaining('不存在的动作「serve-snack」') })
     expect(r.doc.pages.find((p: any) => p.id === 'living-room').html).toBe(ROOM)
@@ -134,8 +134,8 @@ describe('Agent 提案：校验失败、草稿已变', () => {
     const sid = (await req('GET', `/works/${w}/workspace`)).json.id
     const hotspot = '<div data-el="desk" class="hot" data-action="place-snack" style="left:40%;top:62%;width:30%;height:12%"></div>'
     const edit = { op: 'edit', kind: 'pages', id: 'living-room', field: 'html', old_text: '<button data-el="snack-btn" data-action="place-snack">放下夜宵</button>', new_text: hotspot }
-    agent.turns.push({ text: '', toolCalls: [{ id: 'c1', name: 'propose_changes', input: { summary: '按钮换成桌面热区', changes: [edit] } }] }, { text: '好了。', toolCalls: [] })
-    let r = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '把放下夜宵从按钮移到桌面热区' })).json
+    agent.turns.push({ text: '', toolCalls: [{ id: 'c1', name: 'propose_changes', input: { summary: '底部按钮换成桌面上的按钮', changes: [edit] } }] }, { text: '好了。', toolCalls: [] })
+    let r = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '把放下夜宵从底部移到桌面上' })).json
     const cs = r.changesets.at(-1)
     expect(cs.status).toBe('pending')
     expect(cs.drift).toEqual([])
@@ -150,7 +150,7 @@ describe('Agent 提案：校验失败、草稿已变', () => {
     const now = (await req('GET', `/sessions/${sid}`)).json.doc.pages.find((p: any) => p.id === 'living-room').html
     expect(now).toContain('放下宵夜')
     // 恢复：基于当前草稿重新提出
-    agent.turns.push({ text: '', toolCalls: [{ id: 'c2', name: 'propose_changes', input: { summary: '按钮换成桌面热区（基于当前草稿）', changes: [{ ...edit, old_text: '<button data-el="snack-btn" data-action="place-snack">放下宵夜</button>' }] } }] }, { text: '好了。', toolCalls: [] })
+    agent.turns.push({ text: '', toolCalls: [{ id: 'c2', name: 'propose_changes', input: { summary: '底部按钮换成桌面上的按钮（基于当前草稿）', changes: [{ ...edit, old_text: '<button data-el="snack-btn" data-action="place-snack">放下宵夜</button>' }] } }] }, { text: '好了。', toolCalls: [] })
     r = (await req('POST', `/sessions/${sid}/chat`, { text: '草稿已经变了，请基于当前草稿重新提出', thread: r.messages.at(-1)?.thread_id ?? undefined })).json
     const cs2 = r.changesets.at(-1)
     expect((await req('POST', `/changesets/${cs2.id}/decide`, { accept: [0], session: sid })).status).toBe(200)
@@ -163,8 +163,8 @@ describe('Agent 提案：校验失败、草稿已变', () => {
     const { w } = await makeWork()
     const sid = (await req('GET', `/works/${w}/workspace`)).json.id
     const edit = { op: 'edit', kind: 'pages', id: 'living-room', field: 'html', old_text: '<button data-el="snack-btn" data-action="place-snack">放下夜宵</button>', new_text: '<div data-el="desk" data-action="place-snack"></div>' }
-    agent.turns.push({ text: '', toolCalls: [{ id: 'c1', name: 'propose_changes', input: { summary: '热区', changes: [edit] } }] }, { text: '好了。', toolCalls: [] })
-    const cs = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '改成热区' })).json.changesets.at(-1)
+    agent.turns.push({ text: '', toolCalls: [{ id: 'c1', name: 'propose_changes', input: { summary: '按钮', changes: [edit] } }] }, { text: '好了。', toolCalls: [] })
+    const cs = (await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '改成按钮' })).json.changesets.at(-1)
     // 作者改的是返回链接，和提案要替换的那段不重叠
     await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'edit', kind: 'pages', id: 'living-room', field: 'html', old_text: '回私信</a>', new_text: '← 回私信</a>' }] })
     expect((await req('GET', `/sessions/${sid}`)).json.changesets.at(-1).drift).toEqual([])

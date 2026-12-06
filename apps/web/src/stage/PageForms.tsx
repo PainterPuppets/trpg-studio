@@ -457,7 +457,7 @@ export function AssetFields({ doc, d, set, readOnly, sid, onPayload, onError }: 
       <label className="field">
         <span className="label">画面描述 · 给 AI 看</span>
         <textarea rows={3} value={d.alt ?? ''} onChange={(e) => set('alt', e.target.value)} readOnly={readOnly} aria-label="画面描述" />
-        <span className="hint">图里有什么、东西大概在哪（比如「茶几在画面中下方」）。Agent 放热区时靠这段话和看图来定位置。</span>
+        <span className="hint">图里有什么、东西大概在哪（比如「茶几在画面中下方」）。Agent 放按钮时靠这段话和看图来定位置。</span>
       </label>
       <label className="field">
         <span className="label">生图提示词</span>

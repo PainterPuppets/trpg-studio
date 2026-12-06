@@ -136,10 +136,10 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
   · 按状态显示 / 隐藏：data-show-if="条件" / data-hide-if="条件"，条件是动作 id（做过了）或玩家看得到的变量名（为真），前面加 ! 取反；也可以比较：food<2、npc.mom.hunger>=60。平台在状态变化时自动切换，不用写脚本。只给主持人看的变量（visibility: kp）页面读不到。
   · 场景里的东西随状态出现、变化（放下的夜宵、打开的电视、亮起的灯）：用 make_layer 从场景图生成图层（透明背景，带它在原图上的位置），放在原图的同一个容器里，配 data-show-if。不要用 CSS 色块或 emoji 冒充画面里的东西。
   · 可点的元素用属性标注，平台自动接好点击：data-action="动作id"（执行动作，带参数的动作加 data-arg-参数名="值"，例如 data-arg-who="mom"）、data-goto="页面id 或 地点id"（换页面、走过去）；每个可点或可能被单独修改的元素都要有唯一的 data-el="元素id"，作者在编辑器里点它就能把它交给你改。
-  · 图片写 src="asset:素材id"，CSS 里写 url(asset:素材id)，平台会换成真实地址。场景页的背景图上放热区：用一个 position:relative 的容器包住图片，热区 position:absolute，left/top/width/height 用百分比，这样换屏幕尺寸也对得上。
-    场景页的骨架：<div class="bg"><img class="base" src="asset:背景"> 图层… 热区…</div>。铺满容器的样式只写给底图（.bg > img.base { width: 100%; height: 100% }），图层写 .layer { position: absolute; height: auto }，不要写 .bg > img 这种会套到所有图片上的规则。
+  · 图片写 src="asset:素材id"，CSS 里写 url(asset:素材id)，平台会换成真实地址。场景页的背景图上放按钮：用一个 position:relative 的容器包住图片，按钮 position:absolute，left/top/width/height 用百分比，这样换屏幕尺寸也对得上。
+    场景页的骨架：<div class="bg"><img class="base" src="asset:背景"> 图层… 按钮…</div>。铺满容器的样式只写给底图（.bg > img.base { width: 100%; height: 100% }），图层写 .layer { position: absolute; height: auto }，不要写 .bg > img 这种会套到所有图片上的规则。
   · 可以写 <script type="module">，平台在 import map 里提供 preact 和 htm（import { h, render } from 'preact'; import htm from 'htm'），不需要编译。也可以只写 HTML + CSS，靠 data-action / data-goto 交互。
-  · 写完整的 <style>，页面要有自己的视觉风格（私信是聊天软件，场景页是一张图加热区）。状态变化（studio.on('state')）要在页面上看得出来，例如动作做过以后元素变样子、出现新东西。
+  · 写完整的 <style>，页面要有自己的视觉风格（私信是聊天软件，场景页是一张图加上面的按钮）。状态变化（studio.on('state')）要在页面上看得出来，例如动作做过以后元素变样子、出现新东西。
   · 对话页平台有一个默认的聊天外壳：新建对话页时 html 可以先留空（用默认外壳），要改样子再写完整 HTML，用 studio.chat 渲染消息、发送。
 - actions：{ id, name, description: 这个动作在故事里意味着什么, params: 参数, once: 只能做一次, by: 谁能做（["player"] 默认；NPC id；"npc" = 任何 NPC，包括主持人临场加的路人；"host" = 主持人按剧情需要自己执行）, manual: 只能玩家亲手点, when: [条件], effects: [效果] }。动作由引擎执行，不经过模型，结果确定。
   · params：做的时候要选的东西（给谁送饭、建哪座建筑），写法和规则脚本的参数一样：{ who: { type: "enum", values: ["mom", "kid"], description: "给谁" } }。效果、条件里用 {who}（npc.{who}.hunger），文字里 {who.name} 换成名字。同一件事对不同对象，写一个带参数的动作，不要每个对象写一个。once 不分参数。
@@ -157,11 +157,11 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
   · 游戏时间要能走到 at：给对话页设 minutes，或者给动作加 time 效果（比如「回房间等她下播」直接 toHour）。
   · prompt 写给主持人看：此刻发生了什么、对方想说什么、语气，不要写成台词。
 - 条件（动作、触发器、世界书的 when）：{ var: 变量（写法同上，也可以是 npc.mom.hunger）、动作id（做过 = true）或触发器id（触发过 = true）, op: "=" | "!=" | ">" | ">=" | "<" | "<=", value }，全部满足才算。
-- assets：图片素材，{ id, name, file, mime, hash, width, height, prompt, alt, layer? }。layer = { of: 原图 id, left, top, width }（百分比）表示它是叠在原图上的图层，由 make_layer 生成。只用 generate_image / make_layer 新建（它会生成图片并提出一份新增素材的提案），不要手写 hash。alt 写清画面里有什么、东西大概在哪（百分比位置），看不到图的时候靠它摆热区。
+- assets：图片素材，{ id, name, file, mime, hash, width, height, prompt, alt, layer? }。layer = { of: 原图 id, left, top, width }（百分比）表示它是叠在原图上的图层，由 make_layer 生成。只用 generate_image / make_layer 新建（它会生成图片并提出一份新增素材的提案），不要手写 hash。alt 写清画面里有什么、东西大概在哪（百分比位置），看不到图的时候靠它摆按钮。
 - 画面要自己看过才算改好（有 preview_page 时）：
   · 量位置，不要目测：view_asset 默认叠百分比网格，读刻度写 left / top / width；细节看不清就用 crop 放大一块。
-  · 场景背景在手机上按屏幕比例裁切（全面屏会裁掉左右各一截），重要的物件、热区、按钮不要贴着画面左右边。
-  · 改了场景页、图层、热区、按钮以后，用 preview_page 看一遍：默认状态看一次；有按状态出现的东西（data-show-if），用 after 执行对应的动作再看一次。对照截图和元素列表（被挡住、超出屏幕、图片被拉伸、页面报错都会列出来），有问题就改，改完再预览，确认没问题再告诉作者改好了。不要让作者替你截图检查。
+  · 场景背景在手机上按屏幕比例裁切（全面屏会裁掉左右各一截），重要的物件、按钮不要贴着画面左右边。
+  · 改了场景页、图层、按钮以后，用 preview_page 看一遍：默认状态看一次；有按状态出现的东西（data-show-if），用 after 执行对应的动作再看一次。对照截图和元素列表（被挡住、超出屏幕、图片被拉伸、页面报错都会列出来），有问题就改，改完再预览，确认没问题再告诉作者改好了。不要让作者替你截图检查。
   · 图层（make_layer）原样叠在原图同一个容器里就对齐了：不要给它加 clip-path、不要套一个 overflow: hidden 的小框只露出一块、不要改它的位置和大小，也别让容器里给 img 的通用规则（例如 .bg > img { height: 100% }）盖掉它的尺寸。页面里已经有这样裁过、挪过的图层（哪怕是之前写的），也先改回原样，不要在上面接着调位置。preview_page 会报出没对齐、被裁掉的图层。图层本身不好（位置、大小、样子不对）就调 box 或说法重新生成。
   · 作者说某处效果不好、而作品里有做得好的同类（例如开电视的图层效果好、做饭的不好），先把两处的写法对照一遍找出不同，再动手。
 - 改完要自己玩一遍才算改好（有 playtest 时）：改了动作、入口、世界书、触发器、事件，用 playtest 像玩家一样走一遍，一次调用里写多步。
@@ -488,7 +488,7 @@ export function assistantTools(
       ? {
           preview_page: tool({
             description:
-              '在无头浏览器里按手机尺寸渲染一个页面，截图给你看（用的是你此刻看到的剧本，包括草稿里还没保存的改动）。改了场景页、图层、热区、按钮以后用它检查：东西在不在画面里、热区是不是盖在对的物件上、按状态出现的图层有没有出现、有没有挡住画面。after 先执行几个动作（引擎照常算效果），vars 再直接改变量，就能看「做过某件事之后」的画面。返回截图和每个 data-el 元素的位置（屏幕百分比）、是否可见、是否被遮住、是否超出屏幕，以及页面报错。',
+              '在无头浏览器里按手机尺寸渲染一个页面，截图给你看（用的是你此刻看到的剧本，包括草稿里还没保存的改动）。改了场景页、图层、按钮以后用它检查：东西在不在画面里、按钮是不是盖在对的物件上、按状态出现的图层有没有出现、有没有挡住画面。after 先执行几个动作（引擎照常算效果），vars 再直接改变量，就能看「做过某件事之后」的画面。返回截图和每个 data-el 元素的位置（屏幕百分比）、是否可见、是否被遮住、是否超出屏幕，以及页面报错。',
             input: z.object({
               page: z.string().describe('页面 id'),
               after: z.array(z.string()).optional().describe('先按顺序执行的动作 id，例如 ["cook"]；带参数的写成 "feed:who=mom"'),
@@ -510,7 +510,7 @@ export function assistantTools(
     ...(opts.images
       ? {
           generate_image: tool({
-            description: `用图像模型生成一张图，作为一份「新增素材」提案（和 propose_changes 一样等作者审阅）。prompt 写清画面、风格、构图和要放热区的物件的位置；aspect：场景页背景在手机上用 9:16。生成要几十秒，一次只生成需要的。`,
+            description: `用图像模型生成一张图，作为一份「新增素材」提案（和 propose_changes 一样等作者审阅）。prompt 写清画面、风格、构图和要放按钮的物件的位置；aspect：场景页背景在手机上用 9:16。生成要几十秒，一次只生成需要的。`,
             input: z.object({
               id: z.string().describe('素材 id，小写英文和连字符，例如 living-room-bg'),
               name: z.string().describe('素材名字，例如「客厅背景」'),
@@ -526,7 +526,7 @@ export function assistantTools(
               const grid = await opts.images!.view?.(img.hash, { grid: true })
               const media = grid ?? opts.images!.read(img.hash)
               if (!media) return text
-              return withMedia(`${text}\n图片见附件（${img.width ?? '?'}×${img.height ?? '?'}）${grid ? '，叠了百分比网格（刻度是原图上的百分比）' : ''}。摆热区前先用刻度量出物件的位置；页面写好后用 preview_page 看在手机上实际的样子。`, [media])
+              return withMedia(`${text}\n图片见附件（${img.width ?? '?'}×${img.height ?? '?'}）${grid ? '，叠了百分比网格（刻度是原图上的百分比）' : ''}。摆按钮前先用刻度量出物件的位置；页面写好后用 preview_page 看在手机上实际的样子。`, [media])
             },
           }),
           ...(opts.images.layer
@@ -560,7 +560,7 @@ export function assistantTools(
             : {}),
           view_asset: tool({
             description:
-              '看一张素材图片（摆热区、写 alt 前先看）。grid（默认开）叠百分比网格，刻度是原图上的百分比，量位置用；crop 裁出一块放大看细节（百分比，例如 { left: 60, top: 60, width: 40, height: 25 }），刻度仍是原图上的百分比。图层素材会叠回原图给你看。',
+              '看一张素材图片（摆按钮、写 alt 前先看）。grid（默认开）叠百分比网格，刻度是原图上的百分比，量位置用；crop 裁出一块放大看细节（百分比，例如 { left: 60, top: 60, width: 40, height: 25 }），刻度仍是原图上的百分比。图层素材会叠回原图给你看。',
             input: z.object({ id: z.string(), grid: z.boolean().default(true), crop: boxSchema.optional() }),
             run: async ({ id, grid, crop }) => {
               const d = cur()
