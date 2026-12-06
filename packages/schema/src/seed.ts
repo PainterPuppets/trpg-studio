@@ -11,11 +11,13 @@ import type { WorldDoc } from './world'
 
 export const DEMO_DIR = path.resolve(import.meta.dirname, '../seed/ferry-lantern')
 
-function load(dir: string): { doc: WorldDoc; files: FileTree } {
+/** 模组文件夹：文本文件 + assets/ 下的图片（封面之类，新建作品时放进图片库） */
+function load(dir: string): { doc: WorldDoc; files: FileTree; images: Record<string, Uint8Array> } {
   const files = readTree(dir)
   const r = parseModule(files)
   if (!r.doc) throw new Error(`模组解析失败（${dir}）：\n${r.issues.map((i) => `${i.path}${i.line ? `:${i.line}` : ''} ${i.message}`).join('\n')}`)
-  return { doc: r.doc, files }
+  const images = existsSync(path.join(dir, 'assets')) ? readBinaries(path.join(dir, 'assets')) : {}
+  return { doc: r.doc, files, images }
 }
 
 const demo = load(DEMO_DIR)
@@ -83,10 +85,10 @@ export const blankFiles = (title?: string, ruleset?: string): FileTree => {
 }
 
 export const STARTERS = {
-  demo: { label: '示例模组「渡口夜灯」', doc: () => DEMO_SEED, files: demoFiles },
-  roommate: { label: '示例作品《我的合租室友是主播》', doc: () => ROOMMATE_SEED, files: roommateFiles },
-  survival: { label: '示例作品《停电第七天》（末世生存）', doc: () => SURVIVAL_SEED, files: survivalFiles },
-  blank: { label: '空白作品', doc: blankDoc, files: blankFiles },
+  demo: { label: '示例模组「渡口夜灯」', doc: () => DEMO_SEED, files: demoFiles, images: () => demo.images },
+  roommate: { label: '示例作品《我的合租室友是主播》', doc: () => ROOMMATE_SEED, files: roommateFiles, images: () => roommate.images },
+  survival: { label: '示例作品《停电第七天》（末世生存）', doc: () => SURVIVAL_SEED, files: survivalFiles, images: () => survival.images },
+  blank: { label: '空白作品', doc: blankDoc, files: blankFiles, images: () => ({}) as Record<string, Uint8Array> },
 } as const
 export type StarterId = keyof typeof STARTERS
 export { DEFAULT_RULESET, ensureRules, type Ruleset, RULESETS, withRuleset } from './rulesets'

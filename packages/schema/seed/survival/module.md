@@ -6,6 +6,7 @@ subtitle: 末世生存 · 极简版 · 1 名玩家
 start: base
 start_day: 1
 start_hour: 18
+cover: cover
 ---
 
 ## 前情

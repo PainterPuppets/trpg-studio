@@ -290,6 +290,25 @@ describe('会话、提案与合并', () => {
   })
 })
 
+describe('封面', () => {
+  it('示例模组带封面：列表给出图片地址，图片能取到；module.md 的 cover 读写一致；指向不存在的素材报错', async () => {
+    const row = (await req('GET', '/works')).json.find((w: any) => w.id === work)
+    expect(seed.meta.cover).toBe('cover')
+    expect(row.cover).toMatch(/^\/api\/blobs\/[a-f0-9]{32}$/)
+    expect(row.subtitle).toBe(seed.meta.subtitle)
+    const img = await app.request(row.cover)
+    expect(img.status).toBe(200)
+    expect(img.headers.get('content-type')).toBe('image/jpeg')
+    const files = (await req('GET', `/works/${work}/files`)).json.files as Record<string, string>
+    expect(files['module.md']).toMatch(/^cover: cover$/m)
+    const sid = (await req('POST', `/works/${work}/sessions`)).json.id
+    const bad = await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'meta', fields: { cover: 'nope' } }] })
+    expect(JSON.stringify(bad.json)).toContain('封面用的素材「nope」不存在')
+    const off = await req('POST', `/sessions/${sid}/edit`, { changes: [{ op: 'meta', fields: { cover: null } }] })
+    expect(off.json.doc.meta.cover).toBeUndefined()
+  })
+})
+
 describe('试玩', () => {
   it('玩家接口不含 KP 文字与关系表；KP 接口有', async () => {
     const id = (await req('POST', `/works/${work}/saves`, { investigators: ['lin-zhiyuan'], seed: 'seed-1' })).json.id

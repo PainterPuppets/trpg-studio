@@ -254,6 +254,7 @@ export function parseModule(files: FileTree): ParseResult {
         startLocation: str(fm.start),
         startDay: fm.start_day ?? 1,
         startHour: fm.start_hour ?? 9,
+        ...(str(fm.cover) ? { cover: str(fm.cover) } : {}),
         premise: sec.premise ?? '',
         opening: sec.opening ?? '',
         guide: sec.guide ?? '',
@@ -360,7 +361,7 @@ export function parseModule(files: FileTree): ParseResult {
   return { doc: issues.some((i) => i.level === 'error') ? null : doc, issues, sources }
 }
 
-const META_FIELD: Record<string, string> = { title: 'title', startLocation: 'start', startDay: 'start_day', startHour: 'start_hour' }
+const META_FIELD: Record<string, string> = { title: 'title', startLocation: 'start', startDay: 'start_day', startHour: 'start_hour', cover: 'cover' }
 function fieldName(kind: Kind, path: PropertyKey[]): string {
   const f = String(path[0] ?? '')
   const map: Record<string, string> = { name: 'title', title: kind === 'npcs' ? 'role' : 'title', location: 'at', startActive: 'start_active', type: kind === 'vars' ? 'value_type' : 'type', maxVar: 'max_var', kpEditable: 'kp_editable', barMax: 'bar_max' }
@@ -381,7 +382,7 @@ const jsFile = (fm: Record<string, unknown>, code: string) => `/*---\n${yaml(fm)
 
 export function renderMeta(m: Meta): string {
   return file(
-    { id: 'module', type: 'module', title: m.title, ...(m.subtitle ? { subtitle: m.subtitle } : {}), start: m.startLocation, start_day: m.startDay, start_hour: m.startHour },
+    { id: 'module', type: 'module', title: m.title, ...(m.subtitle ? { subtitle: m.subtitle } : {}), start: m.startLocation, start_day: m.startDay, start_hour: m.startHour, ...(m.cover ? { cover: m.cover } : {}) },
     [section('前情', m.premise), section('开场', m.opening), section('角色引导', m.guide), section('仅 KP', m.kp)].filter(Boolean).join('\n'),
   )
 }

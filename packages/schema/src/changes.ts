@@ -231,6 +231,7 @@ export function validate(doc: WorldDoc): Issue[] {
     // 对话页留空时用平台的默认聊天外壳，不算空
     if (!p.html.trim() && p.kind !== 'chat') issues.push({ level: 'warn', ref, message: `页面「${p.name}」还是空的` })
   }
+  if (doc.meta.cover && seen.get(doc.meta.cover) !== 'assets') issues.push({ level: 'error', ref: { kind: 'meta', id: 'meta' }, message: `封面用的素材「${doc.meta.cover}」不存在` })
   for (const x of doc.assets) if (x.layer && seen.get(x.layer.of) !== 'assets') issues.push({ level: 'error', ref: { kind: 'assets', id: x.id }, message: `图层「${x.name}」的原图「${x.layer.of}」不存在` })
   const cycle = partCycle(Object.fromEntries(doc.pages.filter((p) => p.kind === 'part').map((p) => [p.id, p.html])))
   if (cycle) issues.push({ level: 'error', ref: { kind: 'pages', id: cycle[0] }, message: `片段循环引用：${cycle.join(' → ')}` })

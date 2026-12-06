@@ -372,6 +372,8 @@ export const Meta = z.object({
   rules: prose,
   /** 叫法（随规则包） */
   terms: Terms.optional(),
+  /** 封面：一张素材的 id（剧本列表的卡片上显示，建议竖图 3:4） */
+  cover: Id.optional(),
 })
 
 export const WorldDoc = z.object({

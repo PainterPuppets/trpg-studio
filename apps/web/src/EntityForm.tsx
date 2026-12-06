@@ -111,6 +111,7 @@ export function EntityForm(props: {
             {line('title', '标题')}
             {line('subtitle', '副标题')}
           </div>
+          <CoverField doc={doc} value={d.cover} onChange={(v) => set('cover', v)} readOnly={ro} />
           {text('premise', '前情 · 玩家可见', '开局前告诉玩家的委托与背景', 5)}
           {text('opening', '开场叙述', '试玩开始时的第一段文字', 4)}
           {text('guide', sp(`角色引导 · 玩家可见`), `开局时引导玩家自己创建${T.character}：可以扮演什么样的人、要想好什么（比如「你是来参加恋综的素人嘉宾：写下职业、性格和想找什么样的人」）。写了就默认让玩家自己建；不写就默认选剧本预设的${T.character}。`, 3)}
@@ -589,5 +590,30 @@ function JsonField({ label, value, onChange, readOnly, rows = 2 }: { label: stri
       />
       {bad && <span className="hint">不是合法的 JSON</span>}
     </label>
+  )
+}
+
+/** 封面：从素材里挑一张（剧本列表的卡片上显示）。素材在「素材」一栏上传或生成，也可以让 Agent 画一张 */
+function CoverField({ doc, value, onChange, readOnly }: { doc: WorldDoc; value?: string | null; onChange: (v: string | null) => void; readOnly?: boolean }) {
+  const pics = doc.assets.filter((a) => !a.layer)
+  const cur = value ? doc.assets.find((a) => a.id === value) : undefined
+  return (
+    <div className="field cover-field">
+      <span className="label">封面 · 剧本列表的卡片上显示（竖图 3:4 最合适）</span>
+      <div className="row" style={{ alignItems: 'flex-start' }}>
+        <div className="cover-thumb">{cur ? <img src={`/api/blobs/${cur.hash}`} alt={cur.name} /> : <span className="mute">无</span>}</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 0 }}>
+          <select aria-label="封面" value={value ?? ''} onChange={(e) => onChange(e.target.value || null)} disabled={readOnly}>
+            <option value="">不用封面</option>
+            {pics.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}（{a.id}）
+              </option>
+            ))}
+          </select>
+          <span className="hint mute">{pics.length ? '从素材里选一张。' : '还没有素材。'}想要新的封面：在「素材」里上传或生成一张，或者让 Agent 画一张。</span>
+        </div>
+      </div>
+    </div>
   )
 }

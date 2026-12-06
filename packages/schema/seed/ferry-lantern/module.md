@@ -6,6 +6,7 @@ subtitle: 克苏鲁的呼唤 7 版 · 原创演示模组 · 1925 年 · 1–2 �
 start: teahouse
 start_day: 1
 start_hour: 10
+cover: cover
 ---
 
 ## 前情

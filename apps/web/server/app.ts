@@ -261,7 +261,22 @@ export function createApp(opts: AppOptions) {
   })
 
   // ---------- 作品 ----------
-  api.get('/works', (c) => c.json(db.listWorks()))
+  /** 从示例模组新建：先把模组带的图片（封面等）放进图片库，素材按 hash 找得到 */
+  const createStarter = (id: 'demo' | 'roommate' | 'survival', message?: string) => {
+    const st = STARTERS[id]
+    for (const [name, img] of Object.entries(st.images())) db.putBlob(img, mimeOf(name))
+    return db.createWork(st.doc(), message ?? `从${st.label}创建`, st.files())
+  }
+  /** 剧本列表：带上主线最新版的封面、副标题、前情，给卡片用 */
+  api.get('/works', (c) =>
+    c.json(
+      db.listWorks().map((w) => {
+        const { meta: m, assets } = db.versionDoc(w.id, w.head)
+        const cover = m.cover ? assets.find((a) => a.id === m.cover) : undefined
+        return { ...w, subtitle: m.subtitle, premise: m.premise.slice(0, 240), cover: cover ? `/api/blobs/${cover.hash}` : null }
+      }),
+    ),
+  )
   api.get('/rulesets', (c) => c.json(RULESETS.map(({ id, label, blurb }) => ({ id, label, blurb }))))
   // 新建作品：从示例模组或空白作品开始。「用一句话让 AI 起草」= 空白作品 + 一个会话，前端把设想发给创作助手（走同一条提案 → 草稿 → 合并的路）
   api.post('/works', async (c) => {
@@ -269,7 +284,7 @@ export function createApp(opts: AppOptions) {
     const st = STARTERS[body.starter]
     const title = body.title || undefined
     if (body.starter === 'blank') return c.json({ id: db.createWork(STARTERS.blank.doc(title, body.ruleset), '新建空白作品', STARTERS.blank.files(title, body.ruleset)) })
-    return c.json({ id: db.createWork(st.doc(), `从${st.label}创建`, st.files()) })
+    return c.json({ id: createStarter(body.starter) })
   })
   /**
    * 从输入框起草：一句设想和 / 或几份设定集（multipart：idea、title、file 可多个）。
@@ -300,7 +315,7 @@ export function createApp(opts: AppOptions) {
     const attachments = read.map(({ file, r }) => db.addAttachment(sid, { name: file.name, kind: r.kind, size: file.size, text: r.text, truncated: r.truncated, pages: r.pages, mediaType: r.mediaType, data: r.data }))
     return c.json({ id, sid, attachments })
   })
-  if (!db.listWorks().length) db.createWork(STARTERS.demo.doc(), `从${STARTERS.demo.label}创建`, STARTERS.demo.files())
+  if (!db.listWorks().length) createStarter('demo')
   // 试题作品：没有就建一份初始版（私信页、阿柚、开场、世界书）
   if (!opts.noRoommate && !db.listWorks().some((w: { title: string }) => w.title === STARTERS.roommate.doc().meta.title)) {
     // 有导出的版本链就整条导入（每一版都能玩），否则只建初始版
@@ -311,10 +326,10 @@ export function createApp(opts: AppOptions) {
       if (!first.doc) throw new Error('试题作品版本链 v1 解析失败')
       const id = db.createWork(first.doc, h.versions[0].message, h.versions[0].files)
       h.versions.slice(1).forEach((v, i) => db.importVersion(id, i + 1, v.files, v.message))
-    } else db.createWork(STARTERS.roommate.doc(), '初始版：私信、阿柚、开场、世界书', STARTERS.roommate.files())
+    } else createStarter('roommate', '初始版：私信、阿柚、开场、世界书')
   }
   // 生存小样：同样没有就建一份
-  if (!opts.noRoommate && !db.listWorks().some((w: { title: string }) => w.title === STARTERS.survival.doc().meta.title)) db.createWork(STARTERS.survival.doc(), `从${STARTERS.survival.label}创建`, STARTERS.survival.files())
+  if (!opts.noRoommate && !db.listWorks().some((w: { title: string }) => w.title === STARTERS.survival.doc().meta.title)) createStarter('survival')
 
   // ---------- 导入导出：文件夹（JSON：路径 → 文本）或 zip ----------
   const readUpload = async (c: { req: { header(n: string): string | undefined; arrayBuffer(): Promise<ArrayBuffer>; json(): Promise<unknown> } }) => {

@@ -6,13 +6,18 @@ import { useEffect, useRef, useState } from 'react'
 
 import { FileIcon, fmtSize, Icon } from './AgentPanel'
 import { type AttachmentInfo, get, post, type WorldDoc } from './api'
-import { Header, navigate, openSettings, StartPlay, useMode, useToast } from './shell'
+import { SettingsModal, shortModel } from './Settings'
+import { navigate, openSettings, StartPlay, useMode, useToast } from './shell'
 
 interface WorkRow {
   id: string
   title: string
   head: number
   created_at: string
+  subtitle: string
+  premise: string
+  /** 封面图片地址；没有封面是 null */
+  cover: string | null
 }
 type Starter = 'demo' | 'blank'
 
@@ -36,29 +41,47 @@ export function Works() {
     }
   }
 
+  const [q, setQ] = useState('')
+  const shown = works?.filter((w) => !q.trim() || `${w.title} ${w.subtitle} ${w.premise}`.toLowerCase().includes(q.trim().toLowerCase()))
   return (
-    <>
-      <Header title="剧本" right={<button className="btn primary sm" type="button" onClick={() => setCreating(true)}>＋ 新建剧本</button>} />
-      <main className="works">
+    <div className="home">
+      <Sidebar count={works?.length} onNew={() => setCreating(true)} />
+      <main className="home-main">
         <DraftBox />
-        <h3 className="works-h">我的剧本</h3>
+        <div className="lib-h">
+          <h3 className="works-h">我的剧本</h3>
+          {!!works?.length && <span className="mute" style={{ fontSize: 12 }}>{works.length} 个</span>}
+          <span className="spacer" />
+          {(works?.length ?? 0) > 4 && <input className="lib-search" type="search" aria-label="搜索剧本" placeholder="搜索标题、前情…" value={q} onChange={(e) => setQ(e.target.value)} />}
+          <button className="btn primary sm" type="button" onClick={() => setCreating(true)}>
+            ＋ 新建剧本
+          </button>
+        </div>
         {!works && <p className="dim">加载中…</p>}
         {works?.length === 0 && <p className="dim">还没有剧本。</p>}
-        <ul className="work-list" aria-label="剧本列表">
-          {works?.map((w) => (
+        {shown && works && shown.length === 0 && works.length > 0 && <p className="dim">没有找到「{q}」。</p>}
+        <ul className="work-grid" aria-label="剧本列表">
+          {shown?.map((w) => (
             <li key={w.id} className="work-card" aria-label={w.title}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: 1 }}>
-                <strong>{w.title}</strong>
-                <span className="dim">
+              <div className={`cover${w.cover ? '' : ' none'}`} style={w.cover ? undefined : fallbackCover(w)} data-glyph={[...w.title][0] ?? ''} onClick={() => start(w)} aria-hidden="true">
+                {w.cover && <img src={w.cover} alt="" loading="lazy" />}
+              </div>
+              <div className="wc-body">
+                <strong className="wc-title">{w.title}</strong>
+                {w.subtitle && <span className="wc-sub">{w.subtitle}</span>}
+                {w.premise && <p className="wc-premise">{w.premise}</p>}
+                <span className="wc-meta mono">
                   v{w.head} · 创建于 {w.created_at.slice(0, 10)}
                 </span>
+                <div className="wc-actions">
+                  <button className="btn sm" type="button" onClick={() => navigate(`/w/${w.id}`)}>
+                    编辑
+                  </button>
+                  <button className="btn primary sm" type="button" onClick={() => start(w)}>
+                    ▶ 开始
+                  </button>
+                </div>
               </div>
-              <button className="btn" type="button" onClick={() => navigate(`/w/${w.id}`)}>
-                编辑
-              </button>
-              <button className="btn primary" type="button" onClick={() => start(w)}>
-                ▶ 开始
-              </button>
             </li>
           ))}
         </ul>
@@ -66,9 +89,74 @@ export function Works() {
       {creating && <NewWork onClose={() => setCreating(false)} />}
       {starting && <StartPlay doc={starting.doc} workId={starting.id} source={{ version: starting.head }} onClose={() => setStarting(null)} />}
       {toast.node}
-    </>
+    </div>
   )
 }
+
+/** 没有封面的剧本：按 id 取一个色相，画一块暗色渐变，中间是标题的第一个字（用 CSS 伪元素画，不进文字内容） */
+function fallbackCover(w: WorkRow) {
+  let h = 0
+  for (const ch of w.id) h = (h * 31 + ch.charCodeAt(0)) % 360
+  return { background: `radial-gradient(120% 80% at 30% 20%, hsl(${h} 32% 26%), transparent 60%), linear-gradient(160deg, hsl(${h} 26% 16%), hsl(${(h + 40) % 360} 22% 8%))` }
+}
+
+/** 首页左侧栏：品牌、导航、模型状态（点开模型设置） */
+function Sidebar({ count, onNew }: { count?: number; onNew: () => void }) {
+  const mode = useMode()
+  const [settings, setSettings] = useState(false)
+  useEffect(() => {
+    const f = () => setSettings(true)
+    window.addEventListener('open-settings', f)
+    return () => window.removeEventListener('open-settings', f)
+  }, [])
+  const focusDraft = () => {
+    const t = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="剧本设想"]')
+    t?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    t?.focus()
+  }
+  return (
+    <aside className="home-side" aria-label="导航">
+      <a className="brand" href="#/" style={{ textDecoration: 'none' }}>
+        <span className="en">TRPG Studio</span>
+        <span className="zh">剧本创作与试玩</span>
+      </a>
+      <nav className="side-nav">
+        <button type="button" className="item on" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
+          <Glyph d="M4 19.5V5a2 2 0 0 1 2-2h14v15H6a2 2 0 0 0-2 2zm0 0A2 2 0 0 0 6 22h14M8 7h8" />
+          剧本库{count !== undefined && <span className="badge">{count}</span>}
+        </button>
+        <button type="button" className="item" onClick={focusDraft}>
+          <Glyph d="M12 3l1.8 4.7L18.5 9l-4.7 1.8L12 15.5l-1.8-4.7L5.5 9l4.7-1.3zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z" />
+          AI 起草
+        </button>
+        <button type="button" className="item" onClick={onNew}>
+          <Glyph d="M12 5v14M5 12h14" />
+          新建剧本
+        </button>
+      </nav>
+      <span className="spacer" />
+      {mode && (
+        <button className="side-models" type="button" onClick={() => setSettings(true)} aria-label="模型设置" title="点击设置模型">
+          <span className="label">模型</span>
+          {(['kp', 'assistant'] as const).map((r) => (
+            <span key={r} className={`chip ${mode.connected[r] ? 'teal' : 'red'}`}>
+              {r === 'kp' ? '主持人' : 'Agent'} · {shortModel(mode.roles[r])}
+            </span>
+          ))}
+        </button>
+      )}
+      <a className="side-link" href="https://github.com/PainterPuppets/trpg-studio" target="_blank" rel="noreferrer">
+        源码与文档 ↗
+      </a>
+      {settings && <SettingsModal onClose={() => setSettings(false)} />}
+    </aside>
+  )
+}
+const Glyph = ({ d }: { d: string }) => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={d} />
+  </svg>
+)
 
 const ACCEPT = '.pdf,.docx,.md,.markdown,.txt,.html,.htm,.csv,.json,.yaml,.yml,.png,.jpg,.jpeg,.gif,.webp'
 const OK_EXT = new Set(ACCEPT.split(',').map((x) => x.slice(1)))
