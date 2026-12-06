@@ -17,6 +17,10 @@ export interface TurnRecord {
   calls?: { name: string; input: unknown; result: string; isError: boolean }[]
   /** 对方主动发来的消息（这回合玩家没说话）：回放时写成「对方主动发来」 */
   proactive?: string
+  /** 回合编号（创作者视角列出这一轮回放了哪些回合） */
+  idx?: number
+  /** 别的消息线上的回合：回放时写在前面，说明在哪说的 */
+  where?: string
 }
 /** 只读的查看不回放（结果可能已经过时，也占地方） */
 const REPLAY_SKIP = new Set(['inspect'])
@@ -32,6 +36,8 @@ export interface KpTurnResult {
   calls: { name: string; input: unknown; result: string; isError: boolean }[]
   context: ContextInfo
   timeline: TimelineItem[]
+  /** 实际发给模型的：回放了哪些回合（编号）、这一轮的用户消息全文 */
+  sent: { replay: number[]; message: string }
 }
 
 /** 流式回调：叙述片段、工具执行中的提示、引擎产生的事件 */
@@ -131,7 +137,7 @@ const KP_MAX_REPLAY = 30
 export function replayTurns(turns: TurnRecord[], prefix = ''): AgentMessage[] {
   const out: AgentMessage[] = []
   turns.forEach((h, t) => {
-    out.push({ role: 'user', text: (t === 0 ? prefix : '') + (h.input || (h.proactive ? `（玩家没有发消息。${h.proactive}）` : '（开场）')) })
+    out.push({ role: 'user', text: (t === 0 ? prefix : '') + (h.where ? `${h.where}\n` : '') + (h.input || (h.proactive ? `（玩家没有发消息。${h.proactive}）` : '（开场）')) })
     // 回放这回合的工具调用：之前只回放叙述，模型看不到自己掷过骰，会以为「没有真正掷骰」
     const calls = (h.calls ?? []).filter((c) => !REPLAY_SKIP.has(c.name))
     if (calls.length) {
@@ -388,8 +394,10 @@ export async function runKpTurn(opts: {
   const action = opts.proactive !== undefined ? `（${npcName}主动给玩家发消息。${opts.proactive}）` : who && !chat ? `[${who.id} ${who.name}] ${opts.input}` : opts.input
   const replay = opts.history.slice(-KP_MAX_REPLAY)
   const prefix = opts.recap ? recapBlock(opts.recap) : ''
-  const history: AgentMessage[] = [...replayTurns(replay, prefix), { role: 'user', text: (replay.length ? '' : prefix) + kpUserMessage(context.text, action, opts.proactive !== undefined ? 'proactive' : multi ? 'multi' : chat) }]
-  if (opts.peek) return { state: cur, narration: '', events: [], calls: [], context, timeline: [] }
+  const message = (replay.length ? '' : prefix) + kpUserMessage(context.text, action, opts.proactive !== undefined ? 'proactive' : multi ? 'multi' : chat)
+  const history: AgentMessage[] = [...replayTurns(replay, prefix), { role: 'user', text: message }]
+  const sent = { replay: replay.flatMap((h) => (h.idx === undefined ? [] : [h.idx])), message }
+  if (opts.peek) return { state: cur, narration: '', events: [], calls: [], context, timeline: [], sent }
   if (!opts.model) throw new Error('没有主持人模型')
   const model = typeof opts.model === 'function' ? opts.model(() => cur, opts.player) : opts.model
   const trace = await runAgent({
@@ -449,7 +457,7 @@ export async function runKpTurn(opts: {
   // 片段之间的空白：每段去掉首尾空白，空段丢掉
   const tl = timeline.flatMap((x): TimelineItem[] => (x.kind === 'text' ? (x.text.trim() ? [{ kind: 'text', text: x.text.trim() }] : []) : [x]))
   if (!tl.some((x) => x.kind === 'text')) tl.push({ kind: 'text', text: narration })
-  return { state: cur, narration, events, calls, context, timeline: tl }
+  return { state: cur, narration, events, calls, context, timeline: tl, sent }
 }
 
 /** 对话页上模型没回消息时补的一句 */

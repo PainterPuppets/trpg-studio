@@ -1,7 +1,7 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
 import { cropEditPrompt, editPrompt, envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
-import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
-import { advanceClock, canTalkOn, type ContextInfo, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, npcLabel, talkPages, threadKey, worldOf, migrateState, noticesFor, performAction, playerView, Rejected, runTriggers, sceneOf, screenOf, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
+import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, kpSystem, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
+import { advanceClock, canTalkOn, type ContextInfo, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, npcLabel, talkPages, threadKey, worldOf, migrateState, noticesFor, participants, performAction, sharedTurns, playerView, Rejected, runTriggers, sceneOf, screenOf, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, KIND_LABEL, staleFor, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
 import { NO_RULESET, roommateHistory, RULESETS, STARTERS } from '@trpg/schema/seed'
 import { readFileSync } from 'node:fs'
@@ -889,16 +889,13 @@ export function createApp(opts: AppOptions) {
           throw e
         }
         typing.set(saveId, item.page)
-        const history = db
-          .turns(saveId)
-          .filter((t) => threadKey(doc, turnPage(doc, t)) === threadKey(doc, item.page))
-          .map((t): TurnRecord => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(doc, t) }))
+        const history = sharedTurns(doc, db.turns(saveId), item.page, s).map(({ turn: t, where }): TurnRecord => ({ idx: t.idx, player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(doc, t), ...(where ? { where } : {}) }))
         const r = await runKpTurn({ doc, state: s, player: null, input: '', history, model: kp.model, page: item.page, proactive: item.prompt, signal: ac.signal }).catch((e: unknown) => {
           if (ac.signal.aborted) throw e
           throw new ModelError(modelFailure(kp.ref, e))
         })
         narration = r.narration
-        context = { ...r.context, model: kp.ref }
+        context = { ...r.context, model: kp.ref, with: participants(doc, s, item.page).map((n) => n.id), replay: r.sent.replay, message: r.sent.message }
         told = (r.context.events ?? []).map((e) => e.seq)
         acted = r.calls.filter((x) => x.name === 'perform_action' && !x.isError).map((x) => x.input as { action: string; as: string })
       }
@@ -1072,13 +1069,20 @@ export function createApp(opts: AppOptions) {
     // peek：只拼这一轮的上下文（编辑 Agent 试玩看世界书、事件），不要模型、什么都不写
     const kp = req.peek ? null : kpModel(sv.doc)
     const model = kp?.model
-    const rec = (t: (typeof history)[number]): TurnRecord => ({ player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(sv.doc, t) })
+    const rec = (t: (typeof history)[number], where?: string): TurnRecord => ({ idx: t.idx, player: t.player, input: t.input, narration: t.narration, calls: t.calls as TurnRecord['calls'], ...proactiveOf(sv.doc, t), ...(where ? { where } : {}) })
     // 多个对话页：主持人只回放这个对话里的回合（房东不知道你和阿柚聊了什么）；前情提要是整局的，这时不用
     // 叙述界面和属于地点的场景页共用「现场」一条线（见 threadKey）
     const screen = sv.doc.pages.length ? screenOf(sv.doc, base) : null
     const thread = sv.doc.pages.length && hasThreads(sv.doc) ? threadKey(sv.doc, screen) : null
     if (thread && !canTalkOn(sv.doc, screen)) throw new Conflict('这个页面上不能说话')
-    if (thread) history = history.filter((t) => threadKey(sv.doc, turnPage(sv.doc, t)) === thread)
+    // 回放这条线的回合，加上别的线上这段对话里的人当时在场的回合（同一个 NPC 的私信和当面是一段记忆）
+    const wheres = new Map<number, string>()
+    if (thread) {
+      const shared = sharedTurns(sv.doc, history, screen, base)
+      for (const x of shared) if (x.where) wheres.set(x.turn.idx, x.where)
+      history = shared.map((x) => x.turn)
+    }
+    const recW = (t: (typeof history)[number]) => rec(t, wheres.get(t.idx))
     // 前情提要：回退到它总结的回合之前，它就作废了
     let recap = thread ? null : db.recap(saveId)
     const lastIdx = history.at(-1)?.idx ?? -1
@@ -1088,11 +1092,11 @@ export function createApp(opts: AppOptions) {
     }
     let after = history.filter((t) => t.idx > (recap?.upto ?? -1))
     // 回合多了：更早的回合压成前情提要，最近几回合保留原文。压缩失败就照常回放，不挡住这一回合
-    if (!thread && kp && model && kpNeedsCompact(sv.doc, after.map(rec), typeof model === 'function' ? { name: kp.ref } : model)) {
+    if (!thread && kp && model && kpNeedsCompact(sv.doc, after.map(recW), typeof model === 'function' ? { name: kp.ref } : model)) {
       const old = after.slice(0, -KP_KEEP_TURNS)
       on.status?.('整理前情提要')
       const summarizer = typeof model === 'function' ? model(() => base, player) : model
-      const text = await compactKp(summarizer, { doc: sv.doc, turns: old.map(rec), previous: recap?.text, signal }).catch((e: unknown) => {
+      const text = await compactKp(summarizer, { doc: sv.doc, turns: old.map(recW), previous: recap?.text, signal }).catch((e: unknown) => {
         if (signal.aborted) throw e
         console.warn('前情提要压缩失败：', e instanceof Error ? e.message : e)
         return null
@@ -1108,7 +1112,7 @@ export function createApp(opts: AppOptions) {
       state: base,
       player,
       input,
-      history: after.map(rec),
+      history: after.map(recW),
       recap: recap?.text,
       model,
       peek: req.peek,
@@ -1128,7 +1132,8 @@ export function createApp(opts: AppOptions) {
     // 回合进行时玩家换了页面：以玩家的为准；没换就保留这一轮里打开、收起的（主持人执行了 show）
     const now = (db.save(saveId).state as GameState).page
     if (sv.doc.pages.length && now !== base.page) r.state.page = now
-    const t = { player, input, narration: r.narration, events: r.events, calls: r.calls, context: { ...r.context, model: kp.ref, recap: recap ?? undefined }, parts: timelineParts(sv.doc, r.timeline, r.state) }
+    const audience = screen ? participants(sv.doc, base, screen).map((n) => n.id) : []
+    const t = { player, input, narration: r.narration, events: r.events, calls: r.calls, context: { ...r.context, model: kp.ref, recap: recap ?? undefined, with: audience, replay: r.sent.replay, message: r.sent.message }, parts: timelineParts(sv.doc, r.timeline, r.state) }
     // 主持人执行的动作也记进动作记录（创作者视角）：谁做的、在哪
     for (const x of r.calls) {
       if (x.name !== 'perform_action') continue
@@ -1185,7 +1190,9 @@ export function createApp(opts: AppOptions) {
       relations: state.relations.map((r) => ({ ...r, npcName: name(r.npc), playerName: state.players.find((p) => p.id === r.player)?.name ?? r.player })),
       facts: state.facts,
       npcs: sv.doc.npcs.map((n) => ({ id: n.id, name: n.name, ...state.npcs[n.id], locationName: sv.doc.locations.find((l) => l.id === state.npcs[n.id]?.location)?.name ?? null })),
-      turns: db.turns(sv.id).map((t) => ({ idx: t.idx, events: t.events, calls: t.calls, context: t.context })),
+      turns: db.turns(sv.id).map((t) => ({ idx: t.idx, input: t.input, narration: t.narration, events: t.events, calls: t.calls, context: t.context })),
+      // 主持人的系统提示（每一轮都一样，创作者视角里和本轮上下文一起看）
+      system: kpSystem(sv.doc),
       actions: db.actionLog(sv.id),
       // 触发器：每个现在是什么情况（触发过、为什么还没触发）；排队中的主动消息
       triggers: sv.doc.triggers.map((t) => ({ id: t.id, name: t.name, at: t.at, fired: (state.fired ?? []).includes(t.id), ...triggerDue(sv.doc, migrateState(sv.doc, state), t) })),

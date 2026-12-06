@@ -448,6 +448,42 @@ export function hasThreads(doc: WorldDoc): boolean {
 }
 
 /**
+ * 这一轮要回放给主持人的回合：
+ * - 同一条消息线上的回合（私信、群聊各一条；叙述和场景页共用「现场」）；
+ * - 别的线上、这段对话里的人当时**都**在场的回合（同一个 NPC 的私信和当面是一段记忆：私信里约好的事，当面她记得），
+ *   回放时注明是在哪说的（where）。有人当时不在就不回放：群里有王阿姨，阿柚私信里的话不进群聊的历史。
+ * 回合当时有谁：记在回合上下文的 with 里；旧回合没记，按回合结束时的状态推算。
+ * 作品只有一条线时（hasThreads 为假）全部回放。
+ */
+export function sharedTurns<T extends { idx: number; context?: unknown; state?: unknown }>(doc: WorldDoc, turns: T[], page: string | null, state: GameState): { turn: T; where?: string }[] {
+  if (!hasThreads(doc)) return turns.map((turn) => ({ turn }))
+  const key = threadKey(doc, page)
+  const here = new Set(page ? participants(doc, state, page).map((n) => n.id) : [])
+  const out: { turn: T; where?: string }[] = []
+  for (const turn of turns) {
+    const p = turnPage(doc, turn)
+    if (threadKey(doc, p) === key) {
+      out.push({ turn })
+      continue
+    }
+    if (!here.size) continue
+    const ctx = turn.context as { with?: string[] } | null | undefined
+    const was = ctx?.with ?? (p && turn.state ? participants(doc, turn.state as GameState, p).map((n) => n.id) : [])
+    if (![...here].every((id) => was.includes(id))) continue
+    out.push({ turn, where: whereSaid(doc, p) })
+  }
+  return out
+}
+
+/** 回放别的线上的回合时注明在哪说的 */
+function whereSaid(doc: WorldDoc, page: string | null): string {
+  const p = page ? doc.pages.find((x) => x.id === page) : undefined
+  if (p?.kind === 'chat') return `（这段是在「${p.name}」的消息里说的）`
+  const place = p?.place ? doc.locations.find((l) => l.id === p.place)?.name : undefined
+  return `（这段是当面说的${place ? `，在「${place}」` : ''}）`
+}
+
+/**
  * 一段对话里有谁（不算玩家）：私信是那个 NPC；群聊是群成员；面对面是此刻和玩家在同一个地点的 NPC
  */
 export function participants(script: WorldDoc, s: GameState, pageId: string): Npc[] {

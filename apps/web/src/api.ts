@@ -137,8 +137,12 @@ export interface KpPayload {
   relations: { id: string; npc: string; player: string; note: string; turn: number; updated: number; npcName: string; playerName: string }[]
   facts: { id: string; text: string; turn: number }[]
   npcs: { id: string; name: string; location: string | null; locationName: string | null; status: string; damage: number }[]
+  /** 主持人的系统提示（每一轮都一样） */
+  system?: string
   turns: {
     idx: number
+    input?: string
+    narration?: string
     events: PubEvent[]
     calls: { name: string; input: unknown; result: string; isError: boolean }[]
     context: {
@@ -151,6 +155,10 @@ export interface KpPayload {
       page?: string | null
       /** 对方主动发来的消息：哪个触发器、提示是什么、是不是固定文字 */
       proactive?: { from: string; prompt: string; fixed: boolean }
+      /** 这一轮回放给模型的之前回合（编号）；旧回合没记 */
+      replay?: number[]
+      /** 这一轮发给模型的用户消息全文（本轮上下文 + 玩家这一句）；旧回合没记，只有 text */
+      message?: string
     } | null
   }[]
   actions: { id: number; afterTurn: number; page: string | null; element: string | null; action: string; ok: boolean; detail: unknown; at: string }[]

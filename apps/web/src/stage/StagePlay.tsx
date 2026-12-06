@@ -223,11 +223,53 @@ export function StagePlay({ saveId, initial }: { saveId: string; initial: PlayPa
                 </ul>
               </>
             )}
+            <span className="label">这一轮发给模型的（按顺序）</span>
+            {kp.system && (
+              <details>
+                <summary className="dim" style={{ cursor: 'pointer', fontSize: 12 }}>
+                  ① 系统提示（每一轮都一样）
+                </summary>
+                <pre className="mono ctxtext">{kp.system}</pre>
+              </details>
+            )}
+            {ctx.recap && (
+              <details>
+                <summary className="dim" style={{ cursor: 'pointer', fontSize: 12 }}>
+                  前情提要（第 {ctx.recap.upto} 回合以前压缩成的摘要）
+                </summary>
+                <pre className="mono ctxtext">{ctx.recap.text}</pre>
+              </details>
+            )}
+            {ctx.replay ? (
+              <details>
+                <summary className="dim" style={{ cursor: 'pointer', fontSize: 12 }}>
+                  ② 回放之前的 {ctx.replay.length} 个回合
+                </summary>
+                <ul className="lorechecks" data-testid="replayed-turns">
+                  {ctx.replay.length === 0 && <li className="mute">这是第一轮对话，没有之前的回合</li>}
+                  {ctx.replay.map((i) => {
+                    const t = kp.turns.find((x) => x.idx === i)
+                    const pg = t?.context?.page ?? null
+                    return (
+                      <li key={i} className="hit">
+                        <span className="chip">第 {i} 回合 · {pg === null ? (t?.context ? '叙述' : '开场') : (stage.pages.find((x) => x.id === pg)?.name ?? pg)}</span>
+                        <span>{t?.input || '（对方先开口）'}</span>
+                        <span className="dim">{(t?.narration ?? '').slice(0, 160)}{(t?.narration ?? '').length > 160 ? '…' : ''}</span>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </details>
+            ) : (
+              <span className="mute" style={{ fontSize: 12 }}>
+                ② 这一回合是旧版本录下的，没有记下回放了哪些回合
+              </span>
+            )}
             <details open={!mobile}>
               <summary className="dim" style={{ cursor: 'pointer', fontSize: 12 }}>
-                发给模型的本轮上下文（全文）
+                ③ 本轮消息（本轮上下文 + 玩家这一句，全文）
               </summary>
-              <pre className="mono ctxtext">{ctx.text}</pre>
+              <pre className="mono ctxtext">{ctx.message ?? ctx.text}</pre>
             </details>
           </div>
         ) : (

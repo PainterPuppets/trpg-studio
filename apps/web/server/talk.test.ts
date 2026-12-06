@@ -65,6 +65,16 @@ describe('对话：群聊、面对面、NPC 自己做事', () => {
     expect(faceCtx).toContain('面对面说话的是在场的人：阿柚')
     expect(faceCtx).toContain('每段话段首写「名字：」')
     expect(p.turns.at(-1).page).toBe('living-room')
+    // 同一个人的私信和当面是一段记忆：当面时回放私信里和阿柚说的话，注明是在私信里说的
+    const faceHistory = kp.seen.at(-1)!.filter((m) => m.role === 'user').map((m) => (m as { text: string }).text)
+    expect(faceHistory.some((t) => t.includes('王阿姨那边我帮你解释过了') && t.includes('的消息里说的'))).toBe(true)
+    // 创作者视角：这一轮回放了哪些回合、发给模型的用户消息全文、系统提示
+    const kpv = await req('GET', `/play/${sid}/kp`)
+    const faceTurn = kpv.turns.at(-1)
+    expect(faceTurn.context.message).toBe(faceCtx)
+    expect(faceTurn.context.with).toEqual(['ayou'])
+    expect(faceTurn.context.replay.map((i: number) => kpv.turns.find((t: any) => t.idx === i).input)).toContain('王阿姨那边我帮你解释过了')
+    expect(kpv.system).toContain('#')
     const blocks = speakerBlocks(p.turns.at(-1).narration, p.stage.people)
     expect(blocks).toEqual([
       { who: { id: 'ayou', name: '阿柚' }, text: '你来啦' },
