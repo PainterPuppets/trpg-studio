@@ -130,7 +130,13 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
   const templates = templatesFit ? INVESTIGATOR_TEMPLATES : []
   const [seed, setSeed] = useState('')
   const [names, setNames] = useState<Record<string, string>>({})
-  const toggle = (id: string, on: boolean) => setPicked(on ? [...picked, id].slice(-2) : picked.filter((x) => x !== id))
+  /** 一局最多几名角色：剧本里写的 party，不写 = 1（单选） */
+  const party = doc.meta.party ?? 1
+  const single = party === 1
+  const toggle = (id: string, on: boolean) => setPicked(single ? (on ? [id] : picked) : on ? (picked.length < party ? [...picked, id] : picked) : picked.filter((x) => x !== id))
+  /** 多选时选满了，其余的变灰（不悄悄换掉先选的） */
+  const full = (id: string) => !single && picked.length >= party && !picked.includes(id)
+  const kind = single ? 'radio' : 'checkbox'
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   /** 从一个预设开始改：换成它的数值；身份、设定只在还没写时拷过来，不覆盖玩家写的 */
@@ -161,11 +167,11 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
         <p className="dim" style={{ margin: 0, lineHeight: 1.7, fontSize: 13 }}>
           {doc.meta.premise}
         </p>
-        <span className="label">选择{T.character}（1–2 名）</span>
+        <span className="label">{single ? `选择${T.character}` : `选择${T.character}（1–${party} 名）`}</span>
         <div className={`pick ${customOn ? 'on' : ''}`} data-testid="custom-character">
-          <input type="checkbox" aria-label={`自己创建${T.character}`} checked={customOn} onChange={(e) => toggle('custom', e.target.checked)} />
+          <input type={kind} name="pick-character" aria-label={`自己创建${T.character}`} checked={customOn} disabled={full('custom')} onChange={(e) => toggle('custom', e.target.checked)} />
           <span style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, minWidth: 0 }}>
-            <strong style={{ fontWeight: 500 }} onClick={() => toggle('custom', !customOn)}>
+            <strong style={{ fontWeight: 500 }} onClick={() => !full('custom') && toggle('custom', single || !customOn)}>
               自己创建 <span className="dim">· 名字、设定{sheet.length ? '、数值' : ''}由你来定</span>
             </strong>
             {customOn && (
@@ -216,7 +222,7 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
         {doc.investigators.length > 0 && <span className="label">剧本预设</span>}
         {doc.investigators.map((v) => (
           <label key={v.id} className={`pick ${picked.includes(v.id) ? 'on' : ''}`}>
-            <input type="checkbox" checked={picked.includes(v.id)} onChange={(e) => toggle(v.id, e.target.checked)} />
+            <input type={kind} name="pick-character" aria-label={v.name} checked={picked.includes(v.id)} disabled={full(v.id)} onChange={(e) => toggle(v.id, e.target.checked)} />
             <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               <strong style={{ fontWeight: 500 }}>
                 {v.name} <span className="dim">{v.occupation ? `· ${v.occupation}` : ''}{v.age ? ` · ${v.age} 岁` : ''}</span>
@@ -235,7 +241,7 @@ export function StartPlay({ doc, workId, source, onClose }: { doc: WorldDoc; wor
           const top = Object.entries(vals.skills).sort((a, b) => b[1] - a[1]).slice(0, 4)
           return (
             <div key={t.id} className={`pick ${on ? 'on' : ''}`} data-testid={`tpl-${t.label}`}>
-              <input type="checkbox" aria-label={t.label} checked={on} onChange={(e) => toggle(t.id, e.target.checked)} />
+              <input type={kind} name="pick-character" aria-label={t.label} checked={on} disabled={full(t.id)} onChange={(e) => toggle(t.id, e.target.checked)} />
               <span style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
                 <strong style={{ fontWeight: 500 }}>
                   {t.label} <span className="dim">· {v.occupation} · HP {vals.hp} · SAN {vals.san} · MP {vals.mp}</span>

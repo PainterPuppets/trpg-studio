@@ -99,6 +99,7 @@ export const FIELD_LABEL: Record<string, string> = {
   content: '内容',
   premise: '前情（玩家可见）',
   cover: '封面',
+  party: '一局几名角色',
   opening: '开场叙述',
   startLocation: '开局地点',
   startActive: '开局激活',

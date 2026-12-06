@@ -374,6 +374,8 @@ export const Meta = z.object({
   terms: Terms.optional(),
   /** 封面：一张素材的 id（剧本列表的卡片上显示，建议竖图 3:4） */
   cover: Id.optional(),
+  /** 一局最多几名角色（一个玩家同时扮演）。不写 = 1，开局时单选 */
+  party: z.number().int().min(1).max(4).optional(),
 })
 
 export const WorldDoc = z.object({

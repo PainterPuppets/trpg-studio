@@ -112,6 +112,17 @@ export function EntityForm(props: {
             {line('subtitle', '副标题')}
           </div>
           <CoverField doc={doc} value={d.cover} onChange={(v) => set('cover', v)} readOnly={ro} />
+          <label className="field">
+            <span className="label">一局几名{T.character}</span>
+            <select aria-label={`一局几名${T.character}`} value={d.party ?? 1} onChange={(e) => set('party', Number(e.target.value) > 1 ? Number(e.target.value) : null)} disabled={ro}>
+              <option value={1}>1 名（开局时单选）</option>
+              {[2, 3, 4].map((n) => (
+                <option key={n} value={n}>
+                  最多 {n} 名（一个玩家同时扮演，开局时多选）
+                </option>
+              ))}
+            </select>
+          </label>
           {text('premise', '前情 · 玩家可见', '开局前告诉玩家的委托与背景', 5)}
           {text('opening', '开场叙述', '试玩开始时的第一段文字', 4)}
           {text('guide', sp(`角色引导 · 玩家可见`), `开局时引导玩家自己创建${T.character}：可以扮演什么样的人、要想好什么（比如「你是来参加恋综的素人嘉宾：写下职业、性格和想找什么样的人」）。写了就默认让玩家自己建；不写就默认选剧本预设的${T.character}。`, 3)}

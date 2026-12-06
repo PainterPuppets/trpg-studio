@@ -1233,6 +1233,8 @@ export function createApp(opts: AppOptions) {
       doc = db.versionDoc(workId, version)
       label = `v${version}`
     }
+    const party = doc.meta.party ?? 1
+    if (body.investigators.length > party) throw new Conflict(party === 1 ? '这个剧本一局只能选 1 名角色' : `这个剧本一局最多 ${party} 名角色`)
     // 默认车卡：模板调查员加进这个存档自己的模组副本里（不改作品本身）
     const extra = body.investigators.filter((x) => isTemplateId(x) && !doc.investigators.some((v) => v.id === x))
     if (extra.length) doc = { ...doc, investigators: [...doc.investigators, ...extra.map((x) => INVESTIGATOR_TEMPLATES.find((t) => t.id === x)!.make(body.names?.[x]))] }

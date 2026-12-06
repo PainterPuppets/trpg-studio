@@ -98,7 +98,7 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
 - 剧本总览（meta.kp）每轮都会给 AI 主持人：真相、流程、结局写在那里。
 
 实体字段（upsert 时按这个形状写；id 只能用小写英文、数字和连字符）：
-- meta：{ title, subtitle, premise, opening, guide: 角色引导（玩家可见，开局时引导玩家自己创建角色：可以扮演什么样的人、要想好什么）, kp, startLocation: 地点id, startDay, startHour, cover: 封面素材id（剧本列表卡片上的封面，竖图 3:4，画面里不要写字；null 去掉封面） }
+- meta：{ title, subtitle, premise, opening, guide: 角色引导（玩家可见，开局时引导玩家自己创建角色：可以扮演什么样的人、要想好什么）, kp, startLocation: 地点id, startDay, startHour, cover: 封面素材id（剧本列表卡片上的封面，竖图 3:4，画面里不要写字；null 去掉封面）, party: 一局最多几名角色（一个玩家同时扮演，不写 = 1） }
 - locations：{ id, name, public, kp, exits: [{ to: 地点id, label: "出口说明", hidden: false }] }。出口要双向写：A 的 exits 里有 B，B 的 exits 里也要有 A。hidden: true 的出口玩家一开始看不到、也走不过去，要等主持人在故事里让他发现（查到地址、跟踪到据点、找到暗门）；靠线索才能找到的地方，通往它的出口都设成 hidden，回程的出口可以公开
 - npcs：{ id, name, title: "一句话身份", public, kp, location: 地点id 或 null, known: 玩家一开始就能看到这个名字时为 true（开局就认识，比如家人、导师、老朋友；或者 name 本身就是外表称呼，比如「湿漉漉的人影」），默认 false：玩家只看到主持人按外表给的称呼，直到得知名字 }
 - items：{ id, name, public, kp, at: { kind: "location", id: 地点id } | { kind: "npc", id: NPCid } | { kind: "player" } | { kind: "nowhere" } }

@@ -290,6 +290,22 @@ describe('会话、提案与合并', () => {
   })
 })
 
+describe('一局几名角色', () => {
+  it('剧本写了 party 才能多选；不写只能选 1 名；超过上限拒绝', async () => {
+    expect(seed.meta.party).toBe(2)
+    expect((await req('POST', `/works/${work}/saves`, { investigators: ['lin-zhiyuan', 'tpl-talker', 'tpl-investigator'] })).status).toBe(409)
+    const files = (await req('GET', `/works/${work}/files`)).json.files as Record<string, string>
+    expect(files['module.md']).toMatch(/^party: 2$/m)
+    const solo = (await req('POST', '/works', { starter: 'blank' })).json.id
+    const doc = (await req('GET', `/works/${solo}/versions/1`)).json.doc
+    expect(doc.meta.party).toBeUndefined()
+    const two = await req('POST', `/works/${solo}/saves`, { investigators: [doc.investigators[0].id, 'tpl-talker'] })
+    expect(two.status).toBe(409)
+    expect(two.json.error).toContain('只能选 1 名')
+    expect((await req('POST', `/works/${solo}/saves`, { investigators: [doc.investigators[0].id] })).status).toBe(200)
+  })
+})
+
 describe('封面', () => {
   it('示例模组带封面：列表给出图片地址，图片能取到；module.md 的 cover 读写一致；指向不存在的素材报错', async () => {
     const row = (await req('GET', '/works')).json.find((w: any) => w.id === work)

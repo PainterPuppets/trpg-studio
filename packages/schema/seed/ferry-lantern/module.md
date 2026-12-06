@@ -7,6 +7,7 @@ start: teahouse
 start_day: 1
 start_hour: 10
 cover: cover
+party: 2
 ---
 
 ## 前情
