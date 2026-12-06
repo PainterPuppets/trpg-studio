@@ -126,7 +126,7 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
   · 手机、私信、背包、一封信、地图这类不属于地点的界面（不写 place）：打开时人不动；收起时 studio.close()（或 studio.goto(null)）回到人所在地点的画面。
   · 地点可以没有画面：玩家走到没有场景页的地点（data-goto="地点id"、主持人移动、go 效果），看到的是平台内置的叙述界面（主持人的叙述 + 输入框）。所以「主界面是叙述、偶尔一个画面」「基地有画面、外出是叙述」都不用另做。叙述界面和属于地点的场景页上说的话是同一条「现场」消息线，主持人都记得。
   · 什么时候给玩家看什么界面由作品决定：动作、触发器、脚本里用 { do: "show", page } 打开一个界面（来电、信、每天早上的结算画面），{ do: "show", page: null } 收起；主持人按剧情需要给玩家看的，写成 by: ["host"] 的动作。
-  · 群聊（chat + members）：群里的人都看得到群里说的话，主持人一轮里可以让几个人各说几句。面对面：属于地点的场景页也能说话，说话的是此刻和玩家在同一个地点的 NPC（studio.state.present），要在场景上放输入框和对话框就用 studio.chat。多人说话时每条消息带 from（{ id, name }，谁说的），role 为 'narration' 的是动作和环境描写。
+  · 群聊（chat + members）：群里的人都看得到群里说的话，主持人一轮里可以让几个人各说几句。面对面：属于地点的场景页也能说话，说话的是此刻和玩家在同一个地点的 NPC（studio.state.present），要在场景上放输入框和对话框就用 studio.chat。对话框只在身边有人时出现（studio.state.present 不为空，在 studio.on('state') 里切换）：一个人在场景里时不显示对话框和输入框，有人走过来才出现，走了就收起。多人说话时每条消息带 from（{ id, name }，谁说的），role 为 'narration' 的是动作和环境描写。
   · 每个对话页是一条独立的消息线（一个联系人）：主持人只回放这个对话里的回合，别的联系人不知道你们聊了什么（除非通过事件或变量）。
   · 页面在手机上的沙箱 iframe 里运行（宽 375 左右，要做竖屏适配），不能联网、不能读外面，只能通过注入的全局对象 studio：
     studio.state（{ vars, items, done, turn, day, time, scene, present, here, npcs }：玩家看得到的变量、背包、做过的动作、游戏时间（time 形如 "23:05"）、人所在地点的场景页 id、和玩家在同一个地点的人 [{ id, name }]、所在地点 { id, name }、每个 NPC { name, location, vars }（vars 只有玩家看得到的 NPC 变量，例如 studio.state.npcs.mom.vars.hunger））、studio.on('state', fn)、studio.act(动作id, 参数?) → Promise<{ ok, reason? }>（带参数：studio.act('feed', { who: 'mom' })）、studio.goto(页面id 或 地点id)、studio.close()、studio.asset(素材id) → 地址、studio.page（当前页面 id）。
