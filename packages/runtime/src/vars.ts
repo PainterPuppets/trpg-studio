@@ -32,9 +32,13 @@ export function coerce(d: VarDef, value: unknown, owner: Vars): VarValue {
   const num = (x: unknown) => typeof x === 'number' && Number.isFinite(x)
   switch (d.type) {
     case 'number':
+      // 模型常把数字写成字符串（"40"）：能读成数字就收下
+      if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) value = Number(value)
       if (!num(value)) throw new Rejected(`${d.name}（${d.id}）要是数字，收到 ${JSON.stringify(value)}`)
       return clamp(value as number)
     case 'boolean':
+      // 模型常把 true 写成字符串 "true"（线上 v20 试玩里连拒三次，圆场没记上）
+      if (value === 'true' || value === 'false') value = value === 'true'
       if (typeof value !== 'boolean') throw new Rejected(`${d.name}（${d.id}）要是 true 或 false`)
       return value
     case 'text':

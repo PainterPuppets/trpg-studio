@@ -26,7 +26,7 @@ describe('对话：群聊、面对面、NPC 自己做事', () => {
       // 放下夜宵后她偷偷道谢（主动消息）
       say('等下终于能吃了 谢谢！'),
       // 私信：玩家说替她圆了场 → 主持人记下标记
-      call('set_var', { owner: 'game', var: 'covered_for_ayou', value: true, reason: '玩家替她跟王阿姨解释了' }),
+      call('set_var', { owner: 'game', var: 'covered_for_ayou', value: 'true', reason: '玩家替她跟王阿姨解释了' }), // 线上模型就是这样把 true 写成字符串的
       say('真的吗！！谢谢你'),
       // 01:00 阿柚主动约人的消息（主动消息）：发完自己走出房间
       call('perform_action', { action: 'ayou-come-out', as: 'ayou', reason: '约完就出来' }),
@@ -81,6 +81,32 @@ describe('对话：群聊、面对面、NPC 自己做事', () => {
     // 群聊只回放群里的话：私信里说的不在群聊的历史里
     const groupHistory = kp.seen.at(-1)!.filter((m) => m.role === 'user').map((m) => (m as { text: string }).text)
     expect(groupHistory.some((t) => t.includes('王阿姨那边我帮你解释过了'))).toBe(false)
+  })
+})
+
+describe('跨窗口：私聊里请人去群里说一句', () => {
+  it('v21：王阿姨在私聊里答应，执行 wang-post-group，群里随后出现她发的消息；私聊里只有答应的话', async () => {
+    const kp = new Script([
+      // 私聊：玩家请她去群里说，主持人扮演她执行动作，再回一句答应
+      call('perform_action', { action: 'wang-post-group', as: 'wang', args: { what: '楼下的事弄清楚了，是小林看电视声音大' }, reason: '玩家请她在群里说' }),
+      say('好嘞小林，阿姨这就去群里说一声哈'),
+      // 群里：排队的主动消息由王阿姨发出
+      say('王阿姨：大家晚上好哈，楼下的事弄清楚了，是小林看电视声音大了点，没事了哈'),
+    ])
+    const app = createApp({ db: openDb(':memory:'), kpModel: kp, assistantModel: new Script([]) })
+    const req = async (method: string, path: string, body?: unknown) => (await (await app.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json()) as any
+    const w = (await req('GET', '/works')).find((x: any) => x.title === '我的合租室友是主播')
+    const doc = (await req('GET', `/works/${w.id}/versions/21`)).doc
+    const sid = (await req('POST', `/works/${w.id}/saves`, { version: 21, investigators: [doc.investigators[0].id] })).id
+    await req('POST', `/play/${sid}/goto`, { page: 'wang-chat' })
+    let p = await req('POST', `/play/${sid}/turn`, { input: '阿姨你能在群里说一句么' })
+    for (let i = 0; i < 20 && (p.running || p.stage.state.outbox?.length); i++) p = await req('GET', `/play/${sid}`)
+    const wang = p.turns.filter((t: any) => t.page === 'wang-chat').at(-1)
+    expect(wang.narration).toBe('好嘞小林，阿姨这就去群里说一声哈')
+    const group = p.turns.filter((t: any) => t.page === 'group-602')
+    expect(group.map((t: any) => t.narration)).toEqual(['王阿姨：大家晚上好哈，楼下的事弄清楚了，是小林看电视声音大了点，没事了哈'])
+    // 群里那条按动作给的话来写
+    expect(lastUser(kp.seen.at(-1)!)).toContain('楼下的事弄清楚了，是小林看电视声音大')
   })
 })
 

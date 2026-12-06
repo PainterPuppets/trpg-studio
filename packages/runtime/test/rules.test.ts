@@ -79,6 +79,8 @@ describe('规则包', () => {
     expect(r.events[0]).toMatchObject({ type: 'var', owner: 'p1', var: 'stress', before: 0, after: 10 })
     expect(() => execute(doc, s, 'set_var', { var: 'san', value: 1, reason: 't' })).toThrow(/不能直接改/)
     expect(() => execute(doc, s, 'set_var', { var: 'stress', value: 'x', reason: 't' })).toThrow(/要是数字/)
+    // 模型把数字写成字符串也收下
+    expect(execute(doc, s, 'set_var', { var: 'stress', value: '3', reason: 't' }).state.players[0].vars.stress).toBe(3)
     expect(() => execute(doc, s, 'set_var', { var: 'nope', value: 1, reason: 't' })).toThrow(/没有变量/)
   })
 
