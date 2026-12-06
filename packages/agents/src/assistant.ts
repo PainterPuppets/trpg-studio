@@ -273,6 +273,8 @@ export function assistantTools(
 ): ToolSet {
   /** 这一轮已经提出、还没被接受的修改 */
   const staged: Change[] = []
+  /** 这一轮已经提醒过「改完试玩」 */
+  let nudged = false
   /** 读工具看到的作品：草稿，加上这一轮自己还在待审的提案（不然刚生成的素材、刚加的动作读不到） */
   const cur = () => (staged.length ? applyChanges(doc(), staged) : doc())
   const caps = opts.caps ?? TEXT_ONLY
@@ -296,7 +298,8 @@ export function assistantTools(
     // 已经写进草稿：doc() 里就有了，不能再叠一遍
     if (applied) staged.length = 0
     // 改了玩起来才看得出对不对的东西：在这里提醒（只写在系统提示里，模型常常忘）
-    const playable = opts.playtest && changes.some((c) => 'kind' in c && ['lore', 'actions', 'triggers', 'pages', 'vars'].includes(String(c.kind)))
+    const playable = opts.playtest && !nudged && changes.some((c) => 'kind' in c && ['lore', 'actions', 'triggers', 'pages', 'vars'].includes(String(c.kind)))
+    if (playable) nudged = true
     const hint = playable ? '\n\n这份改动玩起来才看得出对不对：回复作者之前，用 playtest 按玩家的走法验证（世界书用 peek 各试一句命中、未命中；动作、入口从开局画面一步步走过去点；触发器用 set 推到那个钟点或状态再看 state），把结果简短告诉作者。' : ''
     return `${applied ? `提案 ${id} 已自动接受，写进了草稿` : `已提交提案 ${id}，等作者审阅`}：${diff.map((d) => `${d.type === 'added' ? '新增' : d.type === 'removed' ? '删除' : '修改'} ${d.name}${d.fields.length && d.type === 'changed' ? `（${d.fields.map((f) => f.field).join('、')}）` : ''}`).join('；')}${hint}`
   }

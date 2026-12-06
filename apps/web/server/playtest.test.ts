@@ -75,6 +75,7 @@ describe('playtest：Agent 自己试玩', () => {
           { do: 'peek', text: '要香菜吗' },
           { do: 'peek', text: '今晚播什么' },
           { do: 'act', action: 'water-plant' },
+          { do: 'peek', text: '这步不该执行' },
         ],
       }),
       { text: '验证过了。', toolCalls: [] },
@@ -93,6 +94,8 @@ describe('playtest：Agent 自己试玩', () => {
     expect(steps.find((x) => x.startsWith('6. '))).toMatch(/✗ 未命中 夜宵口味（taste）/)
     // 浇花动作存在，但私信页上没有入口：玩家点不到，不执行
     expect(steps.find((x) => x.startsWith('7. '))).toMatch(/act water-plant：✗ 玩家点不到，没有执行。\n\s+⚠ 当前画面「私信」上没有这个入口.*作品里没有页面放这个入口.*跳到 living-room/s)
+    expect(out).toMatch(/后面 1 步没有执行/)
+    expect(out).not.toMatch(/这步不该执行/)
     expect(kp.calls).toBe(calls0)
     const save = /存档 (save_[\w-]+)：之后/.exec(out)![1]
     expect(db.turns(save)).toHaveLength(1)
@@ -118,4 +121,41 @@ describe('playtest：Agent 自己试玩', () => {
     await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '接着玩' })
     expect(agent.results.at(-1)).toMatch(/不是你用 playtest 开的局/)
   }, 30_000)
+  it('内置作品《合租室友》最新版：私信 → 收起手机到客厅放夜宵 → 手机 → 消息 → 回私信，世界书命中与未命中；截图、到点触发器', async () => {
+    const w = (await req('GET', '/works')).json.find((x: any) => x.title === '我的合租室友是主播').id
+    const sid = (await req('GET', `/works/${w}/workspace`)).json.id
+    agent.results = []
+    agent.turns.push(
+      call('c1', 'playtest', {
+        steps: [
+          { do: 'goto', page: null },
+          { do: 'act', action: 'put-snack' },
+          { do: 'goto', page: 'phone' },
+          { do: 'goto', page: 'messages' },
+          { do: 'goto', page: 'dm' },
+          { do: 'peek', text: '可乐要去冰吗' },
+          { do: 'peek', text: '今晚播什么游戏' },
+          { do: 'look' },
+          { do: 'set', time: '23:00' },
+          { do: 'state' },
+        ],
+      }),
+      { text: '好。', toolCalls: [] },
+    )
+    await req('POST', `/sessions/${sid}/chat?thread=new`, { text: '走一遍主流程' })
+    const out = agent.results.at(-1)!
+    const steps = out.split(/\n(?=\d+\. )/)
+    const at = (n: number) => steps.find((x) => x.startsWith(`${n}. `)) ?? ''
+    expect(out).not.toMatch(/玩家点不到/)
+    expect(at(1)).toMatch(/→ 客厅（living-room）/)
+    expect(at(2)).toMatch(/act put-snack：✓.*画面上点得到：data-el="snack"/s)
+    expect(at(5)).toMatch(/goto dm：✓.*用变量调用 studio\.goto/s)
+    expect(at(5)).toMatch(/→ 阿柚（dm）/)
+    expect(at(6)).toMatch(/✓ 命中 阿柚的夜宵口味/)
+    expect(at(6)).toMatch(/带上的「上次对话之后发生的事」：「你把夜宵放在了客厅桌上」/)
+    expect(at(7)).toMatch(/✗ 未命中 阿柚的夜宵口味.*没有触发词/)
+    expect(at(8)).toMatch(/look：阿柚（dm），截图见附件 1/)
+    expect(at(9)).toMatch(/触发器触发：.*wang-complaint/)
+    expect(at(10)).toMatch(/已触发 王阿姨/)
+  }, 60_000)
 })

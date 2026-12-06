@@ -128,6 +128,9 @@ export function createPlaytest(deps: PlaytestDeps) {
     const page = sv.doc.pages.find((p) => p.id === screen)!
     const parts = Object.fromEntries(sv.doc.pages.filter((x) => x.kind === 'part').map((x) => [x.id, x.html]))
     const refs = pageRefs(expandParts(page.html, parts))
+    const src = expandParts(page.html, parts)
+    // 页面脚本里用变量调用（studio.goto(t.page)）：静态查不到目标，画面上也量不出来
+    const dynamic = new RegExp(`studio\\.${kind === 'action' ? 'act' : 'goto'}\\(\\s*(?!["'\`])[^)\\s]`).test(src)
     const inScript = (kind === 'action' ? refs.actions : refs.pages).some((r) => r.id === target)
     // 这个入口写在哪些页面上（展开片段后）：点不到时告诉 Agent 该先走到哪
     const where = target === null ? [] : sv.doc.pages.filter((p) => p.kind !== 'part' && p.id !== screen && (kind === 'action' ? pageRefs(expandParts(p.html, parts)).actions : pageRefs(expandParts(p.html, parts)).pages).some((r) => r.id === target)).map((p) => `${p.name}（${p.id}）`)
@@ -142,6 +145,7 @@ export function createPlaytest(deps: PlaytestDeps) {
       if (hits.length) return `⚠ 入口在画面上但玩家点不到：${hits.map((m) => `${label(m)} ${m.detail || m.status}`).join('；')}`
       const avail = list.filter((m) => (m.action || m.goto) && (m.status === 'ok' || m.status === 'partial')).map((m) => `${m.action ? `动作 ${m.action}` : `跳到 ${m.goto}`}（${label(m)}）`)
       const near = `画面上能点的：${avail.join('、') || '无'}`
+      if (!inScript && dynamic) return `（页面脚本里用变量调用 studio.${kind === 'action' ? 'act' : 'goto'}(…)，没法确认玩家能不能走到「${target}」，照常执行。${near}）`
       if (inScript) return `页面脚本里有 studio.${kind === 'action' ? 'act' : 'goto'}("${target}")，没有对应的可点元素，没法确认玩家点得到。${near}`
       if (kind === 'goto' && target === null) return `（收起界面：画面上没有找到 data-goto 的收起入口，页面可能用脚本收起。${near}）`
       return `⚠ 当前画面「${page.name}」上没有这个入口，玩家点不到。${go}${near}`
@@ -305,7 +309,13 @@ export function createPlaytest(deps: PlaytestDeps) {
     for (const [i, st] of req.steps.entries()) {
       if (sig.aborted) throw new Error('已停止')
       try {
-        out.push(`${i + 1}. ${await step(saveId, st, !!req.full, sig, media)}`)
+        const r = await step(saveId, st, !!req.full, sig, media)
+        out.push(`${i + 1}. ${r}`)
+        // 玩家走不通的地方停下：后面的步骤在错的状态上跑，结果会误导
+        if (/^(act|goto) .*：✗ 玩家点不到/.test(r) && i < req.steps.length - 1) {
+          out.push(`后面 ${req.steps.length - 1 - i} 步没有执行（上一步玩家走不通）。按提示走到入口所在的画面，用 save 接着玩。`)
+          break
+        }
       } catch (e) {
         out.push(`${i + 1}. ${st.do}：✗ 出错：${e instanceof Error ? e.message : String(e)}（后面的步骤没有执行）`)
         break
