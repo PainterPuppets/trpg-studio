@@ -6,7 +6,7 @@
 import { KIND_LABEL } from '@trpg/schema'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
-import { type AttachmentInfo, type Changeset, del, get, patch, post, put, type SessionPayload, type ThreadInfo, type ThreadRow } from './api'
+import { type AskQuestion, type AttachmentInfo, type Changeset, del, get, patch, post, put, type SessionPayload, type ThreadInfo, type ThreadRow } from './api'
 import { CopyButton, isSendKey, Markdown, ScrollToBottom, useAutosize, useCoarse, useDraft, useElapsed, useStickToBottom } from './chat-ui'
 import { modelsChanged, type Provider, shortModel } from './Settings'
 import { openSettings, useMode } from './shell'
@@ -467,7 +467,7 @@ export function AgentPanel(props: {
               </span>
             </div>
           )}
-          {msgs.map((m) => {
+          {msgs.map((m, mi) => {
             const ids = m.changeset_id ? m.changeset_id.split(',') : []
             const css = payload.changesets.filter((c) => ids.includes(c.id))
             return (
@@ -488,9 +488,12 @@ export function AgentPanel(props: {
                         ))}
                       </div>
                     )}
-                    <div className="msg assistant">
-                      <Markdown text={m.content} />
-                    </div>
+                    {!(m.ask && m.content.trim() === m.ask.question.trim()) && (
+                      <div className="msg assistant">
+                        <Markdown text={m.content} />
+                      </div>
+                    )}
+                    {m.ask && <AskCard ask={m.ask} open={mi === msgs.length - 1 && !pending && !busy && !noModel} answer={msgs[mi + 1]?.role === 'user' ? msgs[mi + 1].content : undefined} onAnswer={(t) => void send(t)} />}
                     {css.map((c) => (
                       <ChangesetCard key={c.id} cs={c} onDecide={props.onDecide} onUndo={props.onUndo} onRetry={(t) => void send(t)} />
                     ))}
@@ -1026,7 +1029,7 @@ function starterPrompts(doc: SessionPayload['doc']): string[] {
   return [npc ? `给${npc.name}加一个只有 KP 知道的秘密` : '加一个 NPC', '加一个地点，和现有地点连起来', '剧本的结局有哪几种？']
 }
 
-const TOOL_LABEL: Record<string, string> = { read_entity: '读取', list_entities: '列出', search: '搜索', propose_changes: '提出修改', read_attachment: '读附件', search_attachment: '在附件里搜索', list_attachments: '列出附件', web_search: '搜索网页', web_fetch: '读网页', run_script: '运行脚本', generate_image: '生成图片', view_asset: '看图', read_element: '读元素', preview_page: '预览页面', make_layer: '生成图层', playtest: '试玩' }
+const TOOL_LABEL: Record<string, string> = { read_entity: '读取', list_entities: '列出', search: '搜索', propose_changes: '提出修改', read_attachment: '读附件', search_attachment: '在附件里搜索', list_attachments: '列出附件', web_search: '搜索网页', web_fetch: '读网页', run_script: '运行脚本', generate_image: '生成图片', view_asset: '看图', read_element: '读元素', preview_page: '预览页面', make_layer: '生成图层', playtest: '试玩', ask_author: '提问' }
 function ToolLine({ it, p }: { it: Extract<Item, { kind: 'tool' }>; p: SessionPayload }) {
   const inp = (it.input ?? {}) as Record<string, unknown>
   const what =
@@ -1103,6 +1106,36 @@ function nameOf(p: SessionPayload, id: string) {
 function locateAndSelect(p: SessionPayload, id: string, onSelect: (k: string, id: string) => void) {
   if (id === 'meta') return onSelect('meta', 'meta')
   for (const k of KINDS) if ((p.doc[k] as { id: string }[]).some((x) => x.id === id)) return onSelect(k, id)
+}
+
+/** 回答问题时发出去的消息：带上问题，模型和以后回看对话的人都看得懂 */
+const askAnswer = (q: AskQuestion, label: string) => `关于「${q.question}」：${label}`
+
+/** 助手向作者提的问题：点选项就把它作为下一条消息发出；也可以直接在输入框里写自己的回答 */
+function AskCard({ ask, open, answer, onAnswer }: { ask: AskQuestion; open: boolean; answer?: string; onAnswer: (text: string) => void }) {
+  return (
+    <div className="cs ask" data-testid="ask-card">
+      <div className="cs-h">
+        <strong>{ask.question}</strong>
+      </div>
+      <div className="ask-opts">
+        {ask.options.map((o) => {
+          const chosen = answer === askAnswer(ask, o.label)
+          return (
+            <button key={o.label} type="button" className={`sugg-chip ask-opt${chosen ? ' chosen' : ''}`} disabled={!open} onClick={() => onAnswer(askAnswer(ask, o.label))}>
+              <span>
+                {chosen && '✓ '}
+                {o.label}
+                {o.recommended && <span className="ask-rec">推荐</span>}
+              </span>
+              {o.description && <span className="dim">{o.description}</span>}
+            </button>
+          )
+        })}
+      </div>
+      {open && <div className="ask-foot mute">都不合适？直接在下面输入你的想法</div>}
+    </div>
+  )
 }
 
 function ChangesetCard({ cs, onDecide, onUndo, onRetry }: { cs: Changeset; onDecide: (cs: Changeset, accept: number[]) => Promise<void>; onUndo: (cs: Changeset) => Promise<void>; onRetry: (text: string) => void }) {

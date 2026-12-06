@@ -31,6 +31,11 @@ export class ScriptedAssistant implements ChatModel {
     const d = this.doc()
     const target = this.mentioned(t)
 
+    // 「先问我」：用 ask_author 问一个问题，这一轮结束；作者回答（「关于「…」：选项」）后按回答说一句
+    if (/先问我/.test(t) && stage === 0) return call('ask_author', { question: '先确认一下：这次改动做多大？', options: [{ label: '小改', description: '只动一处文字', recommended: true }, { label: '大改', description: '重写整段设定' }] })
+    const answered = /^关于「先确认一下：这次改动做多大？」：(.+)$/.exec(t)
+    if (answered) return { text: `（脚本助手）好，按「${answered[1]}」来。`, toolCalls: [] }
+
     if (noEdit) {
       if (stage === 0 && target) return call('read_entity', { id: target.e.id })
       return {

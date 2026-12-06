@@ -120,6 +120,7 @@ export const ASSISTANT_SYSTEM = `你是互动故事剧本编辑器里的创作�
 - patch 只写要改的字段；改长文字时给出完整的新文字。新建实体用 upsert，id 用小写英文和连字符。
 - 提案的去向看工具结果：等作者审阅，或者（作者开了自动模式）已经自动写进草稿。两种都还不是正式版本，作者点「保存」才算数，自动写进的也能撤回。提案后用一两句话说明改了什么、为什么。
 - 只是提问时直接回答，不要提案。
+- 拿不准时：作者的要求有几种差别很大的做法、说法有歧义（「挪一下」挪到哪），或者改错了代价高（删实体、改规则、重做整页），先用 ask_author 问一次，给 2–4 个具体选项，把你推荐的标出来；问之前先读剧本，选项要基于现状。小改动、容易撤回的直接做，把你做的假设写在说明里。一轮最多问一次；作者已经说清楚的不要再问；自动模式也一样可以问。
 
 页面、动作、素材（玩家看到的界面；作品没有页面时，试玩是默认的叙述界面）：
 - pages：{ id, name, kind: "chat" | "scene" | "part", npc: 对话对象的 NPC id（私信必填）, members: 群聊成员的 NPC id 列表（写了就是群聊，不写 npc）, place: 这个场景页是哪个地点的画面（scene 用）, start: 开局页面, description: 给主持人和你看的页面说明, minutes: 对话页上玩家每发一条消息游戏时间过去几分钟（0 = 不走）, html: 页面的完整 HTML }。
@@ -267,6 +268,16 @@ export function rulePackChanges(d: WorldDoc, rs: RulePack): Change[] {
 
 /** 提案入库后的结果：只有 id = 等作者审阅；applied = 自动模式下已经写进草稿 */
 export type ProposeResult = string | { id: string; applied: boolean }
+
+/** ask_author 的输入：一个问题和几个选项（界面上显示成问题卡） */
+export const AskInput = z.object({
+  question: z.string().min(1).describe('要问作者的问题，一句话，能独立看懂'),
+  options: z
+    .array(z.object({ label: z.string().min(1).describe('选项标题，几个字'), description: z.string().default('').describe('选了会怎样，一句话'), recommended: z.boolean().default(false).describe('你推荐的选项（最多一个）') }))
+    .min(2)
+    .max(4),
+})
+export type AskQuestion = z.infer<typeof AskInput>
 
 export function assistantTools(
   doc: () => WorldDoc,
@@ -622,6 +633,12 @@ export function assistantTools(
       description: '提出一组修改（进入草稿，等作者审阅或按作者设置自动接受）。changes 的格式：{op:"patch",kind,id,fields} | {op:"upsert",kind,entity} | {op:"delete",kind,id} | {op:"meta",fields} | {op:"edit",kind,id,field,old_text,new_text}（局部改文字，old_text 必须正好出现一次）',
       input: z.object({ summary: z.string().describe('一句话说明这组修改'), changes: z.array(Change).min(1) }),
       run: ({ summary, changes }) => propose(summary, changes),
+    }),
+    ask_author: tool({
+      description: '向作者提一个问题，给 2–4 个选项（作者也可以自己写答案）。调用后这一轮结束，作者的回答会作为下一条消息发来。只在方向差别大、改错代价高或说法有歧义时用；一轮最多问一次，不要和 propose_changes 同时用',
+      input: AskInput,
+      stop: true,
+      run: () => '问题已经显示给作者。这一轮到此结束，不要再说别的；作者的回答会作为下一条消息发来。',
     }),
   }
 }

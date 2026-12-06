@@ -1,6 +1,6 @@
 // HTTP API。玩家侧接口（/play）只返回玩家视图；KP 文字、关系表、工具调用只在 /kp 接口里，给创作者试玩时看。
 import { cropEditPrompt, editPrompt, envKeyOf, type ImageModel, imageModelFor, imageSize, type ImageTools } from '@trpg/agents'
-import { type AgentHandlers, type AgentMessage, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, kpSystem, compactMemory, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
+import { type AgentHandlers, type AgentMessage, AskInput, assistantHistory, type ChatModel, chatModelFor, compactAssistant, needsCompact, compactKp, KP_KEEP_TURNS, kpNeedsCompact, kpSystem, compactMemory, type OutputStore, toReplay, envProviders, type KpHandlers, listModels, type Proposal, PROVIDER_PRESETS, ProviderConfig, runAssistant, runKpTurn, suggestActions, type SuggestInput, testModel, TEXT_ONLY, type TurnRecord } from '@trpg/agents'
 import { advanceClock, canTalkOn, type ContextInfo, checkSheet, type GameEvent, type GameState, gotoPage, hasThreads, initialState, npcLabel, talkPages, threadKey, worldOf, migrateState, noticesFor, participants, peopleOn, performAction, threadTurns, witnessedElsewhere, memoryLine, type NpcMemory, HERE, playerView, Rejected, runTriggers, sceneOf, screenOf, scriptIssues, triggerDue, turnPage } from '@trpg/runtime'
 import { Change, ChangeError, diffDocs, KIND_LABEL, staleFor, INVESTIGATOR_TEMPLATES, isTemplateId, parseModule, references, validate, type WorldDoc } from '@trpg/schema'
 import { NO_RULESET, roommateHistory, RULESETS, STARTERS } from '@trpg/schema/seed'
@@ -664,7 +664,11 @@ export function createApp(opts: AppOptions) {
       if ('stopped' in trace) db.addMessage(sid, 'assistant', `${partial.trim() ? `${partial.trim()}\n\n` : ''}（已停止）`, [...reads], cs, tid)
       else if ('failed' in trace) db.addMessage(sid, 'assistant', trace.failed, [...reads], cs, tid)
       // 这一轮的工具调用和结果也存下来，下一轮回放（长输出换成指针）
-      else db.addMessage(sid, 'assistant', trace.finalText || '（没有回复）', [...reads], cs, tid, [], toReplay(trace.history.slice(history.length), store))
+      else {
+        // 向作者提问（ask_author）：问题存在消息上，界面显示成问题卡；正文没写就用问题本身（回放给模型时要有一句话）
+        const ask = trace.stoppedBy?.name === 'ask_author' ? AskInput.parse(trace.stoppedBy.input) : null
+        db.addMessage(sid, 'assistant', trace.finalText.trim() || ask?.question || '（没有回复）', [...reads], cs, tid, [], toReplay(trace.history.slice(history.length), store), ask)
+      }
     } finally {
       if (agentRuns.get(tid) === ac) agentRuns.delete(tid)
     }

@@ -191,6 +191,8 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
   }
   // 上下文压缩：助手消息带上这一轮的工具调用和结果（回放给模型）；太长的工具输出另存，模型按 id 读回
   if (!mcols.has('trace')) db.exec('ALTER TABLE messages ADD COLUMN trace TEXT')
+  // 助手向作者提的问题（ask_author）：{ question, options }，界面显示成问题卡
+  if (!mcols.has('ask')) db.exec('ALTER TABLE messages ADD COLUMN ask TEXT')
   db.exec(`CREATE TABLE IF NOT EXISTS tool_outputs (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL
   )`)
@@ -392,12 +394,12 @@ export function openDb(file = process.env.TRPG_DB ?? path.resolve(import.meta.di
       ).map((m) => {
         const ids = m.attachments ? (JSON.parse(m.attachments) as string[]) : []
         // trace 只给模型回放用，不发给前端
-        const { trace: _t, ...rest } = m as typeof m & { trace?: unknown }
-        return { ...rest, reads: m.reads ? (JSON.parse(m.reads) as string[]) : [], attachments: ids.map(attachmentInfo).filter((x): x is AttachmentInfo => !!x) }
+        const { trace: _t, ask, ...rest } = m as typeof m & { trace?: unknown; ask?: string | null }
+        return { ...rest, ask: ask ? (JSON.parse(ask) as unknown) : null, reads: m.reads ? (JSON.parse(m.reads) as string[]) : [], attachments: ids.map(attachmentInfo).filter((x): x is AttachmentInfo => !!x) }
       }),
     /** role = compact：一次上下文压缩，content 是交接摘要；trace：助手这一轮的工具调用和结果（回放给模型） */
-    addMessage(sid: string, role: 'user' | 'assistant' | 'compact', content: string, reads: string[] = [], changesetId: string | null = null, thread: string | null = null, attachments: string[] = [], trace: unknown[] | null = null) {
-      run('INSERT INTO messages (session_id, role, content, reads, changeset_id, thread_id, attachments, created_at, trace) VALUES (?,?,?,?,?,?,?,?,?)', sid, role, content, JSON.stringify(reads), changesetId, thread, attachments.length ? JSON.stringify(attachments) : null, now(), trace ? JSON.stringify(trace) : null)
+    addMessage(sid: string, role: 'user' | 'assistant' | 'compact', content: string, reads: string[] = [], changesetId: string | null = null, thread: string | null = null, attachments: string[] = [], trace: unknown[] | null = null, ask: unknown = null) {
+      run('INSERT INTO messages (session_id, role, content, reads, changeset_id, thread_id, attachments, created_at, trace, ask) VALUES (?,?,?,?,?,?,?,?,?,?)', sid, role, content, JSON.stringify(reads), changesetId, thread, attachments.length ? JSON.stringify(attachments) : null, now(), trace ? JSON.stringify(trace) : null, ask ? JSON.stringify(ask) : null)
       if (thread) run('UPDATE threads SET updated_at = ? WHERE id = ?', now(), thread)
     },
     /** 给模型拼历史用：带 trace */

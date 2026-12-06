@@ -505,3 +505,12 @@ textarea.code { font-family: var(--mono, ui-monospace, monospace); font-size: 12
 .ctx-note { padding: 8px 10px; border: 1px solid rgba(127,209,189,.35); border-radius: 8px; background: rgba(127,209,189,.07); font-size: 13px; line-height: 1.6; }
 .stage-endbar { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 40; padding: 10px; border: 1px solid var(--brass); border-radius: 12px; background: rgba(8,12,11,.9); color: var(--brass); font-size: 13px; cursor: pointer; }
 .stage-m .stage-endbar { position: fixed; }
+
+/* Agent 向作者提问 */
+.cs.ask .ask-opts { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.ask-opt { display: flex; flex-direction: column; gap: 2px; }
+.ask-opt:disabled { cursor: default; opacity: .6; }
+.ask-opt:disabled:hover { border-color: var(--line2); }
+.ask-opt.chosen { opacity: 1; border-color: #3f5a51; }
+.ask-rec { margin-left: 6px; font-size: 11px; padding: 0 5px; border-radius: 4px; background: #1f3a30; color: #8fd3b4; }
+.ask-foot { padding: 0 12px 10px; font-size: 12px; }

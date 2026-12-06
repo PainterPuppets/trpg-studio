@@ -50,12 +50,17 @@ export interface Changeset {
   /** 待审提案提出之后，草稿里它要改的字段被动过的地方（非空 = 不能照原样应用） */
   drift?: { kind: string; id: string; field: string; name: string; how: 'changed' | 'removed' | 'added'; label: string }[]
 }
+/** 助手向作者提的问题（ask_author）：界面显示成问题卡 */
+export interface AskQuestion {
+  question: string
+  options: { label: string; description: string; recommended: boolean }[]
+}
 export interface SessionPayload {
   session: SessionInfo & { dirty: boolean }
   doc: WorldDoc
   issues: Issue[]
   draftDiff: EntityDiff[]
-  messages: { id: number; role: 'user' | 'assistant' | 'compact'; content: string; reads: string[]; changeset_id: string | null; thread_id?: string | null; attachments?: AttachmentInfo[] }[]
+  messages: { id: number; role: 'user' | 'assistant' | 'compact'; content: string; reads: string[]; changeset_id: string | null; thread_id?: string | null; attachments?: AttachmentInfo[]; ask?: AskQuestion | null }[]
   changesets: Changeset[]
   /** 当前这段对话；null = 新对话（还没发消息） */
   thread: ThreadInfo | null

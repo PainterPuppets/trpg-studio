@@ -1,4 +1,4 @@
-import { type ChatModel, dispatch, type ModelTurn } from '@trpg/agents'
+import { type AgentMessage, type ChatModel, dispatch, type ModelTurn } from '@trpg/agents'
 import { ScriptedAssistant, ScriptedKp, scriptedSuggest } from '@trpg/agents/testing'
 import { DEMO_SEED as seed } from '@trpg/schema/seed'
 import { beforeAll, describe, expect, it } from 'vitest'
@@ -525,6 +525,61 @@ describe('创作助手流式', () => {
     expect(msgs[1].content).toContain('（已停止）')
     expect(msgs[1].content).not.toContain('不该被保存')
     expect(msgs[1].reads).toEqual(['meta'])
+  })
+})
+
+describe('编辑 Agent 向作者提问', () => {
+  it('ask_author 结束这一轮，问题存在消息上；作者的回答发回去后接着做，模型看得到问题和回答', async () => {
+    const seen: AgentMessage[][] = []
+    let step = 0
+    const model: ChatModel = {
+      name: 'asking-assistant',
+      async next(_s, h): Promise<ModelTurn> {
+        seen.push([...h])
+        step++
+        if (step === 1) return { text: '', toolCalls: [{ id: 'q1', name: 'ask_author', input: { question: '阳台放在客厅哪一侧？', options: [{ label: '左边', description: '靠窗', recommended: true }, { label: '右边' }] } }] }
+        // 提问之后不应该再被调用，直到作者回答
+        if (step === 2) return { text: '好，阳台放在左边。', toolCalls: [] }
+        return { text: '不该出现', toolCalls: [] }
+      },
+    }
+    const a2 = createApp({ noRoommate: true, db: openDb(':memory:'), assistantModel: model })
+    const call = async (method: string, path: string, body?: unknown) => (await a2.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as Promise<any>
+    const w = (await call('GET', '/works'))[0].id
+    const sid = (await call('POST', `/works/${w}/sessions`, { title: 't' })).id
+    const p1 = await call('POST', `/sessions/${sid}/chat`, { text: '加个阳台' })
+    expect(step).toBe(1)
+    const asked = p1.messages.at(-1)
+    expect(asked.role).toBe('assistant')
+    // 没写正文时正文就是问题；选项带默认值
+    expect(asked.content).toBe('阳台放在客厅哪一侧？')
+    expect(asked.ask).toEqual({ question: '阳台放在客厅哪一侧？', options: [{ label: '左边', description: '靠窗', recommended: true }, { label: '右边', description: '', recommended: false }] })
+    const p2 = await call('POST', `/sessions/${sid}/chat`, { text: '关于「阳台放在客厅哪一侧？」：左边', thread: asked.thread_id })
+    expect(p2.messages.map((m: any) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    expect(p2.messages[3]).toMatchObject({ content: '好，阳台放在左边。', ask: null })
+    // 第二轮的历史：提问的工具调用和结果、问题本身、作者的回答都在
+    const h = seen[1]
+    expect(h.some((m) => m.role === 'assistant' && m.toolCalls.some((c) => c.name === 'ask_author'))).toBe(true)
+    expect(h.some((m) => m.role === 'tool' && m.results.some((r) => r.name === 'ask_author' && !r.isError))).toBe(true)
+    expect(h.at(-1)).toMatchObject({ role: 'user', text: '关于「阳台放在客厅哪一侧？」：左边' })
+  })
+
+  it('选项不合法时不结束这一轮，错误回给模型', async () => {
+    let step = 0
+    const model: ChatModel = {
+      name: 'bad-ask',
+      async next(): Promise<ModelTurn> {
+        if (step++ === 0) return { text: '', toolCalls: [{ id: 'q1', name: 'ask_author', input: { question: '要不要？', options: [{ label: '要' }] } }] }
+        return { text: '那我直接做了。', toolCalls: [] }
+      },
+    }
+    const a2 = createApp({ noRoommate: true, db: openDb(':memory:'), assistantModel: model })
+    const call = async (method: string, path: string, body?: unknown) => (await a2.request(`/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as Promise<any>
+    const w = (await call('GET', '/works'))[0].id
+    const sid = (await call('POST', `/works/${w}/sessions`, { title: 't' })).id
+    const p = await call('POST', `/sessions/${sid}/chat`, { text: '改改' })
+    expect(step).toBe(2)
+    expect(p.messages.at(-1)).toMatchObject({ content: '那我直接做了。', ask: null })
   })
 })
 

@@ -315,6 +315,25 @@ test('Agent 面板：发送即清空、乐观气泡、生成中可继续输入�
   await page.screenshot({ path: 'test-results/agent-panel.png' })
 })
 
+test('Agent 提问：问题卡显示选项，点一个就作为回答发出，Agent 接着做；答过的卡不能再点', async ({ page }) => {
+  await openDemo(page)
+  const box = page.getByLabel('给 Agent 的消息')
+  await expect(box).toBeVisible()
+  await box.fill('先问我再改')
+  await box.press('Enter')
+  const card = page.getByTestId('ask-card').last()
+  await expect(card).toContainText('先确认一下：这次改动做多大？')
+  await expect(card).toContainText('推荐')
+  await expect(card).toContainText('直接在下面输入')
+  await page.screenshot({ path: 'test-results/agent-ask.png' })
+  await card.getByRole('button', { name: /小改/ }).click()
+  await expect(page.getByTestId('agent-user').last()).toContainText('关于「先确认一下：这次改动做多大？」：小改')
+  await expect(page.getByText('（脚本助手）好，按「小改」来。')).toBeVisible()
+  await expect(card.getByRole('button', { name: /小改/ })).toBeDisabled()
+  await expect(card.getByRole('button', { name: /小改/ })).toContainText('✓')
+  await page.screenshot({ path: 'test-results/agent-ask-answered.png' })
+})
+
 test('Agent 面板：停止时没送达的消息还回输入框', async ({ page }) => {
   await openDemo(page)
   let release!: () => void

@@ -61,6 +61,8 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
   run: (input: z.infer<S>) => unknown | Promise<unknown>
   /** 交给服务商自带的同名工具执行（例如 web_search）。模型不支持时这个工具不会出现 */
   native?: 'web_search'
+  /** 调用成功后这一轮到此结束（例如向作者提问：等作者回答再继续） */
+  stop?: boolean
 }
 export type ToolSet = Record<string, ToolSpec>
 export const tool = <S extends z.ZodType>(t: ToolSpec<S>): ToolSpec => t as unknown as ToolSpec
@@ -89,6 +91,8 @@ export interface AgentHandlers {
 export interface AgentTrace {
   history: AgentMessage[]
   finalText: string
+  /** 这一轮因为调用了 stop 工具而结束：是哪次调用 */
+  stoppedBy?: ToolCall
 }
 
 export async function runAgent(opts: {
@@ -125,14 +129,18 @@ export async function runAgent(opts: {
     history.push({ role: 'assistant', text: turn.text, toolCalls: turn.toolCalls, raw: turn.raw })
     if (!turn.toolCalls.length) return { history, finalText: turn.text }
     const results = []
+    let stoppedBy: ToolCall | undefined
     for (const call of turn.toolCalls) {
       opts.signal?.throwIfAborted()
       on.toolStart?.(call)
       const r = await dispatch(opts.tools, call)
       on.toolEnd?.(call, r)
       results.push({ id: call.id, name: call.name, ...r, content: opts.offload ? opts.offload(call, r) : r.content })
+      if (!r.isError && Object.hasOwn(opts.tools, call.name) && opts.tools[call.name].stop) stoppedBy ??= call
     }
     history.push({ role: 'tool', results })
+    // 同一步里的其他工具照常执行完，再结束这一轮
+    if (stoppedBy) return { history, finalText: turn.text, stoppedBy }
   }
   return { history, finalText: '（已达到单轮工具调用上限）' }
 }
