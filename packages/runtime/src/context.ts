@@ -126,7 +126,7 @@ export function buildKpContext(script: WorldDoc, s: GameState, recentText: strin
     out.push('\n# 世界书')
     for (const x of lore) {
       inj.lore.push(x.id)
-      out.push(`- ${x.title}${x.visibility === 'kp' ? '（仅主持人）' : ''}：${x.content}`)
+      out.push(`- ${x.title}${x.visibility === 'gm' ? '（仅主持人）' : ''}：${x.content}`)
     }
   }
 

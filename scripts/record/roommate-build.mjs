@@ -16,7 +16,7 @@ import { chromium } from '@playwright/test'
 
 const base = process.env.BASE ?? 'http://localhost:8798'
 const seg = process.argv[2]
-const DB = path.resolve(process.env.REC_DB ?? 'data/roommate-build.db')
+const DB = path.resolve(process.env.REC_DB ?? 'data/roommate-build4.db')
 const out = path.resolve('data/record-build', seg)
 const ref = (f) => path.resolve('data/record-build/ref', f)
 mkdirSync(out, { recursive: true })
@@ -205,31 +205,56 @@ async function finish() {
 }
 
 // ================= 各段 =================
-const IDEA = `《我的合租室友是主播》：都市日常的互动小说。玩家「小林」刚搬进一套两居室；合租室友阿柚二十出头，是恐怖游戏主播，镜头前话多胆小爱尖叫，镜头外其实很内向。
-开场深夜 23:10，阿柚在直播，给玩家发私信：外卖到门口了，求玩家帮她拿进来放到客厅茶几上，千万别敲她的门（弹幕会疯）。
-初始版只做：阿柚、开场、一个好感变量，和一个像微信的私信页（参照附图：顶部是名字和红点「直播中」，两边带头像的气泡，底部输入框和绿色「发送」）。先不要做别的页面。`
+// 作者输入的原话（四轮）
+const R1 = `《我的合租室友是主播》：都市日常的互动小说。玩家刚搬进一套两居室；合租室友阿柚二十出头，是恐怖游戏主播，镜头前话多胆小爱尖叫，镜头外其实很内向。
+开场深夜 23:10，阿柚在直播，给玩家发私信：外卖到门口了，求玩家帮她拿进来放到客厅茶几上，千万别敲她的门。
+落地：阿柚、开场、一个好感变量，和一个像微信的私信页（参照附图：顶部是名字和红点「直播中」，两边带头像的气泡，底部输入框和绿色「发送」）。`
+const R2 = `1. 增加客厅场景页（开局就在客厅）：竖屏背景图，深夜的合租客厅，暖色落地灯，矮茶几在画面中下方、上面是空的，右边阿柚的房门关着、门缝透出直播的蓝光。背景铺满手机屏幕。
+2. 右下角一个圆形的手机按钮，点开是拿在手里的手机：后面是压暗的客厅，上方「收起手机」点了回到客厅；手机里有状态栏（游戏时间）、私信页就显示在这个手机里。开场时手机是打开的，停在阿柚的私信。`
+const R3 = `客厅的茶几上增加一个交互按钮「🥡 放下夜宵」，点击后桌子上出现夜宵`
+const R4 = `增加一个卧室场景，从客厅可以回到卧室，在卧室里有【休息】的交互按钮，点击后时间来到1小时后。如果帮阿柚拿了外卖，那么阿柚会私信约玩家到客厅一起吃夜宵
+回到客厅的时候可以看到阿柚的立绘，阿柚需要有几张表情差分，出现对话框玩家可以直接和阿柚聊天，阿柚会随着变量切换表情差分（平常 / 大笑 / 害羞），主持人按她当下的情绪改这个变量。
+聊到她道谢、互道晚安，主持人用结局「一起吃的夜宵」收尾；玩家也可以点「🌙 吃完了，回房睡」结束。`
+
+/** 编辑器里一轮：说给 Agent → 接受提案 → 看一个页面 → 保存 */
+async function round(p, w, { title, text, files = [], after, page }) {
+  await openEditor(p, w)
+  await setMode(p, '逐条确认')
+  await p.cap(title)
+  await tell(p, text, files)
+  await p.cap('Agent 提出修改，作者看 diff 接受')
+  await p.shot('提案')
+  await acceptAll(p)
+  await p.waitForTimeout(1500)
+  if (after) await after(p)
+  const doc = await draftDoc(w)
+  if (page) await showPage(p, page(doc), page.cap, '页面')
+  await p.cap('保存')
+  console.log('  ', await save(p))
+  await p.waitForTimeout(1500)
+}
 
 const SEG = {
   async 1() {
     const p = await open('editor', { width: 1440, height: 900 })
     await p.goto(`${base}/#/`)
     await p.waitForTimeout(1500)
-    await p.cap('① 新建：首页写一句设想，附一张参考图')
+    await p.cap('第一轮 · 起草：首页写设想，附一张微信聊天的参考图')
     await p.locator('input[aria-label="选择设定集文件"]').setInputFiles([ref('参考-微信私信.jpg')])
     await p.waitForTimeout(1500)
     await p.getByLabel('剧本设想').click()
-    await p.getByLabel('剧本设想').pressSequentially(IDEA.slice(0, 50), { delay: 25 })
-    await p.getByLabel('剧本设想').fill(IDEA)
-    await p.waitForTimeout(1500)
+    await p.getByLabel('剧本设想').pressSequentially(R1.slice(0, 40), { delay: 25 })
+    await p.getByLabel('剧本设想').fill(R1)
+    await p.waitForTimeout(2000)
     await p.shot('首页设想')
     await p.getByRole('button', { name: '起草', exact: true }).click()
     await agentBox(p).waitFor({ timeout: 90_000 })
-    await p.cap('Agent 起草：私信页、阿柚、开场、好感变量')
+    await p.cap('Agent 起草：阿柚、开场、好感变量、私信页')
     await waitAgent(p, '起草')
     await p.shot('起草完成')
     const doc = await draftDoc(await findWork())
-    await showPage(p, doc.pages.find((x) => x.kind === 'chat'), '起草出来的私信页：左边是实时预览', '私信页')
-    await p.cap('保存：成为第一个版本')
+    await showPage(p, doc.pages.find((x) => x.kind === 'chat'), '起草出来的私信页，左边是实时预览', '私信页')
+    await p.cap('保存，成为第一个版本')
     console.log('  ', await save(p))
     await p.waitForTimeout(2000)
   },
@@ -237,128 +262,111 @@ const SEG = {
   async 2() {
     const w = await findWork()
     const p = await open('editor', { width: 1440, height: 900 })
-    await openEditor(p, w)
-    await setMode(p, '逐条确认')
-    await p.cap('② 加客厅和手机：给 Agent 一张参考图，说清要什么')
-    await tell(
-      p,
-      `照附图的样子加客厅和手机：
-1. 客厅场景页（开局就在客厅）：竖屏背景图，深夜的合租客厅，暖色落地灯，矮茶几在画面中下方、上面是空的，右边阿柚的房门关着、门缝透出直播的蓝光。背景铺满手机屏幕。
-2. 茶几上一个按钮「🥡 放下夜宵」：半透明深色底、虚线框、白字，一眼看得出能点。点了以后茶几上出现夜宵（用图层叠在背景上），按钮消失，私信里阿柚能看到「你把夜宵放在了客厅茶几上」。只能放一次，只能玩家自己点，主持人不能替玩家做。
-3. 右下角一个圆形的手机按钮，点开是拿在手里的手机：后面是压暗的客厅，上方「收起手机」点了回到客厅；手机里有状态栏（游戏时间）、灵动岛，私信页就显示在这个手机里。开场时手机是打开的、停在阿柚的私信。`,
-      ['参考-客厅和手机.jpg'],
-    )
-    await p.cap('Agent 生成背景图和夜宵图层，提出修改；作者看 diff 接受')
-    await p.shot('提案')
-    await acceptAll(p)
-    await p.waitForTimeout(1500)
-    const doc = await draftDoc(w)
-    await showPage(p, doc.pages.find((x) => x.kind === 'scene'), '客厅页：茶几上的按钮、右下角的手机按钮', '客厅页')
-    console.log('  ', await save(p))
-    await p.cap('保存，换到手机上玩一遍')
-    await p.waitForTimeout(1500)
-    await playSnack()
+    const scene = (d) => d.pages.find((x) => x.kind === 'scene')
+    scene.cap = '客厅页：背景铺满，右下角是手机按钮'
+    await round(p, w, { title: '第二轮 · 加客厅和手机', text: R2, page: scene })
+    await play2()
   },
-  '2p': () => playSnack(),
+  '2p': () => play2(),
 
   async 3() {
     const w = await findWork()
     const p = await open('editor', { width: 1440, height: 900 })
-    await openEditor(p, w)
-    await setMode(p, '逐条确认')
-    await p.cap('③ 结局：先在「素材」里上传阿柚的三张立绘')
-    for (const [name, file] of [
-      ['阿柚立绘 · 平常', '阿柚立绘-平常.jpg'],
-      ['阿柚立绘 · 大笑', '阿柚立绘-大笑.jpg'],
-      ['阿柚立绘 · 害羞', '阿柚立绘-害羞.jpg'],
-    ]) {
-      const group = nav(p).locator('button[aria-expanded]', { hasText: '素材' })
-      if ((await group.getAttribute('aria-expanded')) === 'false') await group.click()
-      await nav(p).getByRole("button", { name: "新建素材", exact: true }).click()
-      await p.getByLabel('素材名称').fill(name)
-      await p.waitForTimeout(500)
-      const [chooser] = await Promise.all([p.waitForEvent('filechooser'), p.getByRole('button', { name: '上传图片' }).click()])
-      await chooser.setFiles(ref(file))
-      await p.waitForTimeout(2500)
-    }
-    await p.shot('立绘')
-    await p.cap('再告诉 Agent 结局要怎么走')
-    await tell(
-      p,
-      `做今晚的结局，当面聊天照附图的样子：
-1. 客厅加一个「回房间等她下播」，点了时间直接到 01:00（只能玩家自己点）。
-2. 01:00 阿柚下播：夜宵放下了，她私信约玩家到客厅一起吃，同时她从房间出来到客厅；没放，她发一句晚安，结局「各自的夜晚」。
-3. 约了之后，客厅茶几上出现「🍜 在茶几边坐下」，坐下后两个人当面边吃边聊：画面上方是对话框（最近几句话和输入框），左边是阿柚的半身立绘，表情用素材里的三张立绘，跟着一个变量换（平常 / 大笑 / 害羞），主持人按她当下的情绪改这个变量。
-4. 聊到她道谢、互道晚安，主持人用结局「一起吃的夜宵」收尾；玩家也可以点「🌙 吃完了，回房睡」结束。`,
-      ['参考-当面聊天.jpg'],
-    )
-    await p.cap('Agent 加触发器、动作、对话框和立绘，作者逐份接受')
-    await p.shot('提案')
-    await acceptAll(p)
-    await p.waitForTimeout(1500)
-    console.log('  ', await save(p))
-    await p.waitForTimeout(1500)
-    await playEnding()
+    const scene = (d) => d.pages.find((x) => x.kind === 'scene' && /客厅/.test(x.name)) ?? d.pages.find((x) => x.kind === 'scene')
+    scene.cap = '客厅页：茶几上的「放下夜宵」'
+    await round(p, w, { title: '第三轮 · 茶几上加「放下夜宵」', text: R3, page: scene })
+    await play3()
   },
-  '3p': () => playEnding(),
+  '3p': () => play3(),
+
+  async 4() {
+    const w = await findWork()
+    const p = await open('editor', { width: 1440, height: 900 })
+    const scene = (d) => d.pages.find((x) => x.kind === 'scene' && /卧室|房间/.test(x.name) && !/阿柚/.test(x.name))
+    scene.cap = '新加的卧室页'
+    await round(p, w, {
+      title: '第四轮 · 卧室、下播邀约、当面聊天和表情差分',
+      text: R4,
+      page: scene,
+      async after(p) {
+        // 左栏依次点开阿柚的立绘
+        const doc = await draftDoc(w)
+        const faces = doc.assets.filter((a) => /立绘|表情|阿柚/.test(a.name) && !/背景/.test(a.name))
+        if (faces.length) await p.cap('Agent 画的阿柚立绘和表情差分')
+        for (const a of faces.slice(0, 4)) {
+          await openEntity(p, a.name).catch(() => {})
+          await p.waitForTimeout(1800)
+        }
+        if (faces.length) await p.shot('立绘')
+      },
+    })
+    await play4()
+  },
+  '4p': () => play4(),
 }
 
 const phoneBtn = '[data-el*="phone"], [aria-label*="手机"], .phone-btn, .phone-button'
 
-/** 第 2 段：私信回一句 → 收起手机 → 茶几上放下夜宵 → 打开手机，阿柚看到了 */
-async function playSnack() {
+async function play2() {
   const g = await phonePlay()
   const { p } = g
   await g.open()
-  await p.cap('玩家打开游戏：手机里是阿柚的私信')
+  await p.cap('开局：手机拿在手里，停在阿柚的私信')
   await p.shot('私信')
   await g.say('收到！我这就去门口拿')
   await p.shot('私信-回复')
   await p.cap('收起手机，回到客厅')
   await g.click(/收起/)
   await p.shot('客厅')
-  await p.cap('点茶几：引擎执行「放下夜宵」，夜宵出现在桌上')
-  await g.click(/放下夜宵/)
-  await p.shot('放下夜宵')
-  await p.cap('再拿出手机：阿柚那边看到了')
+  await p.cap('点右下角的手机按钮，再拿出手机')
   await g.click(phoneBtn)
-  await g.say('放好啦，下播记得吃')
-  await p.shot('阿柚道谢')
-  await p.waitForTimeout(2000)
+  await p.shot('拿出手机')
+  await p.waitForTimeout(1500)
 }
 
-/** 第 3 段：放夜宵 → 回房间等 → 01:00 私信约 → 茶几边坐下当面聊（立绘换表情）→ 结局 */
-async function playEnding() {
+async function play3() {
   const g = await phonePlay()
   const { p } = g
   await g.open()
-  await p.cap('从头玩一遍：回阿柚，收起手机，把夜宵放下')
+  await g.say('收到！我这就去门口拿')
+  await p.cap('收起手机，回到客厅')
+  await g.click(/收起/)
+  await p.shot('客厅')
+  await p.cap('点茶几上的「放下夜宵」')
+  await g.click(/放下夜宵/)
+  await p.cap('夜宵出现在茶几上')
+  await p.shot('放下夜宵')
+  await p.waitForTimeout(2500)
+}
+
+async function play4() {
+  const g = await phonePlay()
+  const { p } = g
+  await g.open()
+  await p.cap('从头玩：回阿柚，收起手机，放下夜宵')
   await g.say('收到！我这就去门口拿')
   await g.click(/收起/)
   await g.click(/放下夜宵/)
-  await p.cap('回房间等她下播：时间直接到 01:00')
-  await g.click(/等她下播|回房间/)
+  await p.cap('回卧室')
+  await g.click(/卧室|回房/)
+  await p.shot('卧室')
+  await p.cap('点「休息」：时间过去 1 小时')
+  await g.click(/休息/)
   await g.settle()
-  await p.shot('下播')
-  await p.cap('01:00 阿柚下播，私信约你去客厅吃夜宵')
+  await p.cap('阿柚下播，私信约你到客厅吃夜宵')
   if (!(await g.frame().getByText(/收起/).count())) await g.click(phoneBtn).catch(() => {})
-  await p.waitForTimeout(2000)
+  await p.waitForTimeout(2500)
   await p.shot('私信邀约')
   await g.click(/收起/).catch(() => {})
-  // 「回房间」之后人可能在自己房间：回客厅
-  if (!(await g.frame().getByText(/坐下/).count())) await g.click(/客厅/).catch(() => {})
-  await p.cap('在茶几边坐下，当面聊天')
-  await g.click(/坐下/)
-  await p.shot('坐下')
-  const lines = ['你今天直播玩的什么呀，隔着门都听到你尖叫了', '哈哈哈你叫得比游戏里的鬼还吓人', '其实你镜头外挺安静的，我还挺喜欢这样的你']
+  await p.cap('回到客厅：阿柚在这里，直接和她说话')
+  await g.click(/客厅/)
+  await p.shot('客厅-阿柚')
+  const lines = ['你今天直播玩的什么呀，隔着门都听到你尖叫了', '哈哈哈你叫得比游戏里的鬼还吓人', '其实你镜头外挺安静的，我还挺喜欢这样的你', '谢谢你的夜宵，那我先去睡啦，晚安']
   for (const [i, t] of lines.entries()) {
     await g.say(t)
     console.log('  变量:', JSON.stringify(g.vars()))
     await p.shot(`当面聊-${i + 1}`)
-  }
-  for (const t of ['谢谢你的夜宵，那我先去睡啦，晚安']) {
-    await g.say(t)
-    await p.shot('晚安')
+    if (g.ended()) break
   }
   await g.settle(30_000)
   if (!g.ended()) {

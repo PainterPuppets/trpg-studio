@@ -98,6 +98,9 @@ export const Condition = z.object({
 })
 export type Condition = z.infer<typeof Condition>
 
+/** 可见性「只给主持人」以前写作 kp，现在是 gm；读旧数据、旧文件时换过来 */
+const kpToGm = (v: unknown) => (v === 'kp' ? 'gm' : v)
+
 export const Lore = z.object({
   id: Id,
   title: z.string().min(1),
@@ -105,8 +108,8 @@ export const Lore = z.object({
   keys: z.array(z.string()).default([]),
   /** 常驻：每轮都注入 */
   always: z.boolean().default(false),
-  /** public：玩家也可以知道；kp：只给 AI */
-  visibility: z.enum(['public', 'kp']).default('kp'),
+  /** public：玩家也可以知道；gm：只给主持人（旧数据里的 kp 读成 gm） */
+  visibility: z.preprocess(kpToGm, z.enum(['public', 'gm'])).default('gm'),
   /** 使用条件：状态满足这些条件时才可能注入（和关键词同时成立） */
   when: z.array(Condition).default([]),
   /** 关键词在哪里找：input = 只看本轮玩家输入；recent = 本轮输入加最近两轮对话和在场的名字 */
@@ -306,7 +309,7 @@ export const VarDef = z.object({
   /** 上限取另一个变量的当前值（例如 hp 的上限是 hp_max） */
   maxVar: Id.optional(),
   /** player：玩家能看到（状态栏）；kp：只有 KP 知道 */
-  visibility: z.enum(['player', 'kp']).default('player'),
+  visibility: z.preprocess(kpToGm, z.enum(['player', 'gm'])).default('player'),
   /** 每回合给 KP 的上下文里带上当前值 */
   context: z.boolean().default(false),
   /** 游玩界面上怎么显示：bar 进度条；value 数字；list 一张表（numbers）；tags 标签；hidden 不显示。不写按类型 */

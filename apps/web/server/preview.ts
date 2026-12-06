@@ -74,7 +74,7 @@ export function previewState(doc: WorldDoc, req: PreviewRequest): { state: Stage
     if (m) s.minute = Number(m[1]) * 60 + Number(m[2])
     else notes.push(`时间「${req.time}」看不懂，要写成「23:40」`)
   }
-  const visible = Object.fromEntries(Object.entries(s.vars).filter(([k]) => d.vars.find((v) => v.id === k)?.visibility !== 'kp'))
+  const visible = Object.fromEntries(Object.entries(s.vars).filter(([k]) => d.vars.find((v) => v.id === k)?.visibility !== 'gm'))
   const charVars = Object.fromEntries(Object.entries(s.players[0].vars ?? {}).filter(([k]) => d.vars.find((v) => v.id === k)?.visibility === 'player'))
   const here = s.players[0].location
   return {
@@ -98,12 +98,9 @@ export function previewState(doc: WorldDoc, req: PreviewRequest): { state: Stage
   }
 }
 
-/** 对话页预览用的几条示例消息（和编辑器里的预览一样） */
+/** 对话页预览时的消息：只有开场（和编辑器里的预览一样，不放假消息） */
 function sampleChat(doc: WorldDoc): ChatMsg[] {
-  return [
-    ...(doc.meta.opening ? doc.meta.opening.split(/\n{2,}/).map((t, i) => ({ id: `o${i}`, role: 'npc' as const, text: t.trim() })) : [{ id: 'n0', role: 'npc' as const, text: '（对方的消息）' }]),
-    { id: 'u', role: 'user', text: '（玩家的消息）' },
-  ]
+  return doc.meta.opening ? doc.meta.opening.split(/\n{2,}/).map((t, i) => ({ id: `o${i}`, role: 'npc' as const, text: t.trim() })) : []
 }
 
 // ---------- 在页面里量元素 ----------

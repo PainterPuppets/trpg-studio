@@ -5,7 +5,7 @@ title: 已替阿柚圆场
 scope: game
 value_type: boolean
 initial: false
-visibility: kp
+visibility: gm
 context: true
 kp_editable: true
 ---

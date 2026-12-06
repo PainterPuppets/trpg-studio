@@ -112,7 +112,7 @@ export function CondField({ doc, label, hint, value, onChange, readOnly, params 
 export function LoreExtra({ doc, d, set, readOnly }: { doc: WorldDoc; d: Rec; set: (k: string, v: unknown) => void; readOnly?: boolean }) {
   return (
     <>
-      <CondField doc={doc} label="使用条件（全部满足才注入）" hint="比如「已放下夜宵」= true：玩家在客厅放下夜宵之后，这条才可能进入阿柚的上下文。常驻条目也要满足条件。" value={d.when ?? []} onChange={(v) => set('when', v)} readOnly={readOnly} />
+      <CondField doc={doc} label="使用条件（全部满足才注入）" hint="比如「已找到钥匙」= true：玩家找到钥匙之后，这条才可能进入主持人的上下文。常驻条目也要满足条件。" value={d.when ?? []} onChange={(v) => set('when', v)} readOnly={readOnly} />
       <div className="row">
         <label className="field" style={{ flex: 1 }}>
           <span className="label">触发词在哪里找</span>
@@ -145,11 +145,9 @@ export function PageFields({ doc, d, set, readOnly, onAsk }: { doc: WorldDoc; d:
   const sample: ChatMsg[] = useMemo(
     () =>
       d.kind === 'chat'
-        ? [
-            ...(doc.meta.opening ? doc.meta.opening.split(/\n{2,}/).map((t, i) => ({ id: `o${i}`, role: 'npc' as const, text: t.trim() })) : []),
-            { id: 'u', role: 'user', text: '（玩家的消息）' },
-            { id: 'n', role: 'notice', text: '你把夜宵放在了客厅桌上' },
-          ]
+        ? doc.meta.opening
+          ? doc.meta.opening.split(/\n{2,}/).map((t, i) => ({ id: `o${i}`, role: 'npc' as const, text: t.trim() }))
+          : []
         : [],
     [d.kind, doc.meta.opening],
   )
@@ -282,7 +280,7 @@ export function PageFields({ doc, d, set, readOnly, onAsk }: { doc: WorldDoc; d:
 }
 
 const EFFECT_HINT =
-  '每一项是一个效果：{"do":"set","var":"变量","value":true}、{"do":"add","var":"favor","value":5}、{"do":"give","item":"物品"}、{"do":"take","item":"物品"}、{"do":"event","text":"你把夜宵放在了客厅桌上","pages":["dm"]}、{"do":"message","page":"dm","prompt":"阿柚下播了，想约玩家吃夜宵但不好意思直说"}（对方主动发消息；写 text 就原样发）、{"do":"move","npc":"ayou","to":"flat"}（角色走到某个地点）、{"do":"go","to":"wilds"}（玩家角色走过去）、{"do":"show","page":"letter"}（给玩家看一个页面，"page":null 收起）、{"do":"script","script":"脚本 id"}（随机、算式、遍历所有人写成脚本）、{"do":"time","minutes":30}、{"do":"end","title":"结局名","epilogue":"尾声"}。变量可以写 player.hp、npc.mom.hunger，带参数时 npc.{who}.hunger；set / add 加 "roll":"1d6" 就用掷出来的数；文字里 {who} 换成参数的值，{who.name} 换成名字。event 的文字会出现在 pages 指定的页面上（比如私信里的一行提示），并在下一轮对话时告诉 AI。'
+  '每一项是一个效果：{"do":"set","var":"变量","value":true}、{"do":"add","var":"favor","value":5}、{"do":"give","item":"物品"}、{"do":"take","item":"物品"}、{"do":"event","text":"你把钥匙放回了抽屉","pages":["dm"]}、{"do":"message","page":"dm","prompt":"对方忙完了，想约玩家见面但不好意思直说"}（对方主动发消息；写 text 就原样发）、{"do":"move","npc":"neighbor","to":"hall"}（角色走到某个地点）、{"do":"go","to":"wilds"}（玩家角色走过去）、{"do":"show","page":"letter"}（给玩家看一个页面，"page":null 收起）、{"do":"script","script":"脚本 id"}（随机、算式、遍历所有人写成脚本）、{"do":"time","minutes":30}、{"do":"end","title":"结局名","epilogue":"尾声"}。变量可以写 player.hp、npc.mom.hunger，带参数时 npc.{who}.hunger；set / add 加 "roll":"1d6" 就用掷出来的数；文字里 {who} 换成参数的值，{who.name} 换成名字。event 的文字会出现在 pages 指定的页面上（比如私信里的一行提示），并在下一轮对话时告诉 AI。'
 const PARAM_HINT = '做的时候要选的东西，例如 {"who":{"type":"enum","values":["mom","kid"],"description":"给谁"}}。页面上写 data-arg-who="mom"，或 studio.act(id, { who: "mom" })；效果和条件里写 {who}。不需要就留 {}。'
 
 export function ActionFields({ doc, d, set, readOnly, json }: { doc: WorldDoc; d: Rec; set: (k: string, v: unknown) => void; readOnly?: boolean; json: (label: string, value: unknown, onChange: (v: unknown) => void, rows: number, hint: string) => React.ReactNode }) {
@@ -457,7 +455,7 @@ export function AssetFields({ doc, d, set, readOnly, sid, onPayload, onError }: 
       <label className="field">
         <span className="label">画面描述 · 给 AI 看</span>
         <textarea rows={3} value={d.alt ?? ''} onChange={(e) => set('alt', e.target.value)} readOnly={readOnly} aria-label="画面描述" />
-        <span className="hint">图里有什么、东西大概在哪（比如「茶几在画面中下方」）。Agent 放按钮时靠这段话和看图来定位置。</span>
+        <span className="hint">图里有什么、东西大概在哪（比如「书桌在画面中下方」）。Agent 放按钮时靠这段话和看图来定位置。</span>
       </label>
       <label className="field">
         <span className="label">生图提示词</span>
@@ -482,8 +480,8 @@ export function AssetFields({ doc, d, set, readOnly, sid, onPayload, onError }: 
       {!readOnly && sid && !layer && (
         <div className="field">
           <span className="label">从这张图生成图层</span>
-          <span className="hint">让图像模型在这张图上只改一处（放上一样东西、打开电视、灯亮起来），抠出改动的那块做成透明图层。页面里叠在原图上，配合 data-show-if 按状态显示。</span>
-          <textarea rows={2} value={what} onChange={(e) => setWhat(e.target.value)} placeholder="改哪一处、改成什么样，例如：在画面中下方的矮茶几上放一盒打开的炒粉和一罐没有商标的冰饮料" aria-label="图层要改什么" />
+          <span className="hint">让图像模型在这张图上只改一处（放上一样东西、打开一扇门、灯亮起来），抠出改动的那块做成透明图层。页面里叠在原图上，配合 data-show-if 按状态显示。</span>
+          <textarea rows={2} value={what} onChange={(e) => setWhat(e.target.value)} placeholder="改哪一处、改成什么样，例如：在画面中下方的书桌上放一封拆开的信和一把旧钥匙" aria-label="图层要改什么" />
           <div className="row">
             <input value={layerName} onChange={(e) => setLayerName(e.target.value)} placeholder={`图层名字（默认「${d.name} · 图层」）`} aria-label="图层名字" style={{ flex: 1 }} />
             <button className="btn" type="button" disabled={!!busy || what.trim().length < 4} onClick={() => void makeLayer()}>
@@ -528,11 +526,11 @@ export function NewAsset({ sid, onPayload, onError, onCreated }: { sid: string; 
       <span className="label">新素材</span>
       <label className="field">
         <span className="label">名称</span>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="客厅背景" aria-label="素材名称" />
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="书房背景" aria-label="素材名称" />
       </label>
       <label className="field">
         <span className="label">生图提示词</span>
-        <textarea rows={5} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="深夜的合租客厅，暖色落地灯，矮茶几在画面中下方……" aria-label="生图提示词" />
+        <textarea rows={5} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="雨夜的老宅书房，一盏台灯，书桌在画面中下方……" aria-label="生图提示词" />
         <span className="hint">会自动加上「原创、不出现已有作品角色、不要文字水印」的要求。</span>
       </label>
       <div className="row">

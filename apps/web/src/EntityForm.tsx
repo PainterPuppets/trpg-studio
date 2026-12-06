@@ -304,7 +304,7 @@ export function EntityForm(props: {
               <span>常驻（每轮都注入）</span>
             </label>
             <select value={d.visibility} onChange={(e) => set('visibility', e.target.value)} disabled={ro} style={{ width: 'auto' }}>
-              <option value="kp">{sp(`仅${T.host}`)}</option>
+              <option value="gm">{sp(`仅${T.host}`)}</option>
               <option value="public">玩家也可以知道</option>
             </select>
           </div>
@@ -382,7 +382,7 @@ export function EntityForm(props: {
               <span className="label">谁能看到</span>
               <select value={d.visibility} onChange={(e) => set('visibility', e.target.value)} disabled={ro} aria-label="谁能看到">
                 <option value="player">玩家（显示在角色卡上）</option>
-                <option value="kp">{sp(`只有${T.host}`)}</option>
+                <option value="gm">{sp(`只有${T.host}`)}</option>
               </select>
             </label>
             <label className="field">

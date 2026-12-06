@@ -970,7 +970,7 @@ export function createApp(opts: AppOptions) {
         const read = shown === p.id ? Infinity : (s.read?.[p.id] ?? 0)
         return { page: p.id, name: p.name, npc: p.npc, npcName: doc.npcs.find((n) => n.id === p.npc)?.name ?? null, last: lastLine, unread: mine.filter((t) => t.idx > read).length, typing: typing.get(saveId) === p.id }
       })
-    const visibleVars = Object.fromEntries(Object.entries(s.vars).filter(([k]) => doc.vars.find((v) => v.id === k)?.visibility !== 'kp'))
+    const visibleVars = Object.fromEntries(Object.entries(s.vars).filter(([k]) => doc.vars.find((v) => v.id === k)?.visibility !== 'gm'))
     const p1 = s.players[0]
     const charVars = Object.fromEntries(Object.entries(p1?.vars ?? {}).filter(([k]) => doc.vars.find((v) => v.id === k)?.visibility === 'player'))
     return {

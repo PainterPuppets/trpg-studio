@@ -7,7 +7,7 @@ value_type: number
 initial: 30
 min: 0
 max: 100
-visibility: kp
+visibility: gm
 context: true
 format: 阿柚的好感 {value}/100
 kp_editable: true

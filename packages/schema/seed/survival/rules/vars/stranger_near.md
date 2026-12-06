@@ -5,7 +5,7 @@ title: 附近有陌生人
 scope: game
 value_type: boolean
 initial: false
-visibility: kp
+visibility: gm
 context: true
 format: 附近有陌生人：{value}
 ---
